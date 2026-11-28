@@ -36,6 +36,7 @@ nav button[aria-selected="true"]{color:var(--accent);border-bottom-color:var(--a
 .r input{flex:1 1 90px}.r input:first-child{flex:2 1 160px}.r output{flex:0 0 90px;text-align:right;font-weight:600}
 .btn{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
 .sm{min-height:34px;padding:3px 10px}
+.r select.du{flex:0 0 64px}
 .del{color:var(--loss)}
 .sum{background:var(--head);border-radius:6px;padding:10px 12px;margin:10px 0;display:grid;grid-template-columns:1fr auto;gap:2px 16px}
 .sum b{text-align:right}
@@ -116,6 +117,7 @@ small{color:var(--mute)}
     <button type="button" class="sm" data-add="pi">+ পণ্য যোগ</button>
     <h3>ক্রয় সংক্রান্ত খরচ (গাড়িভাড়া, লোডিং, কমিশন ইত্যাদি)</h3><div id="pc"></div>
     <button type="button" class="sm" data-add="pc">+ খরচ যোগ</button>
+    <div class="top"><label>ডিসকাউন্ট<input id="pdv" type="number" min="0" step="any"></label><label>ডিসকাউন্টের ধরন<select id="pdu"><option value="৳">টাকা (৳)</option><option value="%">শতাংশ (%)</option></select></label></div>
     <div class="top"><label>পরিশোধ করেছেন (৳)<input id="ppaid" type="number" min="0" step="any"></label><label>কোন মাধ্যমে দিলেন<select id="ppm"><option>নগদ</option><option>ব্যাংক</option><option>বিকাশ</option></select></label><label>&nbsp;<button type="button" class="sm" id="pfull">পুরো টাকা</button></label></div>
     <div class="sum" id="psum"></div>
     <div id="pmsg" class="loss" role="alert"></div>
@@ -136,6 +138,7 @@ small{color:var(--mute)}
     <button type="button" class="sm" data-add="si">+ পণ্য যোগ</button>
     <h3>এই বিক্রির খরচ (ডেলিভারি, প্যাকেজিং, কমিশন ইত্যাদি)</h3><div id="sc"></div>
     <button type="button" class="sm" data-add="sc">+ খরচ যোগ</button>
+    <div class="top"><label>ডিসকাউন্ট<input id="sdv" type="number" min="0" step="any"></label><label>ডিসকাউন্টের ধরন<select id="sdu"><option value="৳">টাকা (৳)</option><option value="%">শতাংশ (%)</option></select></label></div>
     <div class="top"><label>প্রাপ্ত টাকা (৳)<input id="spaid" type="number" min="0" step="any"></label><label>কোন মাধ্যমে পেলেন<select id="spm"><option>নগদ</option><option>ব্যাংক</option><option>বিকাশ</option></select></label><label>বিক্রির খরচ কোথা থেকে দিলেন<select id="scm"><option>নগদ</option><option>ব্যাংক</option><option>বিকাশ</option></select></label><label>&nbsp;<button type="button" class="sm" id="sfull">পুরো টাকা</button></label></div>
     <div class="sum" id="ssum"></div>
     <div id="smsg" class="loss" role="alert"></div>
@@ -189,7 +192,7 @@ try{const r=localStorage.getItem(KEY);if(r)D=Object.assign(D,JSON.parse(r));}cat
 let col=null;
 const AC=["নগদ","ব্যাংক","বিকাশ"];
 const paidOf=(o,k)=>D.t.filter(t=>t.ref===o.id&&t.rk===k).reduce((a,t)=>a+t.a,0);
-const dueOf=(k,o)=>o.pm===undefined?0:(k==="s"?tv(o):tv(o)+tc(o))-paidOf(o,k);
+const dueOf=(k,o)=>o.pm===undefined?0:(k==="s"?st(o):st(o)+tc(o))-paidOf(o,k);
 const bal=m=>D.t.filter(t=>t.m===m).reduce((a,t)=>a+(t.k==="in"?t.a:-t.a),0);
 const addTx=(k,m,a,d,rk,ref,n)=>{if(!(a>0))return;const t={id:uid(),d,k,m,a,rk,ref,n};D.t.push(t);cput("t",t);};
 const lsave=()=>{try{localStorage.setItem(KEY,JSON.stringify(D));}catch(e){}};
@@ -209,8 +212,13 @@ const today=new Date().toISOString().slice(0,10);
 ["pd","sd","ed"].forEach(i=>$(i).value=today);
 const inR=d=>(!$("from").value||d>=$("from").value)&&(!$("to").value||d<=$("to").value);
 const cls=n=>n>=0?"gain":"loss";
-const tv=o=>o.items.reduce((a,x)=>a+x.q*x.u,0);
+const lv=x=>x.q*x.u-(x.d||0);
+const tv=o=>o.items.reduce((a,x)=>a+lv(x),0);
+const tdc=o=>dc(o)+o.items.reduce((a,x)=>a+(x.d||0),0);
 const tc=o=>o.costs.reduce((a,x)=>a+x.a,0);
+const dc=o=>+o.dc||0;
+const st=o=>tv(o)-dc(o);
+const discOf=(p,sub)=>{const v=+$(p+"v").value||0;return Math.max(0,$(p+"u").value==="%"?Math.min(sub,sub*v/100):Math.min(sub,v));};
 const tbl=(h,rows,f)=>rows.length?`<table><thead><tr>${h.map(x=>`<th>${x}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody>${f||""}</table>`:'<div class="empty">এখনো কোনো তথ্য নেই।</div>';
 const pad=(p,n)=>p+"-"+String(n).padStart(4,"0");
 
@@ -218,8 +226,8 @@ function calc(){
   const m={};
   const g=i=>m[i]??={bq:0,bc:0,sq:0,rq:0,rv:0};
   D.p.forEach(p=>{const t=tv(p),c=tc(p),tq=p.items.reduce((a,x)=>a+x.q,0);
-    p.items.forEach(x=>{const o=g(x.i);o.bq+=x.q;o.bc+=x.q*x.u+(t?c*x.q*x.u/t:(tq?c*x.q/tq:0));});});
-  D.s.forEach(s=>s.items.forEach(x=>{const o=g(x.i);o.sq+=x.q;if(inR(s.d)){o.rq+=x.q;o.rv+=x.q*x.u;}}));
+    p.items.forEach(x=>{const o=g(x.i);o.bq+=x.q;o.bc+=lv(x)*(t?1-dc(p)/t:1)+(t?c*lv(x)/t:(tq?c*x.q/tq:0));});});
+  D.s.forEach(s=>{const t=tv(s),f=t?1-dc(s)/t:1;s.items.forEach(x=>{const o=g(x.i);o.sq+=x.q;if(inR(s.d)){o.rq+=x.q;o.rv+=lv(x)*f;}});});
   Object.values(m).forEach(o=>{o.avg=o.bq?o.bc/o.bq:0;o.left=o.bq-o.sq;o.val=o.left*o.avg;o.cogs=o.rq*o.avg;o.gp=o.rv-o.cogs;});
   return m;
 }
@@ -229,26 +237,27 @@ const saleCogs=(s,m)=>s.items.reduce((a,x)=>a+x.q*(m[x.i]?m[x.i].avg:0),0);
 function invH(k,o,internal){
   const m=calc(),sub=tv(o),c=tc(o),isP=k==="p";
   const t=sub,tq=o.items.reduce((a,x)=>a+x.q,0);
+  const hasD=o.items.some(x=>x.d>0),cs=hasD?4:3;
   const itemRows=o.items.map(x=>{
-    const share=isP?(t?c*x.q*x.u/t:(tq?c*x.q/tq:0)):0;
-    return `<tr><td>${esc(x.i)}</td><td>${N(x.q)}</td><td>${T(x.u)}</td><td>${T(x.q*x.u)}</td>${isP?`<td>${T(x.q?(x.q*x.u+share)/x.q:0)}</td>`:""}</tr>`;});
+    const share=isP?(t?c*lv(x)/t:(tq?c*x.q/tq:0)):0;
+    return `<tr><td>${esc(x.i)}</td><td>${N(x.q)}</td><td>${T(x.u)}</td>${hasD?`<td>${x.d?"− "+T(x.d):""}</td>`:""}<td>${T(lv(x))}</td>${isP?`<td>${T(x.q?(lv(x)*(t?1-dc(o)/t:1)+share)/x.q:0)}</td>`:""}</tr>`;});
   let h=`<div class="inv"><h2>${isP?"ক্রয় ইনভয়েজ":"বিক্রয় ইনভয়েজ"}</h2>
   <div class="meta"><span>নং: <b>${o.no}</b></span><span>তারিখ: ${o.d}</span></div><div class="meta"><span>${isP?"সরবরাহকারী":"ক্রেতা"}: <b>${esc(o.who||"—")}</b></span><span>মোবাইল: ${esc(o.ph||"—")}</span><span>ঠিকানা: ${esc(o.ad||"—")}</span></div>
-  <div class="scroll">${tbl(isP?["পণ্য","পরিমাণ","একক দাম","মোট","খরচসহ একক দাম"]:["পণ্য","পরিমাণ","একক মূল্য","মোট"],itemRows,
-   `<tfoot><tr><td colspan="3">${isP?"পণ্যের মোট মূল্য":"সর্বমোট"}</td><td>${T(sub)}</td>${isP?"<td></td>":""}</tr></tfoot>`)}</div>`;
+  <div class="scroll">${tbl(["পণ্য","পরিমাণ",isP?"একক দাম":"একক মূল্য",...(hasD?["ডিসকাউন্ট"]:[]),"মোট",...(isP?["খরচসহ একক দাম"]:[])],itemRows,
+   `<tfoot><tr><td colspan="${cs}">${isP?"পণ্যের মোট মূল্য":(dc(o)?"মোট":"সর্বমোট")}</td><td>${T(sub)}</td>${isP?"<td></td>":""}</tr>${!isP&&dc(o)?`<tr><td colspan="${cs}">ডিসকাউন্ট</td><td>− ${T(dc(o))}</td></tr><tr><td colspan="${cs}">সর্বমোট (প্রদেয়)</td><td>${T(sub-dc(o))}</td></tr>`:""}</tfoot>`)}</div>`;
   if(isP){
     h+=`<h3>ক্রয় সংক্রান্ত খরচ</h3>`+tbl(["খরচের বিবরণ","টাকা"],o.costs.map(x=>`<tr><td>${esc(x.n||"খরচ")}</td><td>${T(x.a)}</td></tr>`),`<tfoot><tr><td>মোট খরচ</td><td>${T(c)}</td></tr></tfoot>`);
-    h+=`<p class="net">মোট ব্যয় (পণ্য + খরচ): ${T(sub+c)}</p>`;
+    h+=`${dc(o)?`<p>ডিসকাউন্ট: − ${T(dc(o))}</p>`:""}<p class="net">মোট ব্যয় (পণ্য + খরচ − ডিসকাউন্ট): ${T(sub-dc(o)+c)}</p>`;
   }else if(internal){
-    const cg=saleCogs(o,m),cost=cg+c,pr=sub-cost;
+    const cg=saleCogs(o,m),cost=cg+c,pr=sub-dc(o)-cost;
     h+=`<h3>আয়-ব্যয়ের হিসাব</h3>`+tbl(["বিবরণ","টাকা"],[
-      `<tr><td><b>মোট আয় (বিক্রয়)</b></td><td class="gain"><b>${T(sub)}</b></td></tr>`,
+      `<tr><td><b>মোট আয় (বিক্রয়${dc(o)?", ডিসকাউন্টের পর":""})</b></td><td class="gain"><b>${T(sub-dc(o))}</b></td></tr>`,
       `<tr><td>পণ্যের ক্রয়মূল্য (গড় দামে)</td><td>${T(cg)}</td></tr>`,
       ...o.costs.map(x=>`<tr><td>খরচ: ${esc(x.n||"খরচ")}</td><td>${T(x.a)}</td></tr>`),
       `<tr><td><b>মোট ব্যয়</b></td><td class="loss"><b>${T(cost)}</b></td></tr>`],
       `<tfoot><tr><td>${pr>=0?"নিট লাভ":"নিট ক্ষতি"}</td><td class="${cls(pr)}">${T(Math.abs(pr))}</td></tr></tfoot>`);
   }
-  if(o.pm!==undefined){const kk=isP?"p":"s",tt=isP?sub+c:sub,pdv=paidOf(o,kk);h+=`<p>মোট ${T(tt)} · ${isP?"পরিশোধ":"প্রাপ্ত"} ${T(pdv)} · <b>বাকি ${T(tt-pdv)}</b></p>`;}
+  if(o.pm!==undefined){const kk=isP?"p":"s",tt=isP?sub-dc(o)+c:sub-dc(o),pdv=paidOf(o,kk);h+=`<p>মোট ${T(tt)} · ${isP?"পরিশোধ":"প্রাপ্ত"} ${T(pdv)} · <b>বাকি ${T(tt-pdv)}</b></p>`;}
   return h+"</div>";
 }
 function printHTML(html){$("pa").innerHTML=html;document.body.classList.add("pi");window.print();setTimeout(()=>document.body.classList.remove("pi"),300);}
@@ -256,20 +265,21 @@ function printHTML(html){$("pa").innerHTML=html;document.body.classList.add("pi"
 /* ---------- dynamic invoice rows ---------- */
 const rowH=t=>t==="c"
  ?`<div class="r"><input class="n" placeholder="খরচের বিবরণ"><input class="a" type="number" min="0" step="any" placeholder="টাকা"><button type="button" class="sm del x" aria-label="সরান">✕</button></div>`
- :`<div class="r"><input class="i" list="items" placeholder="পণ্যের নাম"><input class="q" type="number" min="0" step="any" placeholder="পরিমাণ"><input class="u" type="number" min="0" step="any" placeholder="একক দাম"><output>৳০</output><button type="button" class="sm del x" aria-label="সরান">✕</button></div>`;
+ :`<div class="r"><input class="i" list="items" placeholder="পণ্যের নাম"><input class="q" type="number" min="0" step="any" placeholder="পরিমাণ"><input class="u" type="number" min="0" step="any" placeholder="একক দাম"><input class="d" type="number" min="0" step="any" placeholder="ডিসকাউন্ট"><select class="du" aria-label="ডিসকাউন্টের ধরন"><option value="৳">৳</option><option value="%">%</option></select><output>৳০</output><button type="button" class="sm del x" aria-label="সরান">✕</button></div>`;
 const addRow=id=>{$(id).insertAdjacentHTML("beforeend",rowH(id.endsWith("c")?"c":"i"));};
+const lineD=r=>{const g=r.querySelector(".q").value*r.querySelector(".u").value,v=+r.querySelector(".d").value||0;return Math.max(0,Math.min(g,r.querySelector(".du").value==="%"?g*v/100:v));};
 const read=(a,b)=>{
-  const items=[...$(a).querySelectorAll(".r")].map(r=>({i:r.querySelector(".i").value.trim(),q:+r.querySelector(".q").value,u:+r.querySelector(".u").value})).filter(x=>x.i&&x.q>0);
+  const items=[...$(a).querySelectorAll(".r")].map(r=>({i:r.querySelector(".i").value.trim(),q:+r.querySelector(".q").value,u:+r.querySelector(".u").value,d:Math.round(lineD(r)*100)/100})).filter(x=>x.i&&x.q>0);
   const costs=[...$(b).querySelectorAll(".r")].map(r=>({n:r.querySelector(".n").value.trim(),a:+r.querySelector(".a").value})).filter(x=>x.a>0);
   return {items,costs};
 };
 function sums(){
   [["pi","pc","psum",1],["si","sc","ssum",0]].forEach(([a,b,s,isP])=>{
-    document.querySelectorAll(`#${a} .r`).forEach(r=>r.querySelector("output").textContent=T(r.querySelector(".q").value*r.querySelector(".u").value));
-    const o=read(a,b),sub=tv(o),c=tc(o);
-    if(isP)$(s).innerHTML=`<span>পণ্যের মূল্য</span><b>${T(sub)}</b><span>ক্রয় সংক্রান্ত খরচ</span><b>${T(c)}</b><span>মোট ব্যয়</span><b>${T(sub+c)}</b><span>পরিশোধ</span><b>${T(+$("ppaid").value||0)}</b><span>বাকি (দেনা)</span><b class="loss">${T(sub+c-(+$("ppaid").value||0))}</b>`;
-    else{const m=calc(),cg=saleCogs(o,m),pr=sub-cg-c;
-      $(s).innerHTML=`<span>মোট আয় (বিক্রয়)</span><b class="gain">${T(sub)}</b><span>পণ্যের ক্রয়মূল্য</span><b>${T(cg)}</b><span>বিক্রির খরচ</span><b>${T(c)}</b><span>মোট ব্যয়</span><b class="loss">${T(cg+c)}</b><span>${pr>=0?"লাভ":"ক্ষতি"}</span><b class="${cls(pr)}">${T(Math.abs(pr))}</b><span>প্রাপ্ত টাকা</span><b>${T(+$("spaid").value||0)}</b><span>বাকি (পাওনা)</span><b>${T(sub-(+$("spaid").value||0))}</b>`;}
+    document.querySelectorAll(`#${a} .r`).forEach(r=>r.querySelector("output").textContent=T(r.querySelector(".q").value*r.querySelector(".u").value-lineD(r)));
+    const o=read(a,b),sub=tv(o),c=tc(o),dd=discOf(isP?"pd":"sd",sub),idc=o.items.reduce((a,x)=>a+x.d,0);
+    if(isP)$(s).innerHTML=`<span>পণ্যের মূল্য (পণ্য-ডিসকাউন্টের পর)</span><b>${T(sub)}</b>${idc?`<span>এর মধ্যে পণ্য-ডিসকাউন্ট</span><b>${T(idc)}</b>`:""}<span>ডিসকাউন্ট</span><b>− ${T(dd)}</b><span>ক্রয় সংক্রান্ত খরচ</span><b>${T(c)}</b><span>মোট ব্যয়</span><b>${T(sub-dd+c)}</b><span>পরিশোধ</span><b>${T(+$("ppaid").value||0)}</b><span>বাকি (দেনা)</span><b class="loss">${T(sub-dd+c-(+$("ppaid").value||0))}</b>`;
+    else{const m=calc(),cg=saleCogs(o,m),pr=sub-dd-cg-c;
+      $(s).innerHTML=`<span>মোট বিক্রয় (পণ্য-ডিসকাউন্টের পর)</span><b>${T(sub)}</b>${idc?`<span>এর মধ্যে পণ্য-ডিসকাউন্ট</span><b>${T(idc)}</b>`:""}<span>ডিসকাউন্ট</span><b>− ${T(dd)}</b><span>নিট আয়</span><b class="gain">${T(sub-dd)}</b><span>পণ্যের ক্রয়মূল্য</span><b>${T(cg)}</b><span>বিক্রির খরচ</span><b>${T(c)}</b><span>মোট ব্যয়</span><b class="loss">${T(cg+c)}</b><span>${pr>=0?"লাভ":"ক্ষতি"}</span><b class="${cls(pr)}">${T(Math.abs(pr))}</b><span>প্রাপ্ত টাকা</span><b>${T(+$("spaid").value||0)}</b><span>বাকি (পাওনা)</span><b>${T(sub-dd-(+$("spaid").value||0))}</b>`;}
   });
 }
 function resetForm(a,b){$(a).innerHTML="";$(b).innerHTML="";addRow(a);addRow(b);sums();}
@@ -281,31 +291,31 @@ function render(){
   const nl=a=>[...new Set(a.map(x=>x.who).filter(Boolean))].map(n=>`<option value="${esc(n)}">`).join("");
   $("sup").innerHTML=nl(D.p);$("cus").innerHTML=nl(D.s);
   const sales=D.s.filter(s=>inR(s.d)),purs=D.p.filter(p=>inR(p.d)),ex=D.e.filter(e=>inR(e.d));
-  const rev=sales.reduce((a,s)=>a+tv(s),0),cogs=sales.reduce((a,s)=>a+saleCogs(s,m),0),sc=sales.reduce((a,s)=>a+tc(s),0);
+  const sdc=sales.reduce((a,s)=>a+tdc(s),0),rev=sales.reduce((a,s)=>a+st(s),0),cogs=sales.reduce((a,s)=>a+saleCogs(s,m),0),sc=sales.reduce((a,s)=>a+tc(s),0);
   const gp=rev-cogs,exTot=ex.reduce((a,e)=>a+e.a,0),net=gp-sc-exTot;
   const byCat={};ex.forEach(e=>byCat[e.c]=(byCat[e.c]||0)+e.a);
-  const pItems=purs.reduce((a,p)=>a+tv(p),0),pCosts=purs.reduce((a,p)=>a+tc(p),0);
+  const pItems=purs.reduce((a,p)=>a+st(p),0),pCosts=purs.reduce((a,p)=>a+tc(p),0);
   const stockVal=names.reduce((a,n)=>a+m[n].val,0);
   $("pl").innerHTML=`
-   <tr><td>মোট বিক্রয় (আয়)</td><td>${T(rev)}</td></tr>
+   <tr><td>মোট বিক্রয় (ডিসকাউন্ট বাদে আয়)</td><td>${T(rev)}</td></tr>${sdc?`<tr class="sub"><td>এর মধ্যে ক্রেতাদের ডিসকাউন্ট দেওয়া হয়েছে (আয় থেকে আগেই বাদ)</td><td>${T(sdc)}</td></tr>`:""}
    <tr><td>বিক্রিত পণ্যের ক্রয়মূল্য (ক্রয় খরচসহ, গড় দামে)</td><td>− ${T(cogs)}</td></tr>
    <tr class="tot"><td>মোট মুনাফা (গ্রস)</td><td class="${cls(gp)}">${T(gp)}</td></tr>
    <tr><td>বিক্রয় ইনভয়েজের খরচ (ডেলিভারি ইত্যাদি)</td><td>− ${T(sc)}</td></tr>
    ${Object.entries(byCat).map(([c,v])=>`<tr class="sub"><td>অন্যান্য খরচ: ${esc(c)}</td><td>− ${T(v)}</td></tr>`).join("")}
    <tr><td>মোট অন্যান্য খরচ</td><td>− ${T(exTot)}</td></tr>
    <tr class="tot"><td class="net">${net>=0?"নিট লাভ":"নিট ক্ষতি"}</td><td class="net ${cls(net)}">${T(Math.abs(net))}</td></tr>
-   <tr class="sub"><td>এই সময়ে ক্রয়: পণ্য ${T(pItems)} + ক্রয় খরচ ${T(pCosts)}</td><td>${T(pItems+pCosts)}</td></tr>
+   <tr class="sub"><td>এই সময়ে ক্রয় (ডিসকাউন্টের পর): পণ্য ${T(pItems)} + ক্রয় খরচ ${T(pCosts)}</td><td>${T(pItems+pCosts)}</td></tr>
    <tr class="sub"><td>বর্তমান স্টকের মূল্য</td><td>${T(stockVal)}</td></tr>`;
 
-  const sr=[...sales].sort((a,b)=>b.d.localeCompare(a.d)).map(s=>{const a=tv(s),cg=saleCogs(s,m),c=tc(s),pr=a-cg-c;return `<tr><td>${s.no}</td><td>${s.d}</td><td>${esc(s.who||"—")}</td><td>${T(a)}</td><td>${T(cg)}</td><td>${T(c)}</td><td>${T(cg+c)}</td><td class="${cls(pr)}">${T(pr)}</td></tr>`;});
-  $("salerep").innerHTML=tbl(["ইনভয়েজ","তারিখ","ক্রেতা","আয়","পণ্যের ক্রয়মূল্য","বিক্রির খরচ","মোট ব্যয়","লাভ/ক্ষতি"],sr,
+  const sr=[...sales].sort((a,b)=>b.d.localeCompare(a.d)).map(s=>{const a=st(s),cg=saleCogs(s,m),c=tc(s),pr=a-cg-c;return `<tr><td>${s.no}</td><td>${s.d}</td><td>${esc(s.who||"—")}</td><td>${T(a)}</td><td>${T(cg)}</td><td>${T(c)}</td><td>${T(cg+c)}</td><td class="${cls(pr)}">${T(pr)}</td></tr>`;});
+  $("salerep").innerHTML=tbl(["ইনভয়েজ","তারিখ","ক্রেতা","আয় (ডিসকাউন্টের পর)","পণ্যের ক্রয়মূল্য","বিক্রির খরচ","মোট ব্যয়","লাভ/ক্ষতি"],sr,
     `<tfoot><tr><td colspan="3">মোট</td><td>${T(rev)}</td><td>${T(cogs)}</td><td>${T(sc)}</td><td>${T(cogs+sc)}</td><td class="${cls(rev-cogs-sc)}">${T(rev-cogs-sc)}</td></tr></tfoot>`);
 
   const ir=names.filter(n=>m[n].rq>0).map(n=>{const o=m[n];return `<tr><td>${esc(n)}</td><td>${N(o.rq)}</td><td>${T(o.rv)}</td><td>${T(o.cogs)}</td><td class="${cls(o.gp)}">${T(o.gp)}</td></tr>`;});
   $("itemrep").innerHTML=tbl(["পণ্য","বিক্রিত পরিমাণ","বিক্রয়","ক্রয়মূল্য","মুনাফা/ক্ষতি"],ir,`<tfoot><tr><td>মোট</td><td></td><td>${T(rev)}</td><td>${T(cogs)}</td><td class="${cls(gp)}">${T(gp)}</td></tr></tfoot>`);
 
-  const pr=[...purs].sort((a,b)=>b.d.localeCompare(a.d)).map(p=>`<tr><td>${p.no}</td><td>${p.d}</td><td>${esc(p.who||"—")}</td><td>${T(tv(p))}</td><td>${T(tc(p))}</td><td>${T(tv(p)+tc(p))}</td></tr>`);
-  $("purrep").innerHTML=tbl(["ইনভয়েজ","তারিখ","সরবরাহকারী","পণ্যের মূল্য","ক্রয় খরচ","মোট ব্যয়"],pr,`<tfoot><tr><td colspan="3">মোট</td><td>${T(pItems)}</td><td>${T(pCosts)}</td><td>${T(pItems+pCosts)}</td></tr></tfoot>`);
+  const pr=[...purs].sort((a,b)=>b.d.localeCompare(a.d)).map(p=>`<tr><td>${p.no}</td><td>${p.d}</td><td>${esc(p.who||"—")}</td><td>${T(st(p))}</td><td>${T(tc(p))}</td><td>${T(st(p)+tc(p))}</td></tr>`);
+  $("purrep").innerHTML=tbl(["ইনভয়েজ","তারিখ","সরবরাহকারী","পণ্যের মূল্য (ডিসকাউন্টের পর)","ক্রয় খরচ","মোট ব্যয়"],pr,`<tfoot><tr><td colspan="3">মোট</td><td>${T(pItems)}</td><td>${T(pCosts)}</td><td>${T(pItems+pCosts)}</td></tr></tfoot>`);
 
   $("stockrep").innerHTML=tbl(["পণ্য","মোট এসেছে","বিক্রি হয়েছে","বর্তমান স্টক","গড় ক্রয়দাম (খরচসহ)","স্টকের মূল্য"],
     names.map(n=>{const o=m[n];return `<tr class="${o.left<=0?"low":""}"><td><button class="link" data-a="stk" data-n="${esc(n)}">${esc(n)}</button></td><td>${N(o.bq)}</td><td>${N(o.sq)}</td><td>${N(o.left)}</td><td>${T(o.avg)}</td><td>${T(o.val)}</td></tr>`;}),
@@ -313,8 +323,8 @@ function render(){
 
   const A=(k,id)=>`<div class="acts"><button class="sm" data-a="v" data-k="${k}" data-id="${id}">দেখুন</button><button class="sm" data-a="p" data-k="${k}" data-id="${id}">প্রিন্ট</button><button class="sm del" data-a="d" data-k="${k}" data-id="${id}">মুছুন</button></div>`;
   const desc=a=>[...a].sort((x,y)=>y.d.localeCompare(x.d)||y.no.localeCompare(x.no));
-  $("lp").innerHTML=tbl(["ইনভয়েজ","তারিখ","সরবরাহকারী","পণ্য","মোট ব্যয়",""],desc(D.p).map(p=>`<tr><td>${p.no}</td><td>${p.d}</td><td>${who(p)}</td><td>${p.items.length}টি</td><td>${T(tv(p)+tc(p))}</td><td>${A("p",p.id)}</td></tr>`));
-  $("ls").innerHTML=tbl(["ইনভয়েজ","তারিখ","ক্রেতা","পণ্য","আয়","লাভ/ক্ষতি",""],desc(D.s).map(s=>{const pr=tv(s)-saleCogs(s,m)-tc(s);return `<tr><td>${s.no}</td><td>${s.d}</td><td>${who(s)}</td><td>${s.items.length}টি</td><td>${T(tv(s))}</td><td class="${cls(pr)}">${T(pr)}</td><td>${A("s",s.id)}</td></tr>`;}));
+  $("lp").innerHTML=tbl(["ইনভয়েজ","তারিখ","সরবরাহকারী","পণ্য","মোট ব্যয়",""],desc(D.p).map(p=>`<tr><td>${p.no}</td><td>${p.d}</td><td>${who(p)}</td><td>${p.items.length}টি</td><td>${T(st(p)+tc(p))}</td><td>${A("p",p.id)}</td></tr>`));
+  $("ls").innerHTML=tbl(["ইনভয়েজ","তারিখ","ক্রেতা","পণ্য","আয়","লাভ/ক্ষতি",""],desc(D.s).map(s=>{const pr=st(s)-saleCogs(s,m)-tc(s);return `<tr><td>${s.no}</td><td>${s.d}</td><td>${who(s)}</td><td>${s.items.length}টি</td><td>${T(st(s))}</td><td class="${cls(pr)}">${T(pr)}</td><td>${A("s",s.id)}</td></tr>`;}));
   $("le").innerHTML=tbl(["তারিখ","খাত","বিবরণ","টাকা",""],[...D.e].sort((a,b)=>b.d.localeCompare(a.d)).map(e=>`<tr><td>${e.d}</td><td>${esc(e.c)}</td><td>${esc(e.n||"")}</td><td>${T(e.a)}</td><td><div class="acts"><button class="sm del" data-a="d" data-k="e" data-id="${e.id}">মুছুন</button></div></td></tr>`));
   renderMoney();$("ph").textContent="ব্যবসার হিসাব রিপোর্ট"+($("from").value||$("to").value?` (${$("from").value||"শুরু"} থেকে ${$("to").value||"আজ"})`:"");
   sums();
@@ -325,7 +335,7 @@ function renderMoney(){
   const sd=D.s.filter(s=>dueOf("s",s)>0),pd=D.p.filter(p=>dueOf("p",p)>0);
   const rc=sd.reduce((a,s)=>a+dueOf("s",s),0),py=pd.reduce((a,p)=>a+dueOf("p",p),0);
   $("bals").innerHTML=bs.map(([m,v])=>`<div class="bc"><small>${m}</small><b class="${cls(v)}">${T(v)}</b></div>`).join("")+`<div class="bc"><small>মোট জমা</small><b>${T(tot)}</b></div><div class="bc"><small>পাওনা (ক্রেতার বাকি)</small><b>${T(rc)}</b></div><div class="bc"><small>দেনা (সরবরাহকারীকে বাকি)</small><b class="loss">${T(py)}</b></div>`;
-  const row=(k,o)=>`<tr><td>${o.no}</td><td>${o.d}</td><td>${who(o)}</td><td>${T(k==="s"?tv(o):tv(o)+tc(o))}</td><td>${T(paidOf(o,k))}</td><td><b>${T(dueOf(k,o))}</b></td><td><button class="sm" data-a="pay" data-k="${k}" data-id="${o.id}">${k==="s"?"টাকা নিন":"টাকা দিন"}</button></td></tr>`;
+  const row=(k,o)=>`<tr><td>${o.no}</td><td>${o.d}</td><td>${who(o)}</td><td>${T(k==="s"?st(o):st(o)+tc(o))}</td><td>${T(paidOf(o,k))}</td><td><b>${T(dueOf(k,o))}</b></td><td><button class="sm" data-a="pay" data-k="${k}" data-id="${o.id}">${k==="s"?"টাকা নিন":"টাকা দিন"}</button></td></tr>`;
   const h=["ইনভয়েজ","তারিখ","নাম","মোট","পরিশোধ/প্রাপ্ত","বাকি",""];
   const ft=(a,k)=>`<tfoot><tr><td colspan="5">মোট বাকি</td><td>${T(a)}</td><td></td></tr></tfoot>`;
   $("recv").innerHTML=tbl(h,sd.map(s=>row("s",s)),ft(rc));
@@ -354,16 +364,16 @@ document.addEventListener("click",e=>{
     $("d0").onclick=()=>$("dlg").close();$("d1").onclick=()=>printHTML(invH(k,o,false));if($("d2"))$("d2").onclick=()=>printHTML(invH(k,o,true));
     $("dlg").showModal();}
 });
-document.addEventListener("input",e=>{if(e.target.closest("#pi,#pc,#si,#sc,#ppaid,#spaid"))sums();});
+document.addEventListener("input",e=>{if(e.target.closest("#pi,#pc,#si,#sc,#ppaid,#spaid,#pdv,#pdu,#sdv,#sdu"))sums();});
 $("psave").onclick=()=>{const v=read("pi","pc");$("pmsg").textContent="";
   if(!v.items.length){$("pmsg").textContent="কমপক্ষে একটি পণ্যের নাম ও পরিমাণ দিন।";return;}
-  const po={id:uid(),no:pad("P",++D.c.p),d:$("pd").value||today,who:$("pn").value.trim(),ph:$("pph").value.trim(),ad:$("paddr").value.trim(),...v,pm:1};D.p.push(po);cput("p",po);cmeta();addTx("out",$("ppm").value,Math.min(+$("ppaid").value||0,tv(po)+tc(po)),po.d,"p",po.id,po.no+" এর পরিশোধ");$("ppaid").value="";["pn","pph","paddr"].forEach(i=>$(i).value="");resetForm("pi","pc");render();};
+  const po={id:uid(),no:pad("P",++D.c.p),d:$("pd").value||today,who:$("pn").value.trim(),ph:$("pph").value.trim(),ad:$("paddr").value.trim(),...v,pm:1,dc:discOf("pd",tv(v))};D.p.push(po);cput("p",po);cmeta();addTx("out",$("ppm").value,Math.min(+$("ppaid").value||0,st(po)+tc(po)),po.d,"p",po.id,po.no+" এর পরিশোধ");$("ppaid").value="";$("pdv").value="";["pn","pph","paddr"].forEach(i=>$(i).value="");resetForm("pi","pc");render();};
 $("ssave").onclick=()=>{const v=read("si","sc"),m=calc(),need={};$("smsg").textContent="";
   if(!v.items.length){$("smsg").textContent="কমপক্ষে একটি পণ্যের নাম ও পরিমাণ দিন।";return;}
   v.items.forEach(x=>need[x.i]=(need[x.i]||0)+x.q);
   const bad=Object.keys(need).filter(i=>!m[i]||need[i]>m[i].left);
   if(bad.length){$("smsg").textContent="স্টক কম: "+bad.map(i=>`${i} (আছে ${N(m[i]?m[i].left:0)})`).join(", ");return;}
-  const so={id:uid(),no:pad("S",++D.c.s),d:$("sd").value||today,who:$("sn").value.trim(),ph:$("sph").value.trim(),ad:$("saddr").value.trim(),...v,pm:1};D.s.push(so);cput("s",so);cmeta();addTx("in",$("spm").value,Math.min(+$("spaid").value||0,tv(so)),so.d,"s",so.id,so.no+" এর প্রাপ্তি");addTx("out",$("scm").value,tc(so),so.d,"c",so.id,so.no+" এর বিক্রির খরচ");$("spaid").value="";["sn","sph","saddr"].forEach(i=>$(i).value="");resetForm("si","sc");render();};
+  const so={id:uid(),no:pad("S",++D.c.s),d:$("sd").value||today,who:$("sn").value.trim(),ph:$("sph").value.trim(),ad:$("saddr").value.trim(),...v,pm:1,dc:discOf("sd",tv(v))};D.s.push(so);cput("s",so);cmeta();addTx("in",$("spm").value,Math.min(+$("spaid").value||0,st(so)),so.d,"s",so.id,so.no+" এর প্রাপ্তি");addTx("out",$("scm").value,tc(so),so.d,"c",so.id,so.no+" এর বিক্রির খরচ");$("spaid").value="";$("sdv").value="";["sn","sph","saddr"].forEach(i=>$(i).value="");resetForm("si","sc");render();};
 $("esave").onclick=()=>{const a=+$("ea").value;if(!(a>0))return;const eo={id:uid(),d:$("ed").value||today,c:$("ec").value,n:$("en").value.trim(),a};D.e.push(eo);cput("e",eo);addTx("out",$("ecm").value,a,eo.d,"e",eo.id,"খরচ: "+eo.c);$("en").value=$("ea").value="";render();};
 $("tabs").onclick=e=>{const b=e.target.closest("button");if(!b)return;document.querySelectorAll("#tabs button").forEach(x=>x.setAttribute("aria-selected",x===b));["report","stock","purchase","sale","expense","money","backup"].forEach(t=>$("t-"+t).classList.toggle("hide",t!==b.dataset.t));};
 $("from").onchange=$("to").onchange=render;
@@ -395,8 +405,8 @@ $("rf").onchange=async e=>{const f=e.target.files[0];if(!f)return;
   }catch(err){alert("ফাইলটি পড়া যায়নি।");}e.target.value="";};
 
 $("td").value=today;
-$("pfull").onclick=()=>{const o=read("pi","pc");$("ppaid").value=tv(o)+tc(o);sums();};
-$("sfull").onclick=()=>{const o=read("si","sc");$("spaid").value=tv(o);sums();};
+$("pfull").onclick=()=>{const o=read("pi","pc");$("ppaid").value=tv(o)-discOf("pd",tv(o))+tc(o);sums();};
+$("sfull").onclick=()=>{const o=read("si","sc");$("spaid").value=tv(o)-discOf("sd",tv(o));sums();};
 $("tsave").onclick=()=>{const a=+$("ta").value,k=$("tk").value,m=$("tm").value,d=$("td").value||today,n=$("tn").value.trim();if(!(a>0))return;
   if(k==="tr"){const to=$("tt").value;if(to===m){alert("দুটি আলাদা মাধ্যম বাছুন।");return;}addTx("out",m,a,d,"o","","ট্রান্সফার → "+to+(n?": "+n:""));addTx("in",to,a,d,"o","","ট্রান্সফার ← "+m+(n?": "+n:""));}
   else addTx(k,m,a,d,"o","",n||(k==="in"?"জমা":"উত্তোলন"));
