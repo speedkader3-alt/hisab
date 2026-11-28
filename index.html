@@ -52,6 +52,7 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
 .link{background:none;border:0;color:var(--accent);text-decoration:underline;padding:0;min-height:0;font-weight:600;text-align:left}
 #pa,.pho{display:none}
 small{color:var(--mute)}
+.bgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.bc{background:var(--head);border-radius:6px;padding:10px;display:flex;flex-direction:column}.bc b{font-size:1.15rem}
 #msg{color:var(--loss);min-height:1.4em}
 @media print{
  html:root:root{--bg:#fff;--card:#fff;--ink:#000;--mute:#333;--line:#999;--head:#eee;--gain:#064d36;--loss:#8a1c15;color-scheme:light}
@@ -82,6 +83,8 @@ small{color:var(--mute)}
   <button role="tab" data-t="purchase" aria-selected="false">ক্রয় ইনভয়েজ</button>
   <button role="tab" data-t="sale" aria-selected="false">বিক্রয় ইনভয়েজ</button>
   <button role="tab" data-t="expense" aria-selected="false">অন্যান্য খরচ</button>
+  <button role="tab" data-t="money" aria-selected="false">টাকার হিসাব</button>
+  <button role="tab" data-t="backup" aria-selected="false">ব্যাকআপ</button>
 </nav>
 
 <section id="t-report">
@@ -107,6 +110,7 @@ small{color:var(--mute)}
     <button type="button" class="sm" data-add="pi">+ পণ্য যোগ</button>
     <h3>ক্রয় সংক্রান্ত খরচ (গাড়িভাড়া, লোডিং, কমিশন ইত্যাদি)</h3><div id="pc"></div>
     <button type="button" class="sm" data-add="pc">+ খরচ যোগ</button>
+    <div class="top"><label>পরিশোধ করেছেন (৳)<input id="ppaid" type="number" min="0" step="any"></label><label>কোন মাধ্যমে দিলেন<select id="ppm"><option>নগদ</option><option>ব্যাংক</option><option>বিকাশ</option></select></label><label>&nbsp;<button type="button" class="sm" id="pfull">পুরো টাকা</button></label></div>
     <div class="sum" id="psum"></div>
     <div id="pmsg" class="loss" role="alert"></div>
     <button type="button" class="btn" id="psave">ক্রয় ইনভয়েজ সংরক্ষণ</button>
@@ -126,6 +130,7 @@ small{color:var(--mute)}
     <button type="button" class="sm" data-add="si">+ পণ্য যোগ</button>
     <h3>এই বিক্রির খরচ (ডেলিভারি, প্যাকেজিং, কমিশন ইত্যাদি)</h3><div id="sc"></div>
     <button type="button" class="sm" data-add="sc">+ খরচ যোগ</button>
+    <div class="top"><label>প্রাপ্ত টাকা (৳)<input id="spaid" type="number" min="0" step="any"></label><label>কোন মাধ্যমে পেলেন<select id="spm"><option>নগদ</option><option>ব্যাংক</option><option>বিকাশ</option></select></label><label>বিক্রির খরচ কোথা থেকে দিলেন<select id="scm"><option>নগদ</option><option>ব্যাংক</option><option>বিকাশ</option></select></label><label>&nbsp;<button type="button" class="sm" id="sfull">পুরো টাকা</button></label></div>
     <div class="sum" id="ssum"></div>
     <div id="smsg" class="loss" role="alert"></div>
     <button type="button" class="btn" id="ssave">বিক্রয় ইনভয়েজ সংরক্ষণ</button>
@@ -139,14 +144,31 @@ small{color:var(--mute)}
       <label>তারিখ<input type="date" id="ed"></label>
       <label>খাত<select id="ec"><option>দোকান ভাড়া</option><option>কর্মচারীর বেতন</option><option>বিদ্যুৎ/পানি/গ্যাস</option><option>মোবাইল/ইন্টারনেট</option><option>বিপণন/বিজ্ঞাপন</option><option>অন্যান্য ব্যয়</option></select></label>
       <label>বিবরণ<input id="en"></label>
+      <label>কোন মাধ্যমে দিলেন<select id="ecm"><option>নগদ</option><option>ব্যাংক</option><option>বিকাশ</option></select></label>
       <label>টাকা (৳)<input id="ea" type="number" min="0" step="any"></label>
     </div>
     <button type="button" class="btn" id="esave">খরচ সংরক্ষণ</button>
   </div>
   <div class="card"><h2>খরচের তালিকা</h2><div class="scroll" id="le"></div></div>
 </section>
-<div class="card noprint"><h2>ডাটা সুরক্ষা</h2><p id="st" class="loss">⏳ ক্লাউডের সাথে সংযোগ হচ্ছে…</p>
+<section id="t-money" class="hide">
+ <div class="card"><h2>টাকার হিসাব</h2><div class="bgrid" id="bals"></div></div>
+ <div class="card f"><h2>নতুন লেনদেন (জমা / উত্তোলন / ট্রান্সফার)</h2><div class="top">
+  <label>তারিখ<input type="date" id="td"></label>
+  <label>ধরন<select id="tk"><option value="in">জমা (+)</option><option value="out">উত্তোলন (−)</option><option value="tr">ট্রান্সফার</option></select></label>
+  <label>মাধ্যম / কোথা থেকে<select id="tm"><option>নগদ</option><option>ব্যাংক</option><option>বিকাশ</option></select></label>
+  <label>গন্তব্য (শুধু ট্রান্সফারে)<select id="tt"><option>ব্যাংক</option><option>নগদ</option><option>বিকাশ</option></select></label>
+  <label>টাকা (৳)<input id="ta" type="number" min="0" step="any"></label>
+  <label>বিবরণ<input id="tn"></label></div>
+  <button class="btn" type="button" id="tsave">লেনদেন সংরক্ষণ</button></div>
+ <div class="card"><h2>ক্রেতার কাছে পাওনা (বাকি বিক্রি)</h2><div class="scroll" id="recv"></div></div>
+ <div class="card"><h2>সরবরাহকারীকে দেনা (বাকি ক্রয়)</h2><div class="scroll" id="payl"></div></div>
+ <div class="card"><h2>সব লেনদেন</h2><div class="scroll" id="lt"></div></div>
+</section>
+<section id="t-backup" class="hide">
+<div class="card noprint"><h2>ডাটা সুরক্ষা ও ব্যাকআপ</h2><p>একটি বাটনেই সব ডাটা (ক্রয়, বিক্রয়, খরচ, টাকার লেনদেন) একসাথে ব্যাকআপ হয়।</p><p id="lb"></p><p id="st" class="loss">⏳ ক্লাউডের সাথে সংযোগ হচ্ছে…</p>
 <div class="acts" style="justify-content:flex-start"><button class="sm" id="bk" type="button">ব্যাকআপ ফাইল নামান</button><button class="sm" id="rs" type="button">ব্যাকআপ থেকে ফেরত আনুন</button><input type="file" id="rf" accept=".json,application/json" class="hide"></div></div>
+</section>
 <div id="pa"></div>
 </div>
 
@@ -156,9 +178,14 @@ small{color:var(--mute)}
 
 <script>
 const KEY="business-hisab-v2";
-let D={p:[],s:[],e:[],c:{p:0,s:0}};
+let D={p:[],s:[],e:[],t:[],c:{p:0,s:0}};
 try{const r=localStorage.getItem(KEY);if(r)D=Object.assign(D,JSON.parse(r));}catch(e){}
 let col=null;
+const AC=["নগদ","ব্যাংক","বিকাশ"];
+const paidOf=(o,k)=>D.t.filter(t=>t.ref===o.id&&t.rk===k).reduce((a,t)=>a+t.a,0);
+const dueOf=(k,o)=>o.pm===undefined?0:(k==="s"?tv(o):tv(o)+tc(o))-paidOf(o,k);
+const bal=m=>D.t.filter(t=>t.m===m).reduce((a,t)=>a+(t.k==="in"?t.a:-t.a),0);
+const addTx=(k,m,a,d,rk,ref,n)=>{if(!(a>0))return;const t={id:uid(),d,k,m,a,rk,ref,n};D.t.push(t);cput("t",t);};
 const lsave=()=>{try{localStorage.setItem(KEY,JSON.stringify(D));}catch(e){}};
 const save=lsave;
 const status=(t,bad)=>{const s=document.getElementById("st");if(s){s.textContent=t;s.className=bad?"loss":"gain";}};
@@ -215,6 +242,7 @@ function invH(k,o,internal){
       `<tr><td><b>মোট ব্যয়</b></td><td class="loss"><b>${T(cost)}</b></td></tr>`],
       `<tfoot><tr><td>${pr>=0?"নিট লাভ":"নিট ক্ষতি"}</td><td class="${cls(pr)}">${T(Math.abs(pr))}</td></tr></tfoot>`);
   }
+  if(o.pm!==undefined){const kk=isP?"p":"s",tt=isP?sub+c:sub,pdv=paidOf(o,kk);h+=`<p>মোট ${T(tt)} · ${isP?"পরিশোধ":"প্রাপ্ত"} ${T(pdv)} · <b>বাকি ${T(tt-pdv)}</b></p>`;}
   return h+"</div>";
 }
 function printHTML(html){$("pa").innerHTML=html;document.body.classList.add("pi");window.print();setTimeout(()=>document.body.classList.remove("pi"),300);}
@@ -233,9 +261,9 @@ function sums(){
   [["pi","pc","psum",1],["si","sc","ssum",0]].forEach(([a,b,s,isP])=>{
     document.querySelectorAll(`#${a} .r`).forEach(r=>r.querySelector("output").textContent=T(r.querySelector(".q").value*r.querySelector(".u").value));
     const o=read(a,b),sub=tv(o),c=tc(o);
-    if(isP)$(s).innerHTML=`<span>পণ্যের মূল্য</span><b>${T(sub)}</b><span>ক্রয় সংক্রান্ত খরচ</span><b>${T(c)}</b><span>মোট ব্যয়</span><b>${T(sub+c)}</b>`;
+    if(isP)$(s).innerHTML=`<span>পণ্যের মূল্য</span><b>${T(sub)}</b><span>ক্রয় সংক্রান্ত খরচ</span><b>${T(c)}</b><span>মোট ব্যয়</span><b>${T(sub+c)}</b><span>পরিশোধ</span><b>${T(+$("ppaid").value||0)}</b><span>বাকি (দেনা)</span><b class="loss">${T(sub+c-(+$("ppaid").value||0))}</b>`;
     else{const m=calc(),cg=saleCogs(o,m),pr=sub-cg-c;
-      $(s).innerHTML=`<span>মোট আয় (বিক্রয়)</span><b class="gain">${T(sub)}</b><span>পণ্যের ক্রয়মূল্য</span><b>${T(cg)}</b><span>বিক্রির খরচ</span><b>${T(c)}</b><span>মোট ব্যয়</span><b class="loss">${T(cg+c)}</b><span>${pr>=0?"লাভ":"ক্ষতি"}</span><b class="${cls(pr)}">${T(Math.abs(pr))}</b>`;}
+      $(s).innerHTML=`<span>মোট আয় (বিক্রয়)</span><b class="gain">${T(sub)}</b><span>পণ্যের ক্রয়মূল্য</span><b>${T(cg)}</b><span>বিক্রির খরচ</span><b>${T(c)}</b><span>মোট ব্যয়</span><b class="loss">${T(cg+c)}</b><span>${pr>=0?"লাভ":"ক্ষতি"}</span><b class="${cls(pr)}">${T(Math.abs(pr))}</b><span>প্রাপ্ত টাকা</span><b>${T(+$("spaid").value||0)}</b><span>বাকি (পাওনা)</span><b>${T(sub-(+$("spaid").value||0))}</b>`;}
   });
 }
 function resetForm(a,b){$(a).innerHTML="";$(b).innerHTML="";addRow(a);addRow(b);sums();}
@@ -282,35 +310,56 @@ function render(){
   $("lp").innerHTML=tbl(["ইনভয়েজ","তারিখ","সরবরাহকারী","পণ্য","মোট ব্যয়",""],desc(D.p).map(p=>`<tr><td>${p.no}</td><td>${p.d}</td><td>${who(p)}</td><td>${p.items.length}টি</td><td>${T(tv(p)+tc(p))}</td><td>${A("p",p.id)}</td></tr>`));
   $("ls").innerHTML=tbl(["ইনভয়েজ","তারিখ","ক্রেতা","পণ্য","আয়","লাভ/ক্ষতি",""],desc(D.s).map(s=>{const pr=tv(s)-saleCogs(s,m)-tc(s);return `<tr><td>${s.no}</td><td>${s.d}</td><td>${who(s)}</td><td>${s.items.length}টি</td><td>${T(tv(s))}</td><td class="${cls(pr)}">${T(pr)}</td><td>${A("s",s.id)}</td></tr>`;}));
   $("le").innerHTML=tbl(["তারিখ","খাত","বিবরণ","টাকা",""],[...D.e].sort((a,b)=>b.d.localeCompare(a.d)).map(e=>`<tr><td>${e.d}</td><td>${esc(e.c)}</td><td>${esc(e.n||"")}</td><td>${T(e.a)}</td><td><div class="acts"><button class="sm del" data-a="d" data-k="e" data-id="${e.id}">মুছুন</button></div></td></tr>`));
-  $("ph").textContent="ব্যবসার হিসাব রিপোর্ট"+($("from").value||$("to").value?` (${$("from").value||"শুরু"} থেকে ${$("to").value||"আজ"})`:"");
+  renderMoney();$("ph").textContent="ব্যবসার হিসাব রিপোর্ট"+($("from").value||$("to").value?` (${$("from").value||"শুরু"} থেকে ${$("to").value||"আজ"})`:"");
   sums();
 }
 
+function renderMoney(){
+  const bs=AC.map(m=>[m,bal(m)]),tot=bs.reduce((a,x)=>a+x[1],0);
+  const sd=D.s.filter(s=>dueOf("s",s)>0),pd=D.p.filter(p=>dueOf("p",p)>0);
+  const rc=sd.reduce((a,s)=>a+dueOf("s",s),0),py=pd.reduce((a,p)=>a+dueOf("p",p),0);
+  $("bals").innerHTML=bs.map(([m,v])=>`<div class="bc"><small>${m}</small><b class="${cls(v)}">${T(v)}</b></div>`).join("")+`<div class="bc"><small>মোট জমা</small><b>${T(tot)}</b></div><div class="bc"><small>পাওনা (ক্রেতার বাকি)</small><b>${T(rc)}</b></div><div class="bc"><small>দেনা (সরবরাহকারীকে বাকি)</small><b class="loss">${T(py)}</b></div>`;
+  const row=(k,o)=>`<tr><td>${o.no}</td><td>${o.d}</td><td>${who(o)}</td><td>${T(k==="s"?tv(o):tv(o)+tc(o))}</td><td>${T(paidOf(o,k))}</td><td><b>${T(dueOf(k,o))}</b></td><td><button class="sm" data-a="pay" data-k="${k}" data-id="${o.id}">${k==="s"?"টাকা নিন":"টাকা দিন"}</button></td></tr>`;
+  const h=["ইনভয়েজ","তারিখ","নাম","মোট","পরিশোধ/প্রাপ্ত","বাকি",""];
+  const ft=(a,k)=>`<tfoot><tr><td colspan="5">মোট বাকি</td><td>${T(a)}</td><td></td></tr></tfoot>`;
+  $("recv").innerHTML=tbl(h,sd.map(s=>row("s",s)),ft(rc));
+  $("payl").innerHTML=tbl(h,pd.map(p=>row("p",p)),ft(py));
+  $("lt").innerHTML=tbl(["তারিখ","মাধ্যম","টাকা","বিবরণ",""],[...D.t].sort((a,b)=>b.d.localeCompare(a.d)).map(t=>`<tr><td>${t.d}</td><td>${t.m}</td><td class="${t.k==="in"?"gain":"loss"}">${t.k==="in"?"+":"−"}${T(t.a)}</td><td>${esc(t.n||"")}</td><td>${t.rk==="o"?`<div class="acts"><button class="sm del" data-a="dt" data-id="${t.id}">মুছুন</button></div>`:""}</td></tr>`));
+  try{$("lb").textContent="সর্বশেষ ব্যাকআপ: "+(localStorage.getItem("hisab-lastbk")||"এখনো নেওয়া হয়নি");}catch(e){}
+}
+function payDlg(k,o){
+  const due=dueOf(k,o);
+  $("dbody").innerHTML=`<div class="inv"><h2>${k==="s"?"টাকা গ্রহণ":"টাকা পরিশোধ"}: ${o.no}</h2><p>${esc(o.who||"")} · বাকি <b>${T(due)}</b></p><div class="top"><label>তারিখ<input type="date" id="qd" value="${today}"></label><label>টাকা<input type="number" id="qa" value="${due}" step="any"></label><label>মাধ্যম<select id="qm">${AC.map(x=>`<option>${x}</option>`).join("")}</select></label></div></div>`;
+  $("dacts").innerHTML=`<button class="sm btn" id="q1">সংরক্ষণ</button><button class="sm" id="d0">বন্ধ</button>`;
+  $("d0").onclick=()=>$("dlg").close();
+  $("q1").onclick=()=>{const a=Math.min(+$("qa").value||0,due);if(a>0){addTx(k==="s"?"in":"out",$("qm").value,a,$("qd").value||today,k,o.id,o.no+(k==="s"?" এর বাকি আদায়":" এর বাকি পরিশোধ"));render();}$("dlg").close();};
+  $("dlg").showModal();
+}
 /* ---------- events ---------- */
 document.addEventListener("click",e=>{
   const add=e.target.closest("[data-add]");if(add){addRow(add.dataset.add);return;}
   if(e.target.closest(".x")){const r=e.target.closest(".r"),p=r.parentElement;r.remove();if(!p.children.length)addRow(p.id);sums();return;}
   const b=e.target.closest("[data-a]");if(!b)return;
-  const{a,k,id}=b.dataset;if(a==="stk"){stockDetail(b.dataset.n);return;}const o=D[k].find(x=>x.id===id);
-  if(a==="d"){if(confirm("এই এন্ট্রি মুছে ফেলবেন?")){D[k]=D[k].filter(x=>x.id!==id);cdel(k,id);render();}}
+  const{a,k,id}=b.dataset;if(a==="stk"){stockDetail(b.dataset.n);return;}if(a==="dt"){if(confirm("এই লেনদেন মুছবেন? (ট্রান্সফার হলে দুটি লাইনই মুছুন)")){D.t=D.t.filter(x=>x.id!==id);cdel("t",id);render();}return;}if(a==="pay"){payDlg(k,D[k].find(x=>x.id===id));return;}const o=D[k].find(x=>x.id===id);
+  if(a==="d"){if(confirm("এই এন্ট্রি মুছে ফেলবেন?")){D[k]=D[k].filter(x=>x.id!==id);cdel(k,id);D.t.filter(t=>t.ref===id).forEach(t=>cdel("t",t.id));D.t=D.t.filter(t=>t.ref!==id);render();}}
   else if(a==="p")printHTML(invH(k,o,false));
   else if(a==="v"){$("dbody").innerHTML=invH(k,o,true);
     $("dacts").innerHTML=(k==="s"?`<button class="sm" id="d1">ইনভয়েজ প্রিন্ট</button><button class="sm" id="d2">আয়-ব্যয়সহ প্রিন্ট</button>`:`<button class="sm" id="d1">প্রিন্ট</button>`)+`<button class="sm" id="d0">বন্ধ</button>`;
     $("d0").onclick=()=>$("dlg").close();$("d1").onclick=()=>printHTML(invH(k,o,false));if($("d2"))$("d2").onclick=()=>printHTML(invH(k,o,true));
     $("dlg").showModal();}
 });
-document.addEventListener("input",e=>{if(e.target.closest("#pi,#pc,#si,#sc"))sums();});
+document.addEventListener("input",e=>{if(e.target.closest("#pi,#pc,#si,#sc,#ppaid,#spaid"))sums();});
 $("psave").onclick=()=>{const v=read("pi","pc");$("pmsg").textContent="";
   if(!v.items.length){$("pmsg").textContent="কমপক্ষে একটি পণ্যের নাম ও পরিমাণ দিন।";return;}
-  const po={id:uid(),no:pad("P",++D.c.p),d:$("pd").value||today,who:$("pn").value.trim(),ph:$("pph").value.trim(),ad:$("paddr").value.trim(),...v};D.p.push(po);cput("p",po);cmeta();["pn","pph","paddr"].forEach(i=>$(i).value="");resetForm("pi","pc");render();};
+  const po={id:uid(),no:pad("P",++D.c.p),d:$("pd").value||today,who:$("pn").value.trim(),ph:$("pph").value.trim(),ad:$("paddr").value.trim(),...v,pm:1};D.p.push(po);cput("p",po);cmeta();addTx("out",$("ppm").value,Math.min(+$("ppaid").value||0,tv(po)+tc(po)),po.d,"p",po.id,po.no+" এর পরিশোধ");$("ppaid").value="";["pn","pph","paddr"].forEach(i=>$(i).value="");resetForm("pi","pc");render();};
 $("ssave").onclick=()=>{const v=read("si","sc"),m=calc(),need={};$("smsg").textContent="";
   if(!v.items.length){$("smsg").textContent="কমপক্ষে একটি পণ্যের নাম ও পরিমাণ দিন।";return;}
   v.items.forEach(x=>need[x.i]=(need[x.i]||0)+x.q);
   const bad=Object.keys(need).filter(i=>!m[i]||need[i]>m[i].left);
   if(bad.length){$("smsg").textContent="স্টক কম: "+bad.map(i=>`${i} (আছে ${N(m[i]?m[i].left:0)})`).join(", ");return;}
-  const so={id:uid(),no:pad("S",++D.c.s),d:$("sd").value||today,who:$("sn").value.trim(),ph:$("sph").value.trim(),ad:$("saddr").value.trim(),...v};D.s.push(so);cput("s",so);cmeta();["sn","sph","saddr"].forEach(i=>$(i).value="");resetForm("si","sc");render();};
-$("esave").onclick=()=>{const a=+$("ea").value;if(!(a>0))return;const eo={id:uid(),d:$("ed").value||today,c:$("ec").value,n:$("en").value.trim(),a};D.e.push(eo);cput("e",eo);$("en").value=$("ea").value="";render();};
-$("tabs").onclick=e=>{const b=e.target.closest("button");if(!b)return;document.querySelectorAll("#tabs button").forEach(x=>x.setAttribute("aria-selected",x===b));["report","stock","purchase","sale","expense"].forEach(t=>$("t-"+t).classList.toggle("hide",t!==b.dataset.t));};
+  const so={id:uid(),no:pad("S",++D.c.s),d:$("sd").value||today,who:$("sn").value.trim(),ph:$("sph").value.trim(),ad:$("saddr").value.trim(),...v,pm:1};D.s.push(so);cput("s",so);cmeta();addTx("in",$("spm").value,Math.min(+$("spaid").value||0,tv(so)),so.d,"s",so.id,so.no+" এর প্রাপ্তি");addTx("out",$("scm").value,tc(so),so.d,"c",so.id,so.no+" এর বিক্রির খরচ");$("spaid").value="";["sn","sph","saddr"].forEach(i=>$(i).value="");resetForm("si","sc");render();};
+$("esave").onclick=()=>{const a=+$("ea").value;if(!(a>0))return;const eo={id:uid(),d:$("ed").value||today,c:$("ec").value,n:$("en").value.trim(),a};D.e.push(eo);cput("e",eo);addTx("out",$("ecm").value,a,eo.d,"e",eo.id,"খরচ: "+eo.c);$("en").value=$("ea").value="";render();};
+$("tabs").onclick=e=>{const b=e.target.closest("button");if(!b)return;document.querySelectorAll("#tabs button").forEach(x=>x.setAttribute("aria-selected",x===b));["report","stock","purchase","sale","expense","money","backup"].forEach(t=>$("t-"+t).classList.toggle("hide",t!==b.dataset.t));};
 $("from").onchange=$("to").onchange=render;
 $("clr").onclick=()=>{$("from").value=$("to").value="";render();};
 $("prt").onclick=()=>window.print();
@@ -335,10 +384,18 @@ $("bk").onclick=async()=>{const name=`hisab-backup-${today}.json`,data=JSON.stri
 $("rs").onclick=()=>$("rf").click();
 $("rf").onchange=async e=>{const f=e.target.files[0];if(!f)return;
   try{const b=JSON.parse(await f.text());if(!confirm("ব্যাকআপের ডাটা যোগ হবে (একই ইনভয়েজ থাকলে ব্যাকআপেরটি বসবে)। চালিয়ে যাবেন?"))return;
-    for(const k of["p","s","e"])for(const o of(b[k]||[])){const i=D[k].findIndex(x=>x.id===o.id);if(i<0)D[k].push(o);else D[k][i]=o;await cput(k,o);}
+    for(const k of["p","s","e","t"])for(const o of(b[k]||[])){const i=D[k].findIndex(x=>x.id===o.id);if(i<0)D[k].push(o);else D[k][i]=o;await cput(k,o);}
     D.c.p=Math.max(D.c.p,(b.c&&b.c.p)||0);D.c.s=Math.max(D.c.s,(b.c&&b.c.s)||0);await cmeta();render();alert("ব্যাকআপ ফেরত আনা হয়েছে।");
   }catch(err){alert("ফাইলটি পড়া যায়নি।");}e.target.value="";};
 
+$("td").value=today;
+$("pfull").onclick=()=>{const o=read("pi","pc");$("ppaid").value=tv(o)+tc(o);sums();};
+$("sfull").onclick=()=>{const o=read("si","sc");$("spaid").value=tv(o);sums();};
+$("tsave").onclick=()=>{const a=+$("ta").value,k=$("tk").value,m=$("tm").value,d=$("td").value||today,n=$("tn").value.trim();if(!(a>0))return;
+  if(k==="tr"){const to=$("tt").value;if(to===m){alert("দুটি আলাদা মাধ্যম বাছুন।");return;}addTx("out",m,a,d,"o","","ট্রান্সফার → "+to+(n?": "+n:""));addTx("in",to,a,d,"o","","ট্রান্সফার ← "+m+(n?": "+n:""));}
+  else addTx(k,m,a,d,"o","",n||(k==="in"?"জমা":"উত্তোলন"));
+  $("ta").value=$("tn").value="";render();};
+$("bk").addEventListener("click",()=>{try{localStorage.setItem("hisab-lastbk",new Date().toLocaleString("bn-BD"));}catch(e){}setTimeout(render,300);});
 resetForm("pi","pc");resetForm("si","sc");render();
 
 (async()=>{
@@ -352,12 +409,12 @@ resetForm("pi","pc");resetForm("si","sc");render();
     const tm=setTimeout(()=>{if(first)status("⚠ ক্লাউড সাড়া দিচ্ছে না — ব্যাকআপ নিন",1);},10000);
     col.onSnapshot(async snap=>{
       clearTimeout(tm);
-      const n={p:[],s:[],e:[],c:{p:0,s:0}};
+      const n={p:[],s:[],e:[],t:[],c:{p:0,s:0}};
       snap.docs.forEach(d=>{const v=d.data();if(d.id==="meta")Object.assign(n.c,v);else if(n[d.id[0]]&&Array.isArray(n[d.id[0]]))n[d.id[0]].push(v);});
       if(first){first=false;
         if(!n.p.length&&!n.s.length&&!n.e.length&&(D.p.length||D.s.length||D.e.length)){
           status("পুরনো ডাটা ক্লাউডে তোলা হচ্ছে…");
-          for(const k of["p","s","e"])for(const o of D[k])await cput(k,o);
+          for(const k of["p","s","e","t"])for(const o of D[k])await cput(k,o);
           await cmeta();status(OKT);return;}}
       const mx=(a)=>Math.max(0,...a.map(x=>parseInt(String(x.no).slice(2))||0));
       n.c.p=Math.max(n.c.p||0,mx(n.p));n.c.s=Math.max(n.c.s||0,mx(n.s));
