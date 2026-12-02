@@ -104,6 +104,11 @@ small{color:var(--mute)}
 .menu button[data-p].on{background:var(--head);color:var(--accent);font-weight:700}
 @media (min-width:900px){.menu{transform:none!important}.mbtn,.mback,.mx{display:none!important}.wrap{margin:0 0 0 275px}}
 @media print{.menu,.mback,.mbtn,.ptitle,#fbanner,.lsbar{display:none!important}.wrap{margin:0!important}}
+.gate{position:fixed;inset:0;background:var(--bg);z-index:100;overflow:auto;display:flex;justify-content:center;padding:16px}
+.gbox{max-width:520px;width:100%}
+.ph-hide{display:none!important}
+body.nocost button[data-a="stk"]{pointer-events:none;text-decoration:none;color:inherit;font-weight:400}
+@media print{.gate{display:none!important}}
 </style>
 </head>
 <body>
@@ -305,12 +310,19 @@ small{color:var(--mute)}
 <div id="pa"></div>
 </div>
 
+<div id="gate" class="gate hide"><div class="gbox" id="gbox"></div></div>
 <dialog id="dlg"><div id="dbody"></div>
   <div class="acts noprint" style="margin-top:12px"><button class="sm" id="dx" type="button">Excel</button></div><div class="acts noprint" style="margin-top:6px" id="dacts"></div></dialog>
 <datalist id="items"></datalist><datalist id="sup"></datalist><datalist id="cus"></datalist>
 
 <script>
-const KEY="business-hisab-v2";
+const FBS=(()=>{
+  try{const m=(location.hash||"").match(/#fb=([A-Za-z0-9+\/=_-]+)/);
+    if(m&&!window.claude){const o=JSON.parse(decodeURIComponent(escape(atob(m[1]))));if(o&&o.c&&o.c.apiKey){localStorage.setItem("hisab-fb",JSON.stringify({cfg:o.c,shop:o.s||"main"}));history.replaceState(null,"",location.pathname+location.search);}}}catch(e){}
+  try{return JSON.parse(localStorage.getItem("hisab-fb")||"null");}catch(e){return null;}
+})();
+const MULTI=!!FBS&&!window.claude;
+const KEY=MULTI?"business-hisab-mu-"+FBS.cfg.projectId+"-"+FBS.shop:"business-hisab-v2";
 let D={p:[],s:[],e:[],t:[],r:[],a:[],h:[],k:[],f:[],g:[],n:[],u:[],x:[],l:[],c:{p:0,s:0}};
 try{const r=localStorage.getItem(KEY);if(r)D=Object.assign(D,JSON.parse(r));}catch(e){}
 let col=null;
@@ -334,9 +346,9 @@ const lsave=()=>{try{localStorage.setItem(KEY,JSON.stringify(D));}catch(e){}};
 const save=lsave;
 const status=(t,bad)=>{const s=document.getElementById("st");if(s){s.textContent=t;s.className=bad?"loss":"gain";}};
 const OKT="✔ ক্লাউডে সংরক্ষিত",BADT="⚠ ক্লাউডে সেভ হয়নি — এখনই ব্যাকআপ নিন";
-async function cput(k,o){lsave();if(!col)return;try{status("সেভ হচ্ছে…");await col.doc(k+"_"+o.id).set(o);status(OKT);}catch(e){status(BADT,1);}}
-async function cdel(k,id){lsave();if(!col)return;try{await col.doc(k+"_"+id).delete();status(OKT);}catch(e){status(BADT,1);}}
-async function cmeta(){if(!col)return;try{await col.doc("meta").set({...D.c});}catch(e){status(BADT,1);}}
+async function cput(k,o){lsave();if(!col)return;try{status("সেভ হচ্ছে…");await col.doc(k+"_"+o.id).set(MULTI?{j:JSON.stringify(o)}:o);status(OKT);}catch(e){status(BADT,1);if(MULTI&&e&&e.code==="permission-denied")alert("এই কাজের অনুমতি নেই। সার্ভার আটকে দিয়েছে।");}}
+async function cdel(k,id){lsave();if(!col)return;try{await col.doc(k+"_"+id).delete();status(OKT);}catch(e){status(BADT,1);if(MULTI&&e&&e.code==="permission-denied")alert("এই কাজের অনুমতি নেই। সার্ভার আটকে দিয়েছে।");}}
+async function cmeta(){if(!col||MULTI)return;try{await col.doc("meta").set({...D.c});}catch(e){status(BADT,1);}}
 const who=o=>esc(o.who||"—")+(o.ph?` <small>${esc(o.ph)}</small>`:"");
 const $=id=>document.getElementById(id);
 let NUM=(()=>{try{return localStorage.getItem("hisab-num")||"en-IN";}catch(e){return "en-IN";}})();
@@ -356,7 +368,7 @@ const dc=o=>+o.dc||0;
 const st=o=>tv(o)-dc(o);
 const discOf=(p,sub)=>{const v=+$(p+"v").value||0;return Math.max(0,$(p+"u").value==="%"?Math.min(sub,sub*v/100):Math.min(sub,v));};
 const tbl=(h,rows,f)=>rows.length?`<table><thead><tr>${h.map(x=>`<th>${x}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody>${f||""}</table>`:'<div class="empty">এখনো কোনো তথ্য নেই।</div>';
-const pad=(p,n)=>p+"-"+String(n).padStart(4,"0");
+const pad=(p,n)=>p+"-"+myCode()+String(n).padStart(4,"0");
 
 function calc(){
   const m={};
@@ -511,7 +523,7 @@ function renderMisc(){
   const inr=rr.filter(r=>inR(r.d)),sa=inr.filter(r=>r.k==="s").reduce((a,r)=>a+rv(r),0),pa=inr.filter(r=>r.k==="p").reduce((a,r)=>a+rv(r),0);
   $("retrep").innerHTML=tbl(["নং","তারিখ","ধরন","ইনভয়েজ","পক্ষ","মূল্য"],inr.map(r=>`<tr>${cols(r)}</tr>`),`<tfoot><tr><td colspan="5">বিক্রয় রিটার্ন মোট</td><td>${T(sa)}</td></tr><tr><td colspan="5">ক্রয় রিটার্ন মোট</td><td>${T(pa)}</td></tr></tfoot>`);
 }
-function payDlg(k,o){
+function payDlg(k,o){if(!needP(k==="s"?["sale","money"]:["purchase","money"]))return;
   const due=dueOf(k,o),ad=Math.abs(due),inn=(k==="s")===(due>0),rk=due>0?k:k+"r";
   const ttl=k==="s"?(due>0?"টাকা গ্রহণ":"ক্রেতাকে ফেরত"):(due>0?"টাকা পরিশোধ":"সরবরাহকারীর কাছ থেকে ফেরত");
   $("dbody").innerHTML=`<div class="inv"><h2>${ttl}: ${o.no}</h2><p>${esc(o.who||"")} · বাকি <b>${T(ad)}</b></p><div class="top"><label>তারিখ<input type="date" id="qd" value="${today}"></label><label>টাকা<input type="number" id="qa" value="${ad}" step="any"></label><label>মাধ্যম<select id="qm">${AC.map(x=>`<option>${x}</option>`).join("")}</select></label></div></div>`;
@@ -585,7 +597,7 @@ function fxOverdue(){
   D.f.filter(t=>t.on!==false).forEach(t=>{for(let m=t.from||cm,g=0;m<=cm&&g<60;m=nextM(m),g++){if(!D.e.some(x=>x.fx===t.id&&x.fm===m)&&dueDate(t,m)<today)out.push({t,mon:m});}});
   return out;
 }
-function fxDlg(t,mon){
+function fxDlg(t,mon){if(!needP("expense"))return;
   const due=dueDate(t,mon);
   $("dbody").innerHTML=`<div class="inv"><h2>স্থায়ী খরচ: ${esc(t.c)} (${mon})</h2><div class="top"><label>তারিখ<input type="date" id="xd" value="${due<=today?due:today}"></label><label>টাকা<input type="number" id="xa" value="${t.a}" step="any"></label><label>মাধ্যম<select id="xm">${AC.map(x=>`<option${x===t.m?" selected":""}>${x}</option>`).join("")}</select></label></div></div>`;
   $("dacts").innerHTML=`<button class="sm btn" id="q1">সংরক্ষণ</button><button class="sm" id="d0">বন্ধ</button>`;
@@ -715,7 +727,7 @@ function exportXlsx(root,fname){
 /* ---------- v4: edit, history, search, heads, funds, assets, expense ledger ---------- */
 const clone=o=>JSON.parse(JSON.stringify(o));
 const nz=s=>String(s==null?"":s).replace(/[০-৯]/g,c=>"০১২৩৪৫৬৭৮৯".indexOf(c)).replace(/,/g,"").toLowerCase();
-const userName=()=>{try{return localStorage.getItem("hisab-user")||"মালিক";}catch(e){return "মালিক";}};
+const userName=()=>MULTI&&ME?ME.name:(()=>{try{return localStorage.getItem("hisab-user")||"মালিক";}catch(e){return "মালিক";}})();
 const DEPHEAD="অবচয় (স্থায়ী সম্পদ)",INTHEAD="ঋণের সুদ / অতিরিক্ত";
 const TYN={inv:"বিনিয়োগ নিলাম",loan:"ঋণ নিলাম",invr:"বিনিয়োগ ফেরত দিলাম",loanr:"ঋণ ফেরত দিলাম"};
 const ENT={p:"ক্রয় ইনভয়েজ",s:"বিক্রয় ইনভয়েজ",r:"রিটার্ন",e:"খরচ",t:"টাকার লেনদেন",a:"স্টক সমন্বয়",f:"স্থায়ী খরচ",k:"পণ্য",n:"ঋণ-বিনিয়োগ",u:"পক্ষ",x:"স্থায়ী সম্পদ",h:"খরচের খাত"};
@@ -769,7 +781,7 @@ function renderHeads(){
   const blank=u[""]?`<p class="warn">⚠ ${u[""].e+u[""].c+u[""].f}টি খরচের কোনো খাতের নাম নেই। সংশ্লিষ্ট ইনভয়েজ এডিট করে খাত দিন।</p>`:"";
   $("hl").innerHTML=blank+tbl(["খাত","সাধারণ খরচ","ইনভয়েজের খরচ","স্থায়ী খরচ",""],rows);
 }
-function renameHead(old,nw){
+function renameHead(old,nw){if(!needP("expense"))return;if(!flag("edit")){alert("এডিটের অনুমতি নেই।");return;}
   nw=nm(nw);if(!nw||nw===old)return;
   const ex=heads().find(x=>nk(x)===nk(nw)&&x!==old),tgt=ex||nw;
   if(ex&&!confirm('"'+ex+'" আগে থেকেই আছে। দুটি খাত এক হয়ে যাবে। চালিয়ে যাবেন?'))return;
@@ -798,7 +810,7 @@ function gIndex(){
   D.n.forEach(o=>{const p=D.u.find(u=>u.id===o.pt);r.push({k:"n",id:o.id,t:"ঋণ-বিনিয়োগ",l:(p?p.n:"মালিক")+" — "+TYN[o.ty],s:o.d+" · "+T(o.a),x:[p?p.n:"মালিক",p?p.ph:"",TYN[o.ty],o.n,o.d,o.a].join(" ")});});
   D.u.forEach(o=>r.push({k:"u",id:o.id,t:"পক্ষ",l:o.n,s:o.ph||"",x:[o.n,o.ph,o.ad].join(" ")}));
   D.f.forEach(o=>r.push({k:"f",id:o.id,t:"স্থায়ী খরচ",l:o.c,s:T(o.a)+" · প্রতি মাসের "+o.day+" তারিখ",x:[o.c,o.n,o.a].join(" ")}));
-  return r;
+  return MULTI?r.filter(x=>kindV(x.k)):r;
 }
 function gSearch(){
   const q=nz($("gs").value).trim().split(/\s+/).filter(Boolean),box=$("gres");
@@ -816,9 +828,9 @@ function applyFilters(){
 const TABOF={p:"purchase",s:"sale",r:"rets",k:"prod",e:"expense",t:"money",a:"adj",x:"asset",n:"fund",u:"fund",f:"fx"};
 const TSID={e:"le",t:"lt",a:"la",x:"aslist",n:"lfl",u:"lfsum",f:"fl"};
 function showInv(k,o){
-  $("dbody").innerHTML=invH(k,o,true);
-  $("dacts").innerHTML=(k==="s"?`<button class="sm" id="d1">ইনভয়েজ প্রিন্ট</button><button class="sm" id="d2">আয়-ব্যয়সহ প্রিন্ট</button>`:`<button class="sm" id="d1">প্রিন্ট</button>`)+`<button class="sm" id="d3">এডিট</button><button class="sm" id="d0">বন্ধ</button>`;
-  $("d0").onclick=()=>$("dlg").close();$("d1").onclick=()=>printHTML(invH(k,o,false));if($("d2"))$("d2").onclick=()=>printHTML(invH(k,o,true));
+  $("dbody").innerHTML=invH(k,o,flag("cost"));
+  $("dacts").innerHTML=(k==="s"?`<button class="sm" id="d1">ইনভয়েজ প্রিন্ট</button>${flag("cost")?`<button class="sm" id="d2">আয়-ব্যয়সহ প্রিন্ট</button>`:""}`:`<button class="sm" id="d1">প্রিন্ট</button>`)+`<button class="sm" id="d3">এডিট</button><button class="sm" id="d0">বন্ধ</button>`;
+  $("d0").onclick=()=>$("dlg").close();$("d1").onclick=()=>printHTML(invH(k,o,false));if($("d2"))$("d2").onclick=()=>printHTML(invH(k,o,flag("cost")));
   $("d3").onclick=()=>{$("dlg").close();editInv(k,o);};
   $("dlg").showModal();
 }
@@ -835,7 +847,7 @@ function gOpen(k,id){
 
 /* ----- edit flows ----- */
 let editing=null,kEdit=null,fxEdit=null,fundEditId=null,assetEditId=null;
-function editRec(k,id){
+function editRec(k,id){if(!flag("edit")||!kindW(k)){alert("এডিটের অনুমতি নেই।");return;}
   const o=D[k].find(x=>x.id===id);if(!o)return;
   if(k==="p"||k==="s")return editInv(k,o);
   if(k==="e")return editExp(o);
@@ -914,7 +926,7 @@ function stockCheckEdit(k,o,items){
   });
   return bad.join("; ");
 }
-function savePurchase(){
+function savePurchase(){if(!needP("purchase"))return;
   const v=read("pi","pc");$("pmsg").textContent="";
   if(!v.items.length){$("pmsg").textContent="কমপক্ষে একটি পণ্যের নাম ও পরিমাণ দিন।";return;}
   if(v.costs.some(c=>!c.n)){$("pmsg").textContent="প্রতিটি খরচের জন্য খাত বাছুন।";return;}
@@ -928,7 +940,7 @@ function savePurchase(){
   addTx("out",$("ppm").value,Math.min(+$("ppaid").value||0,st(po)+tc(po)),po.d,"p",po.id,po.no+" এর পরিশোধ");
   $("ppaid").value="";$("pdv").value="";["pn","pph","paddr"].forEach(i=>$(i).value="");resetForm("pi","pc");render();
 }
-function saveSale(){
+function saveSale(){if(!needP("sale"))return;
   const v=read("si","sc"),m=calc(),need={};$("smsg").textContent="";
   if(!v.items.length){$("smsg").textContent="কমপক্ষে একটি পণ্যের নাম ও পরিমাণ দিন।";return;}
   if(v.costs.some(c=>!c.n)){$("smsg").textContent="প্রতিটি খরচের জন্য খাত বাছুন।";return;}
@@ -950,7 +962,7 @@ function saveSale(){
   $("spaid").value="";$("sdv").value="";["sn","sph","saddr"].forEach(i=>$(i).value="");resetForm("si","sc");render();
 }
 /* ----- return dialog (new + edit) ----- */
-function retDlg(k,o,er){
+function retDlg(k,o,er){if(!needP("ret"))return;if(er&&!flag("edit")){alert("এডিটের অনুমতি নেই।");return;}
   const m=calc(),t=tv(o),g={};
   o.items.forEach(x=>{const e=g[x.i]??={q:0,v:0};e.q+=x.q;e.v+=lv(x)*(t?1-dc(o)/t:1);});
   const eq=i=>er?er.items.filter(x=>x.i===i).reduce((a,x)=>a+x.q,0):0;
@@ -992,7 +1004,7 @@ function renameProduct(old,nw){
   D.a.forEach(a=>{if(a.i===old){a.i=tgt;cput("a",a);}});
   return tgt;
 }
-function saveProduct(){
+function saveProduct(){if(!needP("stock"))return;
   const n=nm($("kn").value);if(!n)return;
   const dup=D.k.find(x=>nk(x.n)===nk(n)&&x.id!==kEdit);if(dup){alert("এই পণ্য আগে থেকেই আছে: "+dup.n);return;}
   const nv={unit:nm($("ku").value),sp:+$("ks").value||0,min:+$("km").value||0};
@@ -1006,7 +1018,7 @@ function saveProduct(){
 function resetProd(){kEdit=null;["kn","ku","ks","km"].forEach(i=>$(i).value="");$("kn").readOnly=false;$("ksave").textContent="সংরক্ষণ";}
 /* ----- fixed expense edit ----- */
 function fxLoad(t){fxEdit=t.id;$("fc").value=t.c;$("fa").value=t.a;$("fd").value=t.day;$("fm").value=t.m;$("fn").value=t.n||"";$("fauto").checked=!!t.auto;$("fsave").textContent="স্থায়ী খরচ আপডেট করুন";$("fa").scrollIntoView({block:"center"});}
-function saveFixed(){
+function saveFixed(){if(!needP("expense"))return;
   const a=+$("fa").value;if(!(a>0))return;
   const o={c:$("fc").value,a,day:Math.min(31,Math.max(1,+$("fd").value||1)),m:$("fm").value,n:nm($("fn").value),auto:$("fauto").checked};
   if(D.f.some(x=>x.id!==fxEdit&&x.c===o.c&&nk(x.n||"")===nk(o.n))){alert("এই স্থায়ী খরচ আগে থেকেই আছে।");return;}
@@ -1027,10 +1039,11 @@ function doAct(a,k,id,b){
     case "asold":assetSale(id);return true;
     case "asoff":assetOff(id);return true;
     case "asre":assetRe(id);return true;
+    case "uedit":case "utog":case "upw":userAct(a,id);return true;
   }
   return false;
 }
-function delRec(k,id){
+function delRec(k,id){if(!flag("del")||!kindW(k)){alert("মোছার অনুমতি নেই।");return;}
   const o=(D[k]||[]).find(x=>x.id===id);
   if(k==="e"&&o&&o.fn){alert("এটি ঋণ-বিনিয়োগের সুদ। ঋণ-বিনিয়োগ ট্যাব থেকে বদলান বা মুছুন।");return;}
   if(k==="u"&&D.n.some(f=>f.pt===id)){alert("এই পক্ষের লেনদেন আছে, তাই মুছা যাবে না।");return;}
@@ -1055,7 +1068,7 @@ function fundApply(f){
 }
 function fundReset(){fundEditId=null;["lfa","lfi","lfn","lfpn","lfpp","lfpa"].forEach(i=>$(i).value="");$("lfd").value=today;$("lfsave").textContent="সংরক্ষণ";}
 function fundLoad(f){fundEditId=f.id;goTab("fund");$("lfd").value=f.d;renderFunds();$("lfp").value=f.pt||"";$("lft").value=f.ty;$("lfm").value=f.m;$("lfa").value=f.a;$("lfi").value=f.int||"";$("lfn").value=f.n||"";$("lfsave").textContent="আপডেট করুন";renderFunds();$("lfa").scrollIntoView({block:"center"});}
-function saveFund(){
+function saveFund(){if(!needP("fund"))return;
   const a=+$("lfa").value;if(!(a>0)){alert("টাকার অঙ্ক দিন।");return;}
   let pt=$("lfp").value;
   if(pt==="__new"){const n=nm($("lfpn").value);if(!n){alert("পক্ষের নাম দিন।");return;}let u=D.u.find(x=>nk(x.n)===nk(n));if(!u){u={id:uid(),n,ph:nm($("lfpp").value),ad:nm($("lfpa").value)};D.u.push(u);cput("u",u);}pt=u.id;}
@@ -1111,7 +1124,7 @@ function assetTx(a){
 }
 function assetReset(){assetEditId=null;["asnm","ascost","aslife","assalv","asnote"].forEach(i=>$(i).value="");$("asdt").value=today;$("assave").textContent="সম্পদ সংরক্ষণ";}
 function assetLoad(a){assetEditId=a.id;goTab("asset");$("asnm").value=a.n;$("asdt").value=a.d;$("ascost").value=a.cost;$("aslife").value=a.life;$("assalv").value=a.salv||"";$("asmeth").value=a.m;$("asnote").value=a.note||"";$("assave").textContent="আপডেট করুন";$("asnm").scrollIntoView({block:"center"});}
-function saveAsset(){
+function saveAsset(){if(!needP("asset"))return;
   const cost=+$("ascost").value,life=+$("aslife").value,n=nm($("asnm").value);
   if(!n||!(cost>0)||!(life>0)){alert("নাম, দাম ও আয়ুষ্কাল (বছর) দিন।");return;}
   const salv=Math.min(cost,+$("assalv").value||0),d=$("asdt").value||today,m=$("asmeth").value,note=nm($("asnote").value);
@@ -1121,7 +1134,7 @@ function saveAsset(){
   else{const a={id:uid(),n,d,cost,life,salv,m,note,st:"on"};D.x.push(a);cput("x",a);assetTx(a);}
   assetReset();render();
 }
-function assetSale(id){
+function assetSale(id){if(!needP("asset"))return;
   const a=D.x.find(x=>x.id===id);
   formDlg("সম্পদ বিক্রি: "+esc(a.n),[{id:"d",l:"বিক্রির তারিখ",t:"date",v:today},{id:"p",l:"বিক্রয়মূল্য (৳)",t:"number",v:""},{id:"m",l:"কোন মাধ্যমে পেলেন",o:AC,v:"নগদ"}],v=>{
     const p=+v.p||0,d=v.d||today;if(d<a.d)return "বিক্রির তারিখ কেনার তারিখের আগে হতে পারে না।";
@@ -1129,14 +1142,14 @@ function assetSale(id){
     logRaw("স্থায়ী সম্পদ",a.n,"বিক্রি",[["বিক্রয়মূল্য","",N(p)],["লাভ/(ক্ষতি)","",N(dispGL(a))]]);},
     "বিক্রয়মূল্য ও বর্তমান মূল্যের পার্থক্য লাভ-ক্ষতিতে যাবে।");
 }
-function assetOff(id){
+function assetOff(id){if(!needP("asset"))return;
   const a=D.x.find(x=>x.id===id);
   formDlg("সম্পদ বাতিল: "+esc(a.n),[{id:"d",l:"বাতিলের তারিখ",t:"date",v:today}],v=>{
     const d=v.d||today;if(d<a.d)return "তারিখ কেনার তারিখের আগে হতে পারে না।";
     const b=clone(a);Object.assign(a,{st:"off",ed:d,sp:0});cput("x",a);assetTx(a);logEdit("x",b,a);},
     "বাকি থাকা মূল্য একবারে ক্ষতি হিসেবে লাভ-ক্ষতিতে যাবে।");
 }
-function assetRe(id){
+function assetRe(id){if(!needP("asset"))return;
   const a=D.x.find(x=>x.id===id);if(!confirm("বিক্রি/বাতিল তুলে নিয়ে সম্পদটি আবার চালু করবেন?"))return;
   const b=clone(a);a.st="on";delete a.ed;delete a.sp;delete a.sm;cput("x",a);assetTx(a);logEdit("x",b,a);render();
 }
@@ -1210,22 +1223,22 @@ function renderMoney(){
   try{$("lb").textContent="সর্বশেষ ব্যাকআপ: "+(localStorage.getItem("hisab-lastbk")||"এখনো নেওয়া হয়নি");}catch(e){}
 }
 function renderV4(){
-  renderLists();renderBanner();fillCostSelects();renderFunds();renderAssets();renderExLedger();renderHist();
+  renderLists();renderBanner();fillCostSelects();renderMultiCard();renderUsers();renderFunds();renderAssets();renderExLedger();renderHist();
   const act=document.activeElement;
   if(act!==$("cu"))$("cu").value=(()=>{try{return localStorage.getItem("hisab-user")||"";}catch(e){return "";}})();
   $("cnum").value=NUM;
-  applyFilters();
+  applyFilters();applyPerms();
 }
 
 /* ---------- v5: side menu, date filter on every page, list totals ---------- */
-const PAGES={report:"রিপোর্ট",monthly:"মাসভিত্তিক তুলনা",sale:"বিক্রয় ইনভয়েজ",rets:"বিক্রয় রিটার্ন",ledS:"ক্রেতার লেজার",purchase:"ক্রয় ইনভয়েজ",retp:"ক্রয় রিটার্ন",ledP:"সরবরাহকারীর লেজার",prod:"পণ্যের তালিকা",stock:"স্টক রিপোর্ট",adj:"স্টক সমন্বয়",money:"টাকার হিসাব",cb:"ক্যাশ বুক",expense:"অন্যান্য খরচ",fx:"স্থায়ী খরচ",heads:"খরচের খাত",exl:"খরচের লেজার",fund:"ঋণ-বিনিয়োগ",asset:"স্থায়ী সম্পদ",hist:"ইতিহাস",backup:"ব্যাকআপ ও সেটিং"};
+const PAGES={report:"রিপোর্ট",monthly:"মাসভিত্তিক তুলনা",sale:"বিক্রয় ইনভয়েজ",rets:"বিক্রয় রিটার্ন",ledS:"ক্রেতার লেজার",purchase:"ক্রয় ইনভয়েজ",retp:"ক্রয় রিটার্ন",ledP:"সরবরাহকারীর লেজার",prod:"পণ্যের তালিকা",stock:"স্টক রিপোর্ট",adj:"স্টক সমন্বয়",money:"টাকার হিসাব",cb:"ক্যাশ বুক",expense:"অন্যান্য খরচ",fx:"স্থায়ী খরচ",heads:"খরচের খাত",exl:"খরচের লেজার",fund:"ঋণ-বিনিয়োগ",asset:"স্থায়ী সম্পদ",hist:"ইতিহাস",backup:"ব্যাকআপ ও সেটিং",users:"ব্যবহারকারী ও ভূমিকা"};
 const SECT={ledS:"led",ledP:"led"};
-const MENU=[["📊 রিপোর্ট",["report","monthly"]],["🛒 বিক্রয়",["sale","rets","ledS"]],["📦 ক্রয়",["purchase","retp","ledP"]],["🏷️ পণ্য ও স্টক",["prod","stock","adj"]],["💰 হিসাব",["money","cb","expense","fx","heads","exl","fund","asset"]],["⚙️ সেটিং",["hist","backup"]]];
+const MENU=[["📊 রিপোর্ট",["report","monthly"]],["🛒 বিক্রয়",["sale","rets","ledS"]],["📦 ক্রয়",["purchase","retp","ledP"]],["🏷️ পণ্য ও স্টক",["prod","stock","adj"]],["💰 হিসাব",["money","cb","expense","fx","heads","exl","fund","asset"]],["⚙️ সেটিং",["hist","users","backup"]]];
 let curPage="report";
 function buildSections(){
   const mk=(id,html)=>{const s=document.createElement("section");s.id="t-"+id;s.className="hide";s.innerHTML=html||"";$("pa").before(s);return s;};
   const move=(txt,sec)=>{const c=[...document.querySelectorAll(".card")].find(x=>{const h=x.querySelector("h2");return h&&h.textContent.includes(txt);});if(c)sec.appendChild(c);};
-  const mo=mk("monthly"),ad=mk("adj"),fx=mk("fx"),hd=mk("heads");
+  const mo=mk("monthly"),ad=mk("adj"),fx=mk("fx"),hd=mk("heads"),us=mk("users");
   mk("rets",`<div class="card"><h2>বিক্রয় রিটার্নের তালিকা</h2><p class="empty noprint">নতুন রিটার্ন করতে "বিক্রয় ইনভয়েজ" পেজে ইনভয়েজের পাশের "রিটার্ন" বাটন চাপুন। পুরো বা আংশিক, দুটোই করা যায়।</p><div class="scroll" id="lrs"></div></div>`);
   mk("retp",`<div class="card"><h2>ক্রয় রিটার্নের তালিকা</h2><p class="empty noprint">নতুন রিটার্ন করতে "ক্রয় ইনভয়েজ" পেজে ইনভয়েজের পাশের "রিটার্ন" বাটন চাপুন। পুরো বা আংশিক, দুটোই করা যায়।</p><div class="scroll" id="lrp"></div></div>`);
   move("মাসভিত্তিক লাভ-ক্ষতির তুলনা",mo);
@@ -1234,12 +1247,12 @@ function buildSections(){
   move("খরচের খাত (একই নাম",hd);
 }
 function buildMenu(){
-  $("menu").innerHTML=`<div class="mhead"><b>${esc(shop().name)}</b><button class="sm mx" id="mclose" type="button" aria-label="বন্ধ">✕</button></div>`+MENU.map(([g,ps])=>`<details open><summary>${g}</summary>${ps.map(p=>`<button type="button" data-p="${p}" class="${p===curPage?"on":""}">${PAGES[p]}</button>`).join("")}</details>`).join("");
+  $("menu").innerHTML=`<div class="mhead"><b>${esc(shop().name)}</b><button class="sm mx" id="mclose" type="button" aria-label="বন্ধ">✕</button></div>`+MENU.filter(([g,ps])=>ps.some(pageOk)).map(([g,ps])=>`<details open><summary>${g}</summary>${ps.filter(pageOk).map(p=>`<button type="button" data-p="${p}" class="${p===curPage?"on":""}">${PAGES[p]}</button>`).join("")}</details>`).join("");
 }
 const openMenu=()=>{$("menu").classList.add("open");$("mback").classList.remove("hide");};
 const closeMenu=()=>{$("menu").classList.remove("open");$("mback").classList.add("hide");};
 function openPage(name,noRender){
-  if(!PAGES[name])name="report";
+  if(!PAGES[name]||!pageOk(name))name=firstOk();
   curPage=name;
   document.querySelectorAll('section[id^="t-"]').forEach(s=>s.classList.add("hide"));
   $("t-"+(SECT[name]||name)).classList.remove("hide");
@@ -1270,9 +1283,9 @@ function renderLists(){
   $("lp").innerHTML=tbl(["ইনভয়েজ","তারিখ","সরবরাহকারী","পণ্য","মোট ব্যয়","পরিশোধ","বাকি",""],D.p.filter(o=>inR(o.d)).sort(descD).map(p=>{
     const tot=st(p)+tc(p)-retV(p),due=dueOf("p",p),paid=tot-due;
     return `<tr data-s="${esc(sx(p))}" data-v="${[tot,paid,due,st(p),tc(p)].join(",")}"><td>${p.no}</td><td>${p.d}</td><td>${who(p)}</td><td>${p.items.length}টি</td><td>${T(tot)}</td><td>${T(paid)}</td><td class="${due<0?"loss":""}">${T(due)}</td><td>${actsInv("p",p.id)}</td></tr>`;}),foot(4,[0,1,2]));
-  $("ls").innerHTML=tbl(["ইনভয়েজ","তারিখ","ক্রেতা","পণ্য","আয়","লাভ/ক্ষতি","প্রাপ্ত","বাকি",""],D.s.filter(o=>inR(o.d)).sort(descD).map(s=>{
+  $("ls").innerHTML=tbl(["ইনভয়েজ","তারিখ","ক্রেতা","পণ্য","আয়",...(flag("cost")?["লাভ/ক্ষতি"]:[]),"প্রাপ্ত","বাকি",""],D.s.filter(o=>inR(o.d)).sort(descD).map(s=>{
     const rev=st(s)-retV(s),due=dueOf("s",s),paid=rev-due,cs=tc(s),profit=rev-(saleCogs(s,m)-retCg(s,m))-cs;
-    return `<tr data-s="${esc(sx(s))}" data-v="${[rev,profit,paid,due,tdc(s),cs].join(",")}"><td>${s.no}</td><td>${s.d}</td><td>${who(s)}</td><td>${s.items.length}টি</td><td>${T(rev)}</td><td class="${cls(profit)}">${T(profit)}</td><td>${T(paid)}</td><td class="${due<0?"loss":""}">${T(due)}</td><td>${actsInv("s",s.id)}</td></tr>`;}),foot(4,[0,1,2,3]));
+    return `<tr data-s="${esc(sx(s))}" data-v="${[rev,profit,paid,due,tdc(s),cs].join(",")}"><td>${s.no}</td><td>${s.d}</td><td>${who(s)}</td><td>${s.items.length}টি</td><td>${T(rev)}</td>${flag("cost")?`<td class="${cls(profit)}">${T(profit)}</td>`:""}<td>${T(paid)}</td><td class="${due<0?"loss":""}">${T(due)}</td><td>${actsInv("s",s.id)}</td></tr>`;}),foot(4,flag("cost")?[0,1,2,3]:[0,2,3]));
   const RL=(k,id)=>{
     $(id).innerHTML=tbl(["নং","তারিখ","ইনভয়েজ",k==="s"?"ক্রেতা":"সরবরাহকারী","মূল্য",""],D.r.filter(r=>r.k===k&&inR(r.d)).sort(descD).map(r=>{
       const v=r.items.reduce((a,x)=>a+x.v,0);
@@ -1285,7 +1298,7 @@ function renderLists(){
 }
 const BAR={
   lp:(v,n)=>`${n}টি ইনভয়েজ · পণ্যের মূল্য ${T(v[3])} · ক্রয় খরচ ${T(v[4])} · মোট ব্যয় ${T(v[0])} · পরিশোধ ${T(v[1])} · বাকি ${T(v[2])}`,
-  ls:(v,n)=>`${n}টি ইনভয়েজ · মোট আয় ${T(v[0])} · ডিসকাউন্ট ${T(v[4])} · বিক্রির খরচ ${T(v[5])} · লাভ/ক্ষতি ${T(v[1])} · প্রাপ্ত ${T(v[2])} · বাকি ${T(v[3])}`,
+  ls:(v,n)=>`${n}টি ইনভয়েজ · মোট আয় ${T(v[0])} · ডিসকাউন্ট ${T(v[4])} · বিক্রির খরচ ${T(v[5])}${flag("cost")?` · লাভ/ক্ষতি ${T(v[1])}`:""} · প্রাপ্ত ${T(v[2])} · বাকি ${T(v[3])}`,
   lrs:(v,n)=>`${n}টি রিটার্ন · মোট ফেরত মূল্য ${T(v[0])}`,
   lrp:(v,n)=>`${n}টি রিটার্ন · মোট ফেরত মূল্য ${T(v[0])}`,
   le:(v,n)=>`${n}টি খরচ · মোট ${T(v[0])}`,
@@ -1307,6 +1320,290 @@ function applyFilters(){
   });
 }
 
+/* ---------- v6: multi-user (Firebase login, roles, live sync) ---------- */
+const FB_URLS=["https://cdnjs.cloudflare.com/ajax/libs/firebase/11.9.0/firebase-app-compat.min.js","https://cdnjs.cloudflare.com/ajax/libs/firebase/11.9.0/firebase-auth-compat.min.js","https://cdnjs.cloudflare.com/ajax/libs/firebase/11.9.0/firebase-firestore-compat.min.js"];
+let ME=null,fbAuth=null,fbFs=null,fbReady=false,MEMBERS=[],uEditId=null,memUnsub=null;
+const AREAS=[["sale","বিক্রয়"],["purchase","ক্রয়"],["ret","রিটার্ন"],["stock","পণ্য ও স্টক"],["expense","খরচ (সাধারণ ও স্থায়ী)"],["money","টাকার হিসাব ও ক্যাশ বুক"],["fund","ঋণ-বিনিয়োগ"],["asset","স্থায়ী সম্পদ"],["ledger","ক্রেতা/সরবরাহকারীর লেজার"],["report","রিপোর্ট ও খরচের লেজার"]];
+const FLAGS=[["edit","এডিট করতে পারবে"],["del","মুছতে পারবে"],["cost","ক্রয়মূল্য ও লাভ দেখতে পারবে"],["hist","ইতিহাস দেখতে পারবে"]];
+const PRESETS={
+  "বিক্রয়কর্মী":{p:{sale:2,stock:1,ledger:1},f:{}},
+  "ক্যাশিয়ার":{p:{sale:2,ret:2,money:2,stock:1,ledger:1},f:{}},
+  "ক্রয় কর্মী":{p:{purchase:2,ret:2,stock:2,ledger:1},f:{cost:true}},
+  "হিসাবরক্ষক":{p:{sale:1,purchase:1,ret:1,stock:1,expense:2,money:2,fund:2,asset:2,ledger:2,report:1},f:{cost:true,hist:true,edit:true}},
+  "ম্যানেজার":{p:{sale:2,purchase:2,ret:2,stock:2,expense:2,money:2,fund:2,asset:2,ledger:2,report:2},f:{cost:true,hist:true,edit:true,del:true}},
+  "শুধু দেখা":{p:{sale:1,purchase:1,ret:1,stock:1,expense:1,money:1,fund:1,asset:1,ledger:1,report:1},f:{cost:true}}
+};
+const AREA_W={sale:["s","t"],purchase:["p","t"],ret:["r","t"],expense:["e","t","h","f"],money:["t"],fund:["n","u","t","e"],asset:["x","t"],stock:["k","a"]};
+const wmap=p=>{const w={l:true};Object.keys(AREA_W).forEach(a=>{if((p[a]||0)>=2)AREA_W[a].forEach(k=>{w[k]=true;});});return w;};
+const isOwnerU=()=>!MULTI||!!(ME&&ME.role==="owner");
+const plv=a=>isOwnerU()?2:((ME&&ME.p&&ME.p[a])||0);
+const canV=a=>plv(a)>=1,canW=a=>plv(a)>=2;
+const flag=f=>isOwnerU()||!!(ME&&ME.f&&ME.f[f]);
+const needP=a=>{const ok=Array.isArray(a)?a.some(canW):canW(a);if(!ok)alert("এই কাজের অনুমতি আপনাকে দেওয়া হয়নি।");return ok;};
+const KIND_AREA={p:["purchase"],s:["sale"],r:["ret"],e:["expense","fund"],t:["money","sale","purchase","expense","fund","asset","ret"],a:["stock"],f:["expense"],k:["stock"],n:["fund"],u:["fund"],x:["asset"],h:["expense"]};
+const kindW=k=>isOwnerU()||(KIND_AREA[k]||[]).some(canW);
+const kindV=k=>isOwnerU()||({p:["purchase"],s:["sale"],r:["ret","sale","purchase"],e:["expense","report"],t:["money","sale","purchase"],a:["stock"],f:["expense"],k:["stock"],n:["fund"],u:["fund"],x:["asset"]}[k]||[]).some(canV);
+const PAGE_VIEW={report:()=>canV("report"),monthly:()=>canV("report"),sale:()=>canV("sale"),rets:()=>canV("ret")||canV("sale"),ledS:()=>canV("ledger"),purchase:()=>canV("purchase"),retp:()=>canV("ret")||canV("purchase"),ledP:()=>canV("ledger"),prod:()=>canV("stock"),stock:()=>canV("stock"),adj:()=>canV("stock"),money:()=>canV("money"),cb:()=>canV("money"),expense:()=>canV("expense"),fx:()=>canV("expense"),heads:()=>canV("expense"),exl:()=>canV("report")||canV("expense"),fund:()=>canV("fund"),asset:()=>canV("asset"),hist:()=>flag("hist"),backup:()=>true,users:()=>MULTI&&isOwnerU()};
+const PAGE_AREA={sale:["sale"],rets:["ret"],purchase:["purchase"],retp:["ret"],prod:["stock"],adj:["stock"],expense:["expense"],fx:["expense"],heads:["expense"],money:["money"],fund:["fund"],asset:["asset"]};
+const pageOk=p=>!PAGE_VIEW[p]||PAGE_VIEW[p]();
+const firstOk=()=>Object.keys(PAGES).find(pageOk)||"backup";
+const myCode=()=>MULTI&&ME&&ME.role!=="owner"?(ME.code||""):"";
+function seqMax(list,pre){const c=myCode(),re=new RegExp("^"+pre+"-"+c+"(\\d+)$");return Math.max(0,...list.map(x=>{const m=re.exec(x.no||"");return m?+m[1]:0;}));}
+const seqCounters=n=>({p:seqMax(n.p,"P"),s:seqMax(n.s,"S"),sr:seqMax(n.r.filter(r=>r.k==="s"),"SR"),pr:seqMax(n.r.filter(r=>r.k==="p"),"PR")});
+const fbErr=e=>{const c=(e&&e.code)||"";return ({"auth/wrong-password":"পাসওয়ার্ড ভুল।","auth/invalid-credential":"ইমেইল বা পাসওয়ার্ড ভুল।","auth/invalid-login-credentials":"ইমেইল বা পাসওয়ার্ড ভুল।","auth/user-disabled":"এই অ্যাকাউন্টটি বন্ধ করা হয়েছে।","auth/user-not-found":"এই ইমেইলে কোনো অ্যাকাউন্ট নেই।","auth/invalid-email":"ইমেইলটি সঠিক নয়।","auth/email-already-in-use":"এই ইমেইল আগে থেকেই ব্যবহার হচ্ছে।","auth/weak-password":"পাসওয়ার্ড অন্তত ৬ অক্ষরের দিন।","auth/network-request-failed":"ইন্টারনেট সংযোগ নেই।","auth/too-many-requests":"অনেকবার ভুল হয়েছে। কিছুক্ষণ পরে চেষ্টা করুন।","auth/operation-not-allowed":"Firebase-এ Email/Password লগইন চালু করা হয়নি।","auth/requires-recent-login":"নিরাপত্তার জন্য লগআউট করে আবার লগইন করে চেষ্টা করুন।","permission-denied":"অনুমতি নেই (সার্ভারের নিয়মে আটকে গেছে)।"}[c])||("ত্রুটি: "+(c||(e&&e.message)||"অজানা"));};
+const b64e=o=>btoa(unescape(encodeURIComponent(JSON.stringify(o))));
+const b64d=s=>JSON.parse(decodeURIComponent(escape(atob(s.trim()))));
+function parseCfg(txt){const o={};String(txt).replace(/["']?(\w+)["']?\s*:\s*["']([^"']+)["']/g,(m,k,v)=>{o[k]=v;return m;});return o;}
+const rulesText=uid=>{
+  const kinds=[["s","s"],["p","p"],["r","r"],["e","e"],["t","t"],["a","a"],["h","h"],["k","k"],["f","f"],["g","g"],["n","n"],["u","u"],["x","x"],["l","l"]];
+  const ok=kinds.map(([a,b])=>`(id.matches('${a}_.*') && me().w.get('${b}', false))`).join(" ||\n          ");
+  return `rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /shops/{shop} {
+      function isOwner() { return request.auth != null && request.auth.uid == '${uid}'; }
+      function mref() { return /databases/$(database)/documents/shops/$(shop)/members/$(request.auth.uid); }
+      function me() { return get(mref()).data; }
+      function isMember() { return request.auth != null && (isOwner() || (exists(mref()) && me().enabled == true)); }
+      function kindOk(id) {
+        return isOwner() || (
+          ${ok}
+        );
+      }
+      match /members/{uid} {
+        allow read: if request.auth != null && (request.auth.uid == uid || isOwner());
+        allow write: if isOwner();
+      }
+      match /docs/{id} {
+        allow read: if isMember();
+        allow create: if isMember() && kindOk(id);
+        allow update: if isMember() && kindOk(id) && (isOwner() || me().canEdit == true);
+        allow delete: if isMember() && kindOk(id) && (isOwner() || (!id.matches('l_.*') && (me().canDel == true || (id.matches('t_.*') && me().canEdit == true))));
+      }
+    }
+  }
+}`;
+};
+/* ----- gate (login / setup screens) ----- */
+function showGate(state,extra){
+  const g=$("gate"),b=$("gbox");g.classList.remove("hide");
+  const logo=`<div class="shop" style="border:0"><img src="${LOGO}" alt=""><div><b>${esc(shop().name)}</b></div></div>`;
+  if(state==="loading"){b.innerHTML=logo+`<p>🔄 লোড হচ্ছে…</p>`;return;}
+  if(state==="offline"){b.innerHTML=logo+`<p class="warn">⚠ প্রথমবার লোড করতে ইন্টারনেট লাগবে।</p><button class="btn" id="gretry" type="button">আবার চেষ্টা করুন</button> <button class="sm" id="gout" type="button">একক মোডে ফিরুন</button>`;$("gretry").onclick=()=>location.reload();$("gout").onclick=leaveMulti;return;}
+  if(state==="login"){
+    b.innerHTML=logo+`<h2>লগইন</h2><div class="top"><label>ইমেইল<input id="gem" type="email" autocomplete="username"></label><label>পাসওয়ার্ড<input id="gpw" type="password" autocomplete="current-password"></label></div><div id="gerr" class="loss" role="alert"></div><button class="btn" id="glogin" type="button">লগইন</button><p class="empty">আপনার মালিকের দেওয়া ইমেইল ও পাসওয়ার্ড দিন।</p><button class="sm" id="gout" type="button">এই ডিভাইসে একক মোডে ফিরুন</button>`;
+    $("glogin").onclick=async()=>{$("gerr").textContent="";try{await fbAuth.signInWithEmailAndPassword($("gem").value.trim(),$("gpw").value);}catch(e){$("gerr").textContent=fbErr(e);}};
+    $("gpw").onkeydown=e=>{if(e.key==="Enter")$("glogin").click();};
+    $("gout").onclick=()=>{if(confirm("এই ডিভাইসে বহু-ব্যবহারকারী সংযোগ বিচ্ছিন্ন হবে। চালিয়ে যাবেন?"))leaveMulti();};return;}
+  if(state==="nomember"){b.innerHTML=logo+`<h2>অ্যাকাউন্ট যুক্ত নেই</h2><p>আপনার অ্যাকাউন্টটি এখনো এই দোকানে যুক্ত করা হয়নি। মালিককে জানান।</p><button class="btn" id="glo" type="button">লগআউট</button>`;$("glo").onclick=()=>fbAuth.signOut();return;}
+  if(state==="disabled"){b.innerHTML=logo+`<h2>অ্যাকাউন্ট বন্ধ</h2><p>আপনার অ্যাকাউন্ট মালিক বন্ধ করে রেখেছেন।</p><button class="btn" id="glo" type="button">লগআউট</button>`;$("glo").onclick=()=>fbAuth.signOut();return;}
+  if(state==="denied"){b.innerHTML=logo+`<h2>প্রবেশের অনুমতি নেই</h2><p>সার্ভারের নিয়ম (Rules) এখনো সেট হয়নি, অথবা আপনাকে যুক্ত করা হয়নি। মালিককে জানান।</p><button class="btn" id="glo" type="button">লগআউট</button>`;$("glo").onclick=()=>fbAuth.signOut();return;}
+  if(state==="rules"){
+    const uid=extra;
+    b.innerHTML=logo+`<h2>শেষ ধাপ: সার্ভারের নিয়ম (Rules) বসান</h2><ol><li>Firebase Console খুলুন, <b>Build → Firestore Database → Rules</b> ট্যাবে যান।</li><li>ওখানকার সব লেখা মুছে নিচের লেখাটি পেস্ট করুন।</li><li><b>Publish</b> চাপুন।</li><li>তারপর এখানে ফিরে "প্রকাশ করেছি" চাপুন।</li></ol><textarea id="grules" rows="14" style="width:100%;font-family:monospace;font-size:12px" readonly>${esc(rulesText(uid))}</textarea><div class="acts" style="justify-content:flex-start;margin:8px 0"><button class="sm" id="gcopy" type="button">লেখাটি কপি করুন</button></div><div id="gerr" class="loss" role="alert"></div><button class="btn" id="gdone" type="button">প্রকাশ করেছি, চালু করুন</button> <button class="sm" id="glo" type="button">লগআউট</button>`;
+    $("gcopy").onclick=async()=>{try{await navigator.clipboard.writeText($("grules").value);$("gcopy").textContent="কপি হয়েছে ✔";}catch(e){$("grules").select();}};
+    $("glo").onclick=()=>fbAuth.signOut();
+    $("gdone").onclick=async()=>{
+      $("gerr").textContent="";
+      const o={name:(PEND&&PEND.name)||"মালিক",email:(fbAuth.currentUser&&fbAuth.currentUser.email)||"",role:"owner",enabled:true,code:"",p:Object.fromEntries(AREAS.map(([a])=>[a,2])),f:{edit:true,del:true,cost:true,hist:true,cfg:true},canEdit:true,canDel:true,w:wmap(Object.fromEntries(AREAS.map(([a])=>[a,2])))};
+      try{await fbFs.doc("shops/"+FBS.shop+"/members/"+uid).set(o);try{localStorage.removeItem("hisab-owner-pending");}catch(e){}PEND=null;}catch(e){$("gerr").textContent="এখনো নিয়ম প্রকাশ হয়নি, বা কোনো ভুল আছে। ("+fbErr(e)+")";}
+    };
+    return;}
+}
+const hideGate=()=>$("gate").classList.add("hide");
+let PEND=(()=>{try{return JSON.parse(localStorage.getItem("hisab-owner-pending")||"null");}catch(e){return null;}})();
+function leaveMulti(){try{localStorage.removeItem("hisab-fb");localStorage.removeItem("hisab-owner-pending");}catch(e){}location.reload();}
+function loadFirebase(){
+  if(window.firebase&&firebase.firestore)return Promise.resolve();
+  return FB_URLS.reduce((p,u)=>p.then(()=>new Promise((res,rej)=>{const s=document.createElement("script");s.src=u;s.onload=res;s.onerror=()=>rej(new Error("load "+u));document.head.appendChild(s);})),Promise.resolve());
+}
+async function startMulti(){
+  showGate("loading");
+  try{await loadFirebase();}catch(e){showGate("offline");return;}
+  try{firebase.initializeApp(FBS.cfg);}catch(e){}
+  fbAuth=firebase.auth();fbFs=firebase.firestore();
+  try{await fbFs.enablePersistence({synchronizeTabs:true});}catch(e){}
+  fbAuth.onAuthStateChanged(u=>{
+    if(memUnsub){memUnsub();memUnsub=null;}
+    if(!u){ME=null;fbReady=false;showGate("login");return;}
+    memUnsub=fbFs.doc("shops/"+FBS.shop+"/members/"+u.uid).onSnapshot(s=>{
+      if(!s.exists){ME=null;if(PEND&&PEND.uid===u.uid)showGate("rules",u.uid);else showGate("nomember");return;}
+      ME=s.data();
+      if(!ME.enabled){showGate("disabled");return;}
+      onMember();
+    },err=>{ME=null;if(PEND&&PEND.uid===u.uid)showGate("rules",u.uid);else showGate("denied");});
+  });
+}
+function onMember(){
+  startData();hideGate();
+  buildMenu();
+  const want=(()=>{try{return localStorage.getItem("hisab-page")||"report";}catch(e){return "report";}})();
+  if(!pageOk(curPage)||curPage==="report"&&!pageOk("report"))openPage(pageOk(want)?want:firstOk(),true);
+  if(isOwnerU())startMembers();
+  render();
+}
+function startMembers(){
+  if(startMembers.on)return;startMembers.on=1;
+  fbFs.collection("shops/"+FBS.shop+"/members").onSnapshot(s=>{MEMBERS=s.docs.map(d=>({uid:d.id,...d.data()}));renderUsers();},()=>{});
+}
+function startData(){
+  if(fbReady)return;fbReady=true;
+  col=fbFs.collection("shops/"+FBS.shop+"/docs");
+  let first=true;
+  col.onSnapshot(snap=>{
+    const n={p:[],s:[],e:[],t:[],r:[],a:[],h:[],k:[],f:[],g:[],n:[],u:[],x:[],l:[],c:{p:0,s:0}};
+    snap.docs.forEach(d=>{const v=d.data();let o;try{o=v.j?JSON.parse(v.j):v;}catch(e){return;}const kk=d.id[0];if(Array.isArray(n[kk]))n[kk].push(o);});
+    n.c=seqCounters(n);
+    const empty=!snap.docs.length;
+    D=n;lsave();
+    if(first){first=false;if(empty&&isOwnerU())offerMigrate();}
+    if(isOwnerU())seedHeads();
+    if(canW("expense"))runAuto();
+    render();status(OKT);
+  },err=>{status(BADT,1);});
+}
+function offerMigrate(){
+  let old=null;try{old=JSON.parse(localStorage.getItem("business-hisab-v2")||"null");}catch(e){}
+  if(!old||!["p","s","e","t"].some(k=>(old[k]||[]).length))return;
+  if(confirm("এই ফোনে আগের হিসাব আছে। সেটি এখন ক্লাউডে তুলে সবার জন্য চালু করবেন?"))migrateLocal(old);
+}
+async function migrateLocal(old){
+  if(!old)try{old=JSON.parse(localStorage.getItem("business-hisab-v2")||"null");}catch(e){}
+  if(!old){alert("আগের কোনো ডাটা পাওয়া যায়নি।");return;}
+  status("পুরনো ডাটা ক্লাউডে তোলা হচ্ছে…");let c=0;
+  for(const k of["p","s","e","t","r","a","h","k","f","g","n","u","x","l"]){for(const o of(old[k]||[])){if(!o||!o.id)continue;const ex=D[k].findIndex(x=>x.id===o.id);if(ex<0)D[k].push(o);await cput(k,o);c++;}}
+  status(OKT);alert(c+"টি এন্ট্রি ক্লাউডে তোলা হয়েছে।");
+}
+/* ----- owner setup / staff connect (settings card) ----- */
+async function ownerSetup(){
+  const cfg=parseCfg($("mucfg").value),name=nm($("muname").value),email=$("muem").value.trim(),pw=$("mupw").value,err=$("muerr");err.textContent="";
+  if(!cfg.apiKey||!cfg.projectId){err.textContent="Firebase কনফিগারেশন পুরোটা পেস্ট করুন (apiKey ও projectId লাগবে)।";return;}
+  if(!name||!email||pw.length<6){err.textContent="নাম, ইমেইল ও কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন।";return;}
+  err.textContent="⏳ সংযোগ হচ্ছে…";
+  try{
+    await loadFirebase();
+    try{firebase.initializeApp(cfg);}catch(e){}
+    let cr;try{cr=await firebase.auth().createUserWithEmailAndPassword(email,pw);}catch(e){if(e.code==="auth/email-already-in-use")cr=await firebase.auth().signInWithEmailAndPassword(email,pw);else throw e;}
+    localStorage.setItem("hisab-fb",JSON.stringify({cfg,shop:"main"}));
+    localStorage.setItem("hisab-owner-pending",JSON.stringify({uid:cr.user.uid,name}));
+    location.reload();
+  }catch(e){err.textContent=e&&e.message&&e.message.indexOf("load ")===0?"ইন্টারনেট সংযোগ নেই বা Firebase লোড হয়নি।":fbErr(e);}
+}
+function staffConnect(){
+  const t=$("mucode").value.trim(),err=$("mucerr");err.textContent="";
+  try{const m=t.indexOf("#fb=")>=0?t.split("#fb=")[1]:t;const o=b64d(m);if(!o.c||!o.c.apiKey)throw 0;localStorage.setItem("hisab-fb",JSON.stringify({cfg:o.c,shop:o.s||"main"}));location.reload();}catch(e){err.textContent="সংযোগ কোডটি সঠিক নয়।";}
+}
+function renderMultiCard(){
+  const sec=$("t-backup");if(!sec)return;let c=$("mucard");
+  if(!c){c=document.createElement("div");c.id="mucard";c.className="card noprint";sec.appendChild(c);}
+  const sig=JSON.stringify([MULTI,ME&&ME.name,ME&&ME.role,ME&&ME.code,!!window.claude]);if(c.dataset.sig===sig)return;c.dataset.sig=sig;
+  if(window.claude){c.innerHTML=`<h2>একাধিক ব্যবহারকারী</h2><p class="empty">এই (Claude-এর) সংস্করণে বহু-ব্যবহারকারী চালু করা যায় না। GitHub-এ রাখা সংস্করণে এটি চালু করুন।</p>`;return;}
+  if(MULTI){
+    if(!ME){delete c.dataset.sig;return;}
+    const code=b64e({c:FBS.cfg,s:FBS.shop});
+    c.innerHTML=`<h2>একাধিক ব্যবহারকারী (চালু)</h2><p>লগইন: <b>${esc(ME?ME.name:"")}</b> (${ME?(ME.role==="owner"?"মালিক":"কর্মী"):""}) ${ME&&ME.code?`· ইনভয়েজ কোড: <b>${esc(ME.code)}</b>`:""}</p>
+    ${isOwnerU()?`<p class="empty">কর্মীর ফোনে এই লিংক খুললে সংযোগ নিজে হয়ে যাবে। অথবা সংযোগ কোডটি কর্মীকে দিন:</p><textarea readonly rows="3" style="width:100%;font-size:11px" id="mulink">${esc(location.origin+location.pathname+"#fb="+code)}</textarea><div class="acts" style="justify-content:flex-start;margin:6px 0"><button class="sm" id="mucopy" type="button">লিংক কপি করুন</button><button class="sm" id="mumig" type="button">এই ফোনের আগের ডাটা ক্লাউডে তুলুন</button></div>`:""}
+    <div class="top"><label>নতুন পাসওয়ার্ড<input id="mupw1" type="password" autocomplete="new-password"></label></div><div class="acts" style="justify-content:flex-start"><button class="sm" id="mupwb" type="button">পাসওয়ার্ড বদলান</button><button class="sm" id="mulo" type="button">লগআউট</button>${isOwnerU()?`<button class="sm del" id="mulv" type="button">সংযোগ বিচ্ছিন্ন করুন</button>`:""}</div><div id="mumsg" class="empty"></div>`;
+    if($("mucopy"))$("mucopy").onclick=async()=>{try{await navigator.clipboard.writeText($("mulink").value);$("mucopy").textContent="কপি হয়েছে ✔";}catch(e){$("mulink").select();}};
+    if($("mumig"))$("mumig").onclick=()=>migrateLocal();
+    $("mulo").onclick=()=>fbAuth.signOut();
+    if($("mulv"))$("mulv").onclick=()=>{if(confirm("এই ডিভাইসে বহু-ব্যবহারকারী সংযোগ বিচ্ছিন্ন হবে। ক্লাউডের ডাটা মুছবে না। চালিয়ে যাবেন?"))leaveMulti();};
+    $("mupwb").onclick=async()=>{const p=$("mupw1").value;if(p.length<6){$("mumsg").textContent="কমপক্ষে ৬ অক্ষর দিন।";return;}try{await fbAuth.currentUser.updatePassword(p);$("mumsg").textContent="✔ পাসওয়ার্ড বদলেছে।";$("mupw1").value="";}catch(e){$("mumsg").textContent=fbErr(e);}};
+    return;
+  }
+  c.innerHTML=`<h2>একাধিক ব্যবহারকারী চালু করুন</h2>
+  <p class="empty">কয়েকজন নিজের ফোন থেকে একই হিসাবে কাজ করবে, মালিক প্রত্যেকের কাজ ঠিক করে দেবেন। এর জন্য একটি বিনামূল্যের Firebase প্রকল্প লাগে।</p>
+  <details><summary><b>মালিক: সেটআপের ধাপ</b></summary><ol>
+  <li><b>console.firebase.google.com</b> খুলে Google অ্যাকাউন্টে লগইন করুন → <b>Create a project</b>।</li>
+  <li><b>Build → Authentication → Get started → Sign-in method</b> থেকে <b>Email/Password</b> চালু করুন।</li>
+  <li><b>Build → Firestore Database → Create database</b>। মোড হিসেবে অবশ্যই <b>Production mode</b> বেছে নিন, তারপর কাছের লোকেশন দিন।</li>
+  <li><b>Project settings (⚙️) → Your apps → Web (&lt;/&gt;)</b> চেপে অ্যাপ রেজিস্টার করুন। যে <b>firebaseConfig</b> আসবে তার পুরোটা কপি করুন।</li>
+  <li>নিচের ঘরে কনফিগ পেস্ট করে নিজের নাম, ইমেইল ও পাসওয়ার্ড দিন।</li></ol></details>
+  <div class="top"><label style="grid-column:1/-1">Firebase কনফিগ (পুরোটা পেস্ট করুন)<textarea id="mucfg" rows="5" style="width:100%;font-family:monospace;font-size:12px"></textarea></label><label>আপনার নাম<input id="muname"></label><label>মালিকের ইমেইল<input id="muem" type="email"></label><label>পাসওয়ার্ড<input id="mupw" type="password" autocomplete="new-password"></label></div>
+  <div id="muerr" class="loss" role="alert"></div><button class="btn" id="musetup" type="button">মালিক অ্যাকাউন্ট বানান ও সংযোগ করুন</button>
+  <hr><h3>কর্মী: সংযোগ কোড বসান</h3><div class="top"><label style="grid-column:1/-1">মালিকের দেওয়া লিংক বা কোড<input id="mucode"></label></div><div id="mucerr" class="loss" role="alert"></div><button class="sm btn" id="mucon" type="button">সংযোগ করুন</button>`;
+  $("musetup").onclick=ownerSetup;$("mucon").onclick=staffConnect;
+}
+/* ----- users page (owner) ----- */
+function permGrid(sel){
+  return `<div class="top">${AREAS.map(([a,l])=>`<label>${l}<select id="pa_${a}"><option value="0">নেই</option><option value="1">শুধু দেখা</option><option value="2">দেখা ও লেখা</option></select></label>`).join("")}</div>
+  <div class="top">${FLAGS.map(([f,l])=>`<label style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="pf_${f}" style="min-height:auto"> ${l}</label>`).join("")}</div>`;
+}
+function readPerms(){const p={},f={};AREAS.forEach(([a])=>{p[a]=+$("pa_"+a).value;});FLAGS.forEach(([k])=>{f[k]=$("pf_"+k).checked;});return {p,f};}
+function setPerms(p,f){AREAS.forEach(([a])=>{$("pa_"+a).value=(p&&p[a])||0;});FLAGS.forEach(([k])=>{$("pf_"+k).checked=!!(f&&f[k]);});}
+function nextCode(){const used=new Set(MEMBERS.map(m=>m.code).filter(Boolean));for(let i=0;i<26;i++){const c=String.fromCharCode(65+i);if(!used.has(c))return c;}return "Z"+MEMBERS.length;}
+function buildUsersPage(){
+  const s=$("t-users");if(!s||s.dataset.built)return;s.dataset.built="1";
+  s.innerHTML=`<div class="card"><h2 id="uh">নতুন ব্যবহারকারী যোগ করুন</h2><div class="top"><label>নাম<input id="un"></label><label>ইমেইল<input id="ue" type="email"></label><label>পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)<input id="up" type="text" autocomplete="off"></label><label>ভূমিকা (একটি বেছে নিন, পরে বদলাতে পারবেন)<select id="upre"><option value="">কাস্টম</option>${Object.keys(PRESETS).map(k=>`<option>${k}</option>`).join("")}</select></label></div>
+  <h3>কে কী করতে পারবে</h3>${permGrid()}
+  <div id="uerr" class="loss" role="alert"></div><div class="acts" style="justify-content:flex-start"><button class="btn" id="usave" type="button">ব্যবহারকারী যোগ করুন</button><button class="sm" id="ucancel" type="button">নতুন / বাতিল</button></div>
+  <p class="empty">"দেখা ও লেখা" মানে ওই কাজের এন্ট্রি দিতে পারবে। "শুধু দেখা" মানে কেবল তালিকা দেখবে। "নেই" হলে পেজটিই দেখবে না। এডিট ও মোছা আলাদা অনুমতি।</p></div>
+  <div class="card"><h2>সব ব্যবহারকারী</h2><div class="scroll" id="ulist"></div></div>`;
+  $("upre").onchange=()=>{const p=PRESETS[$("upre").value];if(p)setPerms(p.p,p.f);};
+  $("usave").onclick=saveUser;$("ucancel").onclick=resetUserForm;setPerms({},{});
+}
+function resetUserForm(){uEditId=null;["un","ue","up"].forEach(i=>{$(i).value="";$(i).disabled=false;});$("upre").value="";setPerms({},{});$("uh").textContent="নতুন ব্যবহারকারী যোগ করুন";$("usave").textContent="ব্যবহারকারী যোগ করুন";$("uerr").textContent="";}
+function permSummary(m){if(m.role==="owner")return "সব অনুমতি (মালিক)";const a=AREAS.filter(([k])=>(m.p||{})[k]>0).map(([k,l])=>l+((m.p[k]>=2)?"✏️":"👁"));const f=FLAGS.filter(([k])=>(m.f||{})[k]).map(([,l])=>l.replace(" পারবে","").replace(" দেখতে",""));return a.join(", ")+(f.length?" · "+f.join(", "):"");}
+function renderUsers(){
+  if(!MULTI||!isOwnerU())return;buildUsersPage();
+  $("ulist").innerHTML=tbl(["নাম","ইমেইল","কোড","অবস্থা","অনুমতি",""],[...MEMBERS].sort((a,b)=>(a.role==="owner"?0:1)-(b.role==="owner"?0:1)||String(a.name).localeCompare(b.name)).map(m=>`<tr data-s="${esc([m.name,m.email].join(" "))}"><td>${esc(m.name)}${m.role==="owner"?" 👑":""}</td><td>${esc(m.email||"")}</td><td>${esc(m.code||"—")}</td><td class="${m.enabled?"gain":"loss"}">${m.enabled?"চালু":"বন্ধ"}</td><td style="white-space:normal;min-width:260px;text-align:left">${esc(permSummary(m))}</td><td>${m.role==="owner"?"":`<div class="acts"><button class="sm" data-a="uedit" data-id="${m.uid}">এডিট</button><button class="sm" data-a="utog" data-id="${m.uid}">${m.enabled?"বন্ধ করুন":"চালু করুন"}</button><button class="sm" data-a="upw" data-id="${m.uid}">পাসওয়ার্ড রিসেট ইমেইল</button></div>`}</td></tr>`));
+}
+async function saveUser(){
+  const err=$("uerr");err.textContent="";
+  const {p,f}=readPerms(),w=wmap(p),base={p,f,w,canEdit:!!f.edit,canDel:!!f.del};
+  try{
+    if(uEditId){const m=MEMBERS.find(x=>x.uid===uEditId);await fbFs.doc("shops/"+FBS.shop+"/members/"+uEditId).set({...m,uid:undefined,name:nm($("un").value)||m.name,...base});resetUserForm();err.textContent="✔ আপডেট হয়েছে।";return;}
+    const name=nm($("un").value),email=$("ue").value.trim(),pw=$("up").value;
+    if(!name||!email||pw.length<6){err.textContent="নাম, ইমেইল ও কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন।";return;}
+    if(MEMBERS.some(m=>String(m.email).toLowerCase()===email.toLowerCase())){err.textContent="এই ইমেইলে আগেই ব্যবহারকারী আছে।";return;}
+    err.textContent="⏳ অ্যাকাউন্ট বানানো হচ্ছে…";
+    const app2=firebase.initializeApp(FBS.cfg,"sec"+Date.now());let uid;
+    try{const cr=await app2.auth().createUserWithEmailAndPassword(email,pw);uid=cr.user.uid;await app2.auth().signOut();}finally{try{await app2.delete();}catch(e){}}
+    await fbFs.doc("shops/"+FBS.shop+"/members/"+uid).set({name,email,role:"staff",enabled:true,code:nextCode(),...base});
+    resetUserForm();err.textContent="✔ যোগ হয়েছে। এখন "+name+" নিজের ফোনে লিংক খুলে এই ইমেইল ও পাসওয়ার্ডে লগইন করবে।";
+  }catch(e){err.textContent=fbErr(e);}
+}
+async function userAct(a,id){
+  const m=MEMBERS.find(x=>x.uid===id);if(!m)return;
+  if(a==="uedit"){uEditId=id;$("uh").textContent="এডিট: "+m.name;$("un").value=m.name;$("ue").value=m.email||"";$("ue").disabled=true;$("up").value="";$("up").disabled=true;$("upre").value="";setPerms(m.p,m.f);$("usave").textContent="আপডেট করুন";$("un").scrollIntoView({block:"center"});return;}
+  if(a==="utog"){try{await fbFs.doc("shops/"+FBS.shop+"/members/"+id).set({...m,uid:undefined,enabled:!m.enabled});}catch(e){alert(fbErr(e));}return;}
+  if(a==="upw"){try{await fbAuth.sendPasswordResetEmail(m.email);alert("রিসেট ইমেইল পাঠানো হয়েছে (ইমেইলটি আসল হলে)।");}catch(e){alert(fbErr(e));}}
+}
+/* ----- permission-driven UI ----- */
+function hideCols(id,names){
+  const t=$(id)&&$(id).querySelector("table");if(!t||!t.tHead)return;
+  const hs=[...t.tHead.rows[0].cells].map(c=>c.textContent.trim()),idx=hs.map((h,i)=>names.includes(h)?i:-1).filter(i=>i>=0).sort((a,b)=>b-a);
+  if(!idx.length)return;[...t.rows].forEach(r=>idx.forEach(i=>{if(r.cells[i])r.cells[i].remove();}));
+}
+function hideSumRows(){
+  if(flag("cost"))return;const box=$("ssum");if(!box)return;const kids=[...box.children];
+  for(let i=0;i<kids.length-1;i+=2){if(["পণ্যের ক্রয়মূল্য","মোট ব্যয়","লাভ","ক্ষতি"].includes(kids[i].textContent.trim())){kids[i].classList.add("ph-hide");kids[i+1].classList.add("ph-hide");}}
+}
+function applyPerms(){
+  if(!MULTI)return;
+  document.body.classList.toggle("nocost",!flag("cost"));
+  document.querySelectorAll('section[id^="t-"]').forEach(sec=>{
+    const pg=sec.id.slice(2),ar=PAGE_AREA[pg];
+    if(ar)sec.querySelectorAll(".card.f").forEach(c=>c.classList.toggle("ph-hide",!ar.some(canW)));
+  });
+  const bk=$("t-backup");if(bk){[...bk.children].forEach(c=>{if(c.id==="mucard")return;c.classList.toggle("ph-hide",!flag("cfg"));});}
+  document.querySelectorAll("[data-a]").forEach(b=>{
+    const a=b.dataset.a,k=b.dataset.k;let ok=true;
+    if(a==="edit")ok=flag("edit")&&kindW(k);
+    else if(a==="d")ok=flag("del")&&kindW(k);
+    else if(a==="ret")ok=canW("ret");
+    else if(a==="pay")ok=(k==="s"?canW("sale"):canW("purchase"))||canW("money");
+    else if(["asold","asoff","asre"].includes(a))ok=canW("asset");
+    else if(["hren","hadd2","hdel","fa","ft","fd","fp"].includes(a))ok=canW("expense");
+    else if(a==="addp"||a==="kedit")ok=canW("stock")||a==="kedit"&&canV("stock");
+    else if(a==="pled")ok=canV("fund");
+    b.classList.toggle("ph-hide",!ok);
+  });
+  if(!flag("cost"))hideCols("stockrep",["গড় ক্রয়দাম (খরচসহ)","স্টকের মূল্য"]);
+  if(!pageOk(curPage)){openPage(firstOk(),true);}
+}
+function wrapClick(id,chk){const e=$(id);if(!e)return;const o=e.onclick;e.onclick=function(){if(!chk())return;return o&&o.apply(this,arguments);};}
+
 /* ---------- events ---------- */
 document.addEventListener("click",e=>{
   const add=e.target.closest("[data-add]");if(add){addRow(add.dataset.add);return;}
@@ -1323,9 +1620,9 @@ document.addEventListener("click",e=>{
   if(k==="r"&&(a==="p"||a==="v")){const r=D.r.find(x=>x.id===id);if(a==="p")printHTML(retH(r));else{$("dbody").innerHTML=retH(r);$("dacts").innerHTML=`<button class="sm" id="d1">প্রিন্ট</button><button class="sm" id="d0">বন্ধ</button>`;$("d0").onclick=()=>$("dlg").close();$("d1").onclick=()=>printHTML(retH(r));$("dlg").showModal();}return;}const o=D[k].find(x=>x.id===id);
   if(a==="d"){if(confirm(k==="s"||k==="p"?"এই ইনভয়েজ, এর রিটার্ন ও টাকার লেনদেন সব মুছে ফেলবেন?":"এই এন্ট্রি মুছে ফেলবেন?")){delRec(k,id);render();}}
   else if(a==="p")printHTML(invH(k,o,false));
-  else if(a==="v"){$("dbody").innerHTML=invH(k,o,true);
-    $("dacts").innerHTML=(k==="s"?`<button class="sm" id="d1">ইনভয়েজ প্রিন্ট</button><button class="sm" id="d2">আয়-ব্যয়সহ প্রিন্ট</button>`:`<button class="sm" id="d1">প্রিন্ট</button>`)+`<button class="sm" id="d0">বন্ধ</button>`;
-    $("d0").onclick=()=>$("dlg").close();$("d1").onclick=()=>printHTML(invH(k,o,false));if($("d2"))$("d2").onclick=()=>printHTML(invH(k,o,true));
+  else if(a==="v"){$("dbody").innerHTML=invH(k,o,flag("cost"));
+    $("dacts").innerHTML=(k==="s"?`<button class="sm" id="d1">ইনভয়েজ প্রিন্ট</button>${flag("cost")?`<button class="sm" id="d2">আয়-ব্যয়সহ প্রিন্ট</button>`:""}`:`<button class="sm" id="d1">প্রিন্ট</button>`)+`<button class="sm" id="d0">বন্ধ</button>`;
+    $("d0").onclick=()=>$("dlg").close();$("d1").onclick=()=>printHTML(invH(k,o,false));if($("d2"))$("d2").onclick=()=>printHTML(invH(k,o,flag("cost")));
     $("dlg").showModal();}
 });
 document.addEventListener("input",e=>{if(e.target.closest("#pi,#pc,#si,#sc,#ppaid,#spaid,#pdv,#pdu,#sdv,#sdu"))sums();});
@@ -1455,7 +1752,12 @@ $("bk").addEventListener("click",()=>{try{localStorage.setItem("hisab-lastbk",ne
 document.querySelectorAll(".logo").forEach(i=>i.src=LOGO);
 $("cbf").value=$("cbt").value=today;$("fmon").value=today.slice(0,7);
 ["cbf","cbt","cba","fmon","lk"].forEach(id=>$(id).onchange=render);
-resetForm("pi","pc");resetForm("si","sc");seedHeads();render();if(runAuto())render();
+resetForm("pi","pc");resetForm("si","sc");wrapClick("esave",()=>needP("expense"));wrapClick("tsave",()=>needP("money"));wrapClick("asave",()=>needP("stock"));wrapClick("hadd",()=>needP("expense"));wrapClick("fall",()=>needP("expense"));
+wrapClick("rs",()=>flag("cfg")||(alert("অনুমতি নেই।"),false));wrapClick("csave",()=>flag("cfg")||(alert("অনুমতি নেই।"),false));
+{const _s=sums;sums=function(){_s.apply(this,arguments);hideSumRows();};}
+if(!MULTI)seedHeads();
+render();if(!MULTI&&runAuto())render();
+if(MULTI)startMulti();
 
 (async()=>{
   const local=()=>status("⚠ শুধু এই ব্রাউজারে সেভ হচ্ছে — নিয়মিত ব্যাকআপ ফাইল নামান",1);
