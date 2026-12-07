@@ -50,6 +50,14 @@
   var col = null, fbAuth = null, fbFs = null, fbReady = false;
   var ME = null, ME_UID = null, MEMBERS = [], memUnsub = null, dataUnsub = null;
   var PEND = null;
+  /* v1.0.5 রিফ্রেশ সুরক্ষা (#9): ক্লাউডে না-যাওয়া লেখার তালিকা।
+   * UNSENT[docId] = {k, id, op:"put"|"del"} — cput/cdel শুরুতে বসে,
+   * সফল হলে মুছে যায়, ব্যর্থ হলে থেকে যায়। পুনর্গঠনে শুধু এই
+   * তালিকার রেকর্ডই স্থানীয় কপি থেকে ফেরে — অন্য ডিভাইসে বৈধভাবে
+   * মোছা রেকর্ড (তালিকায় নেই) ফেরে না। localStorage-এ থাকে,
+   * তাই অ্যাপ বন্ধ-খুললেও তালিকা টিকে। */
+  var UNSENT = {}, unsentRetrying = false;
+  var fbFactoryForTest = null;
   var subscribers = [], statusCbs = [], gateCbs = [], errorCbs = [];
   var fbOpts = {};
   var OKT = "✔ ক্লাউডে সংরক্ষিত", BADT = "⚠ ক্লাউডে সেভ হয়নি — এখনই ব্যাকআপ নিন";
@@ -63,6 +71,30 @@
   function onGate(cb) { gateCbs.push(cb); return function () { gateCbs = gateCbs.filter(function (x) { return x !== cb; }); }; }
   function emitError(err, ctx) { errorCbs.slice().forEach(function (cb) { try { cb(err, ctx); } catch (e) {} }); }
   function onError(cb) { errorCbs.push(cb); return function () { errorCbs = errorCbs.filter(function (x) { return x !== cb; }); }; }
+
+  /* ---------------- না-যাওয়া লেখা (unsent) ---------------- */
+  function unsentStoreKey() { return KEY + "-unsent"; }
+  function persistUnsent() { sset(unsentStoreKey(), JSON.stringify(UNSENT)); }
+  function loadUnsent() {
+    UNSENT = {};
+    try { var o = JSON.parse(sget(unsentStoreKey()) || "null"); if (o && typeof o === "object" && !Array.isArray(o)) UNSENT = o; } catch (e) { UNSENT = {}; }
+  }
+  function unsentCount() { return Object.keys(UNSENT).length; }
+  function unsentList() { return Object.keys(UNSENT).map(function (k) { return UNSENT[k]; }); }
+  function unsentStatusText() { return "⚠ " + unsentCount() + "টি এন্ট্রি ক্লাউডে যায়নি — চাপ দিয়ে আবার পাঠান"; }
+  function updateSyncStatus() {
+    if (unsentCount() > 0) setStatus(unsentStatusText(), 1);
+    else setStatus(OKT);
+  }
+  function markUnsent(kind, id, op) {
+    var docId = docIdFor(kind, id);
+    UNSENT[docId] = { k: kind, id: kind === "settings" || kind === "lockedMonths" ? "" : (id || ""), op: op };
+    persistUnsent();
+  }
+  function clearUnsent(kind, id) {
+    var docId = docIdFor(kind, id);
+    if (UNSENT[docId]) { delete UNSENT[docId]; persistUnsent(); }
+  }
 
   /* ---------------- Firebase কনফিগ পড়া (পুরনো FBS হুবহু) ---------------- */
   function b64e(o) {
@@ -105,6 +137,7 @@
     PEND = readPending();
     MULTI = !!FBS;
     KEY = MULTI ? "business-hisab-mu-" + FBS.cfg.projectId + "-" + FBS.shop : "business-hisab-v2";
+    loadUnsent();
     var parsed = null;
     try { var r = sget(KEY); if (r) parsed = JSON.parse(r); } catch (e) { parsed = null; }
     D = Object.assign(H.emptyData(), parsed || {});
@@ -127,6 +160,8 @@
     if (newStorage) storage = newStorage;
     D = H.emptyData(); FBS = null; MULTI = false; KEY = "business-hisab-v2";
     col = null; fbAuth = null; fbFs = null; fbReady = false; ME = null; ME_UID = null; MEMBERS = []; PEND = null;
+    UNSENT = {}; unsentRetrying = false; fbFactoryForTest = null;
+    if (startMembers.on) startMembers.on = 0;
     return load();
   }
 
@@ -156,13 +191,15 @@
     lsave();
     if (!col) return Promise.resolve(true);
     setStatus("সেভ হচ্ছে…");
+    markUnsent(kind, record && record.id, "put");
     var body = kind === "settings" ? { j: JSON.stringify(D.settings) } :
       kind === "lockedMonths" ? { j: JSON.stringify(D.lockedMonths || []) } :
       { j: JSON.stringify(record) };
     return col.doc(docIdFor(kind, record && record.id)).set(body).then(function () {
-      setStatus(OKT); return true;
+      clearUnsent(kind, record && record.id);
+      updateSyncStatus(); return true;
     }).catch(function (e) {
-      setStatus(BADT, 1);
+      updateSyncStatus();
       if (e && e.code === "permission-denied") emitError(e, { type: "permission-denied", kind: kind, msg: "এই কাজের অনুমতি নেই। সার্ভার আটকে দিয়েছে।" });
       else emitError(e, { type: "cput", kind: kind });
       return false;
@@ -171,11 +208,41 @@
   function cdel(kind, id) {
     lsave();
     if (!col) return Promise.resolve(true);
-    return col.doc(docIdFor(kind, id)).delete().then(function () { setStatus(OKT); return true; }).catch(function (e) {
-      setStatus(BADT, 1);
+    markUnsent(kind, id, "del");
+    return col.doc(docIdFor(kind, id)).delete().then(function () {
+      clearUnsent(kind, id);
+      updateSyncStatus(); return true;
+    }).catch(function (e) {
+      updateSyncStatus();
       if (e && e.code === "permission-denied") emitError(e, { type: "permission-denied", kind: kind, msg: "এই কাজের অনুমতি নেই। সার্ভার আটকে দিয়েছে।" });
       else emitError(e, { type: "cdel", kind: kind });
       return false;
+    });
+  }
+  /* না-যাওয়া লেখা আবার পাঠানো: বর্তমান D থেকে রেকর্ড নিয়ে cput/cdel।
+   * রেকর্ড আর D-তে না থাকলে (পরে মোছা হয়েছে) তালিকা থেকে বাদ। */
+  function retryUnsent() {
+    if (!col || unsentRetrying || !unsentCount()) return Promise.resolve({ ok: true, retried: 0, remaining: unsentCount() });
+    unsentRetrying = true;
+    var entries = unsentList(), retried = 0;
+    return entries.reduce(function (p, en) {
+      return p.then(function () {
+        if (en.op === "del") { retried++; return cdel(en.k, en.id); }
+        if (en.k === "settings" || en.k === "lockedMonths") { retried++; return cput(en.k); }
+        var rec = (D[en.k] || []).find(function (x) { return x.id === en.id; });
+        if (!rec) { clearUnsent(en.k, en.id); return true; }
+        retried++;
+        return cput(en.k, rec);
+      });
+    }, Promise.resolve()).then(function () {
+      unsentRetrying = false;
+      updateSyncStatus();
+      emit("unsent", { remaining: unsentCount() });
+      return { ok: unsentCount() === 0, retried: retried, remaining: unsentCount() };
+    }).catch(function () {
+      unsentRetrying = false;
+      updateSyncStatus();
+      return { ok: false, retried: retried, remaining: unsentCount() };
     });
   }
   function put(kind, record) {
@@ -238,13 +305,26 @@
   function del(kind, id, opts) {
     opts = opts || {};
     var record = (D[kind] || []).find(function (x) { return x.id === id; });
+    /* v1.0.5 (#14b): কর্মী মুছলে তার সংযুক্ত অ্যাক্সেসও বন্ধ হবে
+     * (সদস্য ডক মোছা হয় না — enabled=false, ইতিহাস/ডাটা থাকে)। */
+    var linkedMember = kind === "employees" ? memberForEmployee(id) : null;
     var result = H.deleteRecord(D, kind, id);
     if (!result.ok) return Promise.resolve(result);
     var jobs = [];
     if (record && opts.log !== false) jobs.push(logDel(kind, record));
     result.removed.forEach(function (r) { jobs.push(cdel(r.k, r.id)); });
     lsave();
-    return Promise.all(jobs).then(function () { emit("del", { k: kind, id: id }); return result; });
+    return Promise.all(jobs).then(function () {
+      if (linkedMember && linkedMember.role !== "owner" && linkedMember.enabled !== false) {
+        return setMemberEnabled(linkedMember.uid, false).then(function () {
+          result.accessDisabled = true;
+          emit("del", { k: kind, id: id });
+          return result;
+        });
+      }
+      emit("del", { k: kind, id: id });
+      return result;
+    });
   }
 
   /* ---------------- ব্যাকআপ ---------------- */
@@ -307,9 +387,56 @@
     return {
       id: m.uid || m.id || "", uid: m.uid || m.id || "", name: m.name || "", email: m.email || "",
       role: m.role || "staff", code: m.code || "", enabled: m.enabled !== false,
+      employeeId: m.employeeId || "",
       p: m.p || {}, f: m.f || {}, w: m.w || {}, canEdit: !!m.canEdit, canDel: !!m.canDel,
       branches: m.branches || []
     };
+  }
+  /* ---------------- কর্মী-সংযুক্ত অ্যাক্সেস (v1.0.5, #14) ----------------
+   * মালিকের নিয়ম: আগে কর্মী হিসেবে এন্ট্রি (বেতন তালিকা, D().employees),
+   * তারপর অ্যাক্সেস + role। মালিক (owner) এই নিয়মের বাইরে। */
+  function employeeById(id) { return (D.employees || []).find(function (e) { return e.id === id; }) || null; }
+  function memberForEmployee(empId) {
+    if (!empId) return null;
+    return MEMBERS.find(function (m) { return m.employeeId === empId; }) || null;
+  }
+  function employeeAccessInfo(empId) {
+    var m = memberForEmployee(empId);
+    if (!m) return null;
+    return { uid: m.uid, name: m.name || "", email: m.email || "", role: m.role || "staff", enabled: m.enabled !== false };
+  }
+  /* সদস্যের সংযোগ অবস্থা: owner | linked | emp-inactive | unlinked */
+  function memberLinkState(m) {
+    if (!m) return "unlinked";
+    if (m.role === "owner") return "owner";
+    var emp = m.employeeId ? employeeById(m.employeeId) : null;
+    if (!emp) return "unlinked";
+    if (emp.active === false) return "emp-inactive";
+    return "linked";
+  }
+  function membersNeedingLink() {
+    return MEMBERS.filter(function (m) { var s = memberLinkState(m); return s === "unlinked" || s === "emp-inactive"; });
+  }
+  function employeesWithoutAccess() {
+    return (D.employees || []).filter(function (e) { return e.active !== false && !memberForEmployee(e.id); });
+  }
+  function validateStaffCreate(input) {
+    input = input || {};
+    if ((input.role || "staff") === "owner") return { ok: true, employee: null };
+    if (!(D.employees || []).length) {
+      return { ok: false, code: "no-employees", error: "আগে বেতন পেজে কর্মচারী যোগ করুন — কর্মী এন্ট্রি ছাড়া অ্যাক্সেস দেওয়া যাবে না।" };
+    }
+    if (!input.employeeId) {
+      return { ok: false, code: "no-employee", error: "কর্মচারী বাছুন — আগে কর্মী হিসেবে এন্ট্রি থাকতে হবে, তারপর অ্যাক্সেস দেওয়া যাবে।" };
+    }
+    var emp = employeeById(input.employeeId);
+    if (!emp) return { ok: false, code: "employee-not-found", error: "বাছাই করা কর্মচারী তালিকায় পাওয়া যায়নি। বেতন পেজে কর্মচারী যোগ করে আবার চেষ্টা করুন।" };
+    if (emp.active === false) return { ok: false, code: "employee-inactive", error: "এই কর্মচারী বন্ধ (inactive) — আগে বেতন পেজ থেকে চালু করুন, তারপর অ্যাক্সেস দিন।" };
+    var existing = memberForEmployee(emp.id);
+    if (existing) {
+      return { ok: false, code: "employee-has-access", error: "এই কর্মচারীর আগেই অ্যাক্সেস আছে (" + (existing.email || existing.name || "") + ")। ব্যবহারকারীর তালিকা থেকে তার অধিকার বদলান বা বন্ধ অ্যাক্সেস চালু করুন।" };
+    }
+    return { ok: true, employee: emp };
   }
   function currentUser() {
     if (MULTI) {
@@ -697,11 +824,33 @@
   function addEmployee(input) {
     var name = H.nm((input && input.name) || "");
     if (!name) return Promise.resolve({ ok: false, errors: [{ code: "no-name", msg: "কর্মচারীর নাম দিন।" }], warnings: [] });
-    var rec = { id: (input && input.id) || H.uid(), name: name, ph: H.nm(input.ph || ""), role: input.role || "", salary: H.num(input.salary), joinDate: input.joinDate || "", active: input.active !== false, branchId: input.branchId || activeBranch() };
-    var ex = (D.employees || []).find(function (e) { return e.id === rec.id; });
+    var ex = (D.employees || []).find(function (e) { return e.id === ((input && input.id) || ""); });
+    /* v1.0.5: ঐচ্ছিক ইমেইল ক্ষেত্র (পুরনো রেকর্ডে না থাকলেও চলবে) —
+     * অ্যাক্সেস তৈরির সময় লগইন ইমেইল এখান থেকে আগে-বসে। */
+    var email = input.email !== undefined ? H.nm(input.email || "") : (ex ? (ex.email || "") : "");
+    var rec = { id: (input && input.id) || H.uid(), name: name, ph: H.nm(input.ph || ""), email: email, role: input.role || "", salary: H.num(input.salary), joinDate: input.joinDate || "", active: input.active !== false, branchId: input.branchId || activeBranch() };
     var before = ex ? H.clone(ex) : null;
+    var wasActive = before ? before.active !== false : true;
     return put("employees", rec).then(function () { return before ? logEdit("employees", before, rec) : logCreate("employees", rec); })
-      .then(function () { emit("change", { op: "addEmployee" }); return { ok: true, warnings: [], employee: rec }; });
+      .then(function () {
+        /* v1.0.5 (#14b): কর্মী বন্ধ (inactive) হলে সংযুক্ত অ্যাক্সেসও বন্ধ। */
+        if (wasActive && rec.active === false) {
+          var m = memberForEmployee(rec.id);
+          if (m && m.role !== "owner" && m.enabled !== false) {
+            return setMemberEnabled(m.uid, false).then(function () {
+              emit("change", { op: "addEmployee" });
+              return { ok: true, warnings: [], employee: rec, accessDisabled: true };
+            });
+          }
+        }
+        emit("change", { op: "addEmployee" });
+        return { ok: true, warnings: [], employee: rec };
+      });
+  }
+  function setEmployeeActive(id, active) {
+    var e = employeeById(id);
+    if (!e) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "কর্মচারী পাওয়া যায়নি।" }], warnings: [] });
+    return addEmployee({ id: e.id, name: e.name, ph: e.ph || "", email: e.email || "", role: e.role || "", salary: e.salary, joinDate: e.joinDate || "", active: !!active, branchId: e.branchId });
   }
   function addPayroll(input) {
     var v = validateOrFail(Object.assign({ kind: "payroll" }, input));
@@ -940,6 +1089,24 @@
     });
     if (settingsDoc && typeof settingsDoc === "object") n.settings = settingsDoc;
     if (Array.isArray(lockedDoc)) n.lockedMonths = lockedDoc;
+    /* v1.0.5 রিফ্রেশ সুরক্ষা (#9): শুধু UNSENT তালিকার রেকর্ড স্থানীয়
+     * D থেকে ফেরে (ক্লাউড সেভ ব্যর্থ/চলমান ছিল)। তালিকায় নেই এমন
+     * রেকর্ড ক্লাউডে না থাকলে ফেরে না — অন্য ডিভাইসের বৈধ মোছা
+     * বহাল থাকে। put: স্থানীয় সংস্করণ জেতে (নতুন এডিট হতে পারে);
+     * del: ক্লাউডে থাকলেও বাদ যায় (মোছা এখনো পৌঁছায়নি)। */
+    unsentList().forEach(function (en) {
+      if (en.k === "settings") { if (en.op === "put" && D.settings) n.settings = H.clone(D.settings); return; }
+      if (en.k === "lockedMonths") { if (en.op === "put" && Array.isArray(D.lockedMonths)) n.lockedMonths = D.lockedMonths.slice(); return; }
+      if (!Array.isArray(n[en.k])) n[en.k] = [];
+      if (en.op === "del") {
+        n[en.k] = n[en.k].filter(function (x) { return x.id !== en.id; });
+        return;
+      }
+      var local = (D[en.k] || []).find(function (x) { return x.id === en.id; });
+      if (!local) return;
+      var ix = n[en.k].findIndex(function (x) { return x.id === en.id; });
+      if (ix >= 0) n[en.k][ix] = H.clone(local); else n[en.k].push(H.clone(local));
+    });
     n.c = H.seqCounters(n, myCode());
     H.migrateData(n, { numLocale: sget("hisab-num") || undefined });
     if (MEMBERS.length) n.users = MEMBERS.map(mapMemberToUser);
@@ -968,18 +1135,40 @@
         if (added.length) { cput("g", D.g[0]); lsave(); }
       }
       if (can("expense", 2)) runAutoNow();
-      setStatus(OKT);
+      updateSyncStatus();
       emit("snapshot", { empty: empty });
+      /* v1.0.5 (#9): পুনর্গঠনের পর না-যাওয়া লেখা আবার পাঠানোর চেষ্টা */
+      if (unsentCount() > 0) retryUnsent();
     }, function (err) { setStatus(BADT, 1); emitError(err, { type: "snapshot" }); });
+  }
+  function applyMembers(list) {
+    MEMBERS = list;
+    D.users = MEMBERS.map(mapMemberToUser);
+    lsave();
+    emit("members");
   }
   function startMembers() {
     if (startMembers.on) return; startMembers.on = 1;
     fbFs.collection("shops/" + FBS.shop + "/members").onSnapshot(function (s) {
-      MEMBERS = s.docs.map(function (d) { return Object.assign({ uid: d.id }, d.data()); });
-      D.users = MEMBERS.map(mapMemberToUser);
-      lsave();
-      emit("members");
+      applyMembers(s.docs.map(function (d) { return Object.assign({ uid: d.id }, d.data()); }));
     }, function () {});
+  }
+  /* v1.0.5 (#12): ব্যবহারকারী পেজে ঢুকলে সদস্য তালিকা ক্লাউড থেকে
+   * নতুন করে আনা — snapshot দেরি করলেও তালিকা তাজা থাকে। */
+  function refreshMembers() {
+    if (!MULTI || !fbFs || !FBS) return Promise.resolve({ ok: false, reason: "no-cloud" });
+    return fbFs.collection("shops/" + FBS.shop + "/members").get().then(function (s) {
+      applyMembers(s.docs.map(function (d) { return Object.assign({ uid: d.id }, d.data()); }));
+      return { ok: true, count: MEMBERS.length };
+    }).catch(function (e) { return { ok: false, error: fbErr(e) }; });
+  }
+  function upsertLocalMember(uid, doc) {
+    var entry = Object.assign({ uid: uid }, doc);
+    var ix = MEMBERS.findIndex(function (m) { return m.uid === uid; });
+    if (ix >= 0) MEMBERS[ix] = entry; else MEMBERS.push(entry);
+    D.users = MEMBERS.map(mapMemberToUser);
+    lsave();
+    emit("members");
   }
   function onMember() {
     startData();
@@ -997,6 +1186,11 @@
       fbAuth = root.firebase.auth(); fbFs = root.firebase.firestore();
       return fbFs.enablePersistence({ synchronizeTabs: true }).catch(function () {});
     }).then(function () {
+      /* v1.0.5 (#9): ইন্টারনেট ফিরলে না-যাওয়া লেখা নিজে থেকে আবার যায় */
+      if (typeof window !== "undefined" && window.addEventListener && !initFirebase.onlineBound) {
+        initFirebase.onlineBound = 1;
+        window.addEventListener("online", function () { retryUnsent(); });
+      }
       fbAuth.onAuthStateChanged(function (u) {
         if (memUnsub) { memUnsub(); memUnsub = null; }
         if (!u) { ME = null; ME_UID = null; fbReady = false; gate("login"); return; }
@@ -1073,12 +1267,19 @@
     return "Z" + MEMBERS.length;
   }
   function createStaffUser(input) {
+    input = input || {};
+    /* v1.0.5 (#14a): কর্মী এন্ট্রি ছাড়া অ্যাক্সেস নয় (মালিক বাদে) */
+    var vc = validateStaffCreate(input);
+    if (!vc.ok) return Promise.resolve({ ok: false, code: vc.code, error: vc.error });
+    var emp = vc.employee;
     var p = input.p || {}, f = input.f || {};
     var base = { p: p, f: f, w: H.wmap(p), canEdit: !!f.edit, canDel: !!f.del, branches: input.branches || [] };
-    var name = H.nm(input.name || ""), email = String(input.email || "").trim(), pw = input.pw || "";
+    var name = H.nm(input.name || "") || (emp ? emp.name : "");
+    var email = String(input.email || "").trim() || (emp ? String(emp.email || "").trim() : "");
+    var pw = input.pw || "";
     if (!name || !email || pw.length < 6) return Promise.resolve({ ok: false, error: "নাম, ইমেইল ও কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন।" });
     if (MEMBERS.some(function (m) { return String(m.email).toLowerCase() === email.toLowerCase(); })) return Promise.resolve({ ok: false, error: "এই ইমেইলে আগেই ব্যবহারকারী আছে।" });
-    var app2 = root.firebase.initializeApp(FBS.cfg, "sec" + Date.now());
+    var app2 = fbFactoryForTest ? fbFactoryForTest(FBS.cfg, "sec" + Date.now()) : root.firebase.initializeApp(FBS.cfg, "sec" + Date.now());
     var uid;
     return app2.auth().createUserWithEmailAndPassword(email, pw).then(function (cr) {
       uid = cr.user.uid;
@@ -1086,24 +1287,99 @@
     }).then(function () {
       return app2.delete().catch(function () {});
     }).then(function () {
-      return fbFs.doc("shops/" + FBS.shop + "/members/" + uid).set(Object.assign({ name: name, email: email, role: input.role || "staff", enabled: true, code: nextCode() }, base));
-    }).then(function () { return { ok: true, uid: uid }; }).catch(function (e) {
+      var doc = Object.assign({ name: name, email: email, role: input.role || "staff", enabled: true, code: nextCode(), employeeId: emp ? emp.id : "" }, base);
+      return fbFs.doc("shops/" + FBS.shop + "/members/" + uid).set(doc).then(function () { return doc; });
+    }).then(function (doc) {
+      /* v1.0.5 (#12): snapshot-এর অপেক্ষা না করে তালিকা সঙ্গে সঙ্গে হালনাগাদ */
+      upsertLocalMember(uid, doc);
+      /* কর্মীর রেকর্ডে ইমেইল না থাকলে লগইন ইমেইলটি সেখানে বসে যায় */
+      if (emp && !String(emp.email || "").trim()) {
+        return addEmployee({ id: emp.id, name: emp.name, ph: emp.ph || "", email: email, role: emp.role || "", salary: emp.salary, joinDate: emp.joinDate || "", active: emp.active !== false, branchId: emp.branchId })
+          .then(function () { return { ok: true, uid: uid, employeeId: emp.id }; })
+          .catch(function () { return { ok: true, uid: uid, employeeId: emp.id }; });
+      }
+      return { ok: true, uid: uid, employeeId: emp ? emp.id : "" };
+    }).catch(function (e) {
       return app2.delete().catch(function () {}).then(function () { return { ok: false, error: fbErr(e) }; });
     });
   }
   function updateMember(uid, patch) {
+    patch = patch || {};
     var m = MEMBERS.find(function (x) { return x.uid === uid; });
     if (!m) return Promise.resolve({ ok: false, error: "ব্যবহারকারী পাওয়া যায়নি।" });
+    /* v1.0.5 (#11): নাম বদলানো যায় — খালি নাম নয় */
+    if (patch.name !== undefined && !H.nm(patch.name || "")) return Promise.resolve({ ok: false, code: "no-name", error: "নাম খালি রাখা যাবে না।" });
+    if (patch.employeeId) {
+      var emp = employeeById(patch.employeeId);
+      if (!emp) return Promise.resolve({ ok: false, code: "employee-not-found", error: "বাছাই করা কর্মচারী তালিকায় পাওয়া যায়নি।" });
+      var other = memberForEmployee(emp.id);
+      if (other && other.uid !== uid) return Promise.resolve({ ok: false, code: "employee-has-access", error: "এই কর্মচারীর আগেই অন্য অ্যাক্সেসের সঙ্গে সংযোগ আছে।" });
+    }
     var p = patch.p || m.p || {}, f = patch.f || m.f || {};
     var doc = Object.assign({}, m, patch, { p: p, f: f, w: H.wmap(p), canEdit: !!f.edit, canDel: !!f.del });
+    if (patch.name !== undefined) doc.name = H.nm(patch.name);
     delete doc.uid;
-    return fbFs.doc("shops/" + FBS.shop + "/members/" + uid).set(doc).then(function () { return { ok: true }; }).catch(function (e) { return { ok: false, error: fbErr(e) }; });
+    return fbFs.doc("shops/" + FBS.shop + "/members/" + uid).set(doc).then(function () {
+      upsertLocalMember(uid, doc);
+      return { ok: true };
+    }).catch(function (e) { return { ok: false, error: fbErr(e) }; });
+  }
+  /* v1.0.5 (#14c): পুরনো সদস্যকে কর্মীর সঙ্গে সংযোগ দেওয়া */
+  function linkMemberToEmployee(uid, employeeId) {
+    var m = MEMBERS.find(function (x) { return x.uid === uid; });
+    if (!m) return Promise.resolve({ ok: false, error: "ব্যবহারকারী পাওয়া যায়নি।" });
+    if (m.role === "owner") return Promise.resolve({ ok: false, code: "owner-exempt", error: "মালিকের অ্যাকাউন্টে কর্মী সংযোগ লাগে না।" });
+    var emp = employeeById(employeeId);
+    if (!emp) return Promise.resolve({ ok: false, code: "employee-not-found", error: "বাছাই করা কর্মচারী তালিকায় পাওয়া যায়নি। আগে বেতন পেজে কর্মচারী যোগ করুন।" });
+    var other = memberForEmployee(emp.id);
+    if (other && other.uid !== uid) return Promise.resolve({ ok: false, code: "employee-has-access", error: "এই কর্মচারীর আগেই অন্য অ্যাক্সেসের সঙ্গে সংযোগ আছে।" });
+    var patch = { employeeId: emp.id };
+    /* বন্ধ কর্মীর সঙ্গে সংযোগ দিলে অ্যাক্সেসও বন্ধ থাকে (#14b) */
+    if (emp.active === false) patch.enabled = false;
+    if (!String(emp.email || "").trim() && m.email) {
+      return addEmployee({ id: emp.id, name: emp.name, ph: emp.ph || "", email: m.email, role: emp.role || "", salary: emp.salary, joinDate: emp.joinDate || "", active: emp.active !== false, branchId: emp.branchId })
+        .then(function () { return updateMember(uid, patch); });
+    }
+    return updateMember(uid, patch);
+  }
+  /* v1.0.5 (#14c): সদস্য থেকে কর্মী রেকর্ড বানিয়ে সংযোগ দেওয়া */
+  function createEmployeeForMember(uid, empInput) {
+    empInput = empInput || {};
+    var m = MEMBERS.find(function (x) { return x.uid === uid; });
+    if (!m) return Promise.resolve({ ok: false, error: "ব্যবহারকারী পাওয়া যায়নি।" });
+    if (m.role === "owner") return Promise.resolve({ ok: false, code: "owner-exempt", error: "মালিকের অ্যাকাউন্টে কর্মী সংযোগ লাগে না।" });
+    return addEmployee({
+      name: empInput.name || m.name || "", ph: empInput.ph || "", email: empInput.email || m.email || "",
+      role: empInput.role || "", salary: empInput.salary || 0, joinDate: empInput.joinDate || "", branchId: empInput.branchId || activeBranch()
+    }).then(function (res) {
+      if (!res.ok) return { ok: false, error: (res.errors && res.errors[0] && res.errors[0].msg) || "কর্মচারী যোগ হয়নি।" };
+      return linkMemberToEmployee(uid, res.employee.id).then(function (lr) {
+        return lr.ok ? { ok: true, employee: res.employee } : lr;
+      });
+    });
   }
   function setMemberEnabled(uid, enabled) {
     var m = MEMBERS.find(function (x) { return x.uid === uid; });
     if (!m) return Promise.resolve({ ok: false, error: "ব্যবহারকারী পাওয়া যায়নি।" });
-    var doc = Object.assign({}, m, { enabled: !!enabled }); delete doc.uid;
-    return fbFs.doc("shops/" + FBS.shop + "/members/" + uid).set(doc).then(function () { return { ok: true }; }).catch(function (e) { return { ok: false, error: fbErr(e) }; });
+    enabled = !!enabled;
+    /* v1.0.5 (#10): নিজের অ্যাক্সেস বন্ধ নয়; শেষ চালু মালিক বন্ধ নয়
+     * (লকআউট সুরক্ষা); অন্য মালিক-অ্যাকাউন্ট বন্ধ করা যায়। */
+    if (!enabled && uid === ME_UID) return Promise.resolve({ ok: false, code: "self-disable", error: "নিজের অ্যাক্সেস বন্ধ করা যাবে না।" });
+    if (!enabled && m.role === "owner") {
+      var enabledOwners = MEMBERS.filter(function (x) { return x.role === "owner" && x.enabled !== false; }).length;
+      if (enabledOwners <= 1) return Promise.resolve({ ok: false, code: "last-owner", error: "শেষ চালু মালিক অ্যাকাউন্ট বন্ধ করা যাবে না — বন্ধ করলে কেউ আর ঢুকতে পারবে না। আগে অন্য মালিক অ্যাকাউন্ট চালু করুন।" });
+    }
+    /* v1.0.5 (#14): কর্মী সংযোগ ছাড়া বন্ধ অ্যাক্সেস আবার চালু নয় */
+    if (enabled && m.role !== "owner") {
+      var st = memberLinkState(m);
+      if (st === "unlinked") return Promise.resolve({ ok: false, code: "unlinked", error: "এই ব্যবহারকারীর কর্মী এন্ট্রি নেই — আগে কর্মীর সঙ্গে সংযোগ দিন, তারপর চালু করুন।" });
+      if (st === "emp-inactive") return Promise.resolve({ ok: false, code: "emp-inactive", error: "এই কর্মী বন্ধ আছেন — আগে বেতন পেজ থেকে কর্মী চালু করুন, তারপর অ্যাক্সেস চালু করুন।" });
+    }
+    var doc = Object.assign({}, m, { enabled: enabled }); delete doc.uid;
+    return fbFs.doc("shops/" + FBS.shop + "/members/" + uid).set(doc).then(function () {
+      upsertLocalMember(uid, doc);
+      return { ok: true };
+    }).catch(function (e) { return { ok: false, error: fbErr(e) }; });
   }
   function offerMigrateCheck() {
     var old = null;
@@ -1320,11 +1596,15 @@
       setStatus("রিলোড হচ্ছে…");
       return col.get().then(function (snap) {
         var docs = snap.docs.map(function (d) { return { id: d.id, data: d.data() }; });
+        /* v1.0.5 (#9): rebuildFromDocs UNSENT রেকর্ড ফিরিয়ে আনে;
+         * তারপর সেগুলো আবার পাঠানোর চেষ্টা হয়। */
         D = rebuildFromDocs(docs);
         lsave();
-        setStatus(OKT);
-        emit("refresh", { cloud: true });
-        return { ok: true, cloud: true };
+        return retryUnsent().then(function (rr) {
+          updateSyncStatus();
+          emit("refresh", { cloud: true, unsent: rr.remaining });
+          return { ok: true, cloud: true, unsent: rr.remaining };
+        });
       }).catch(function (e) {
         setStatus(BADT, 1);
         emitError(e, { type: "refresh" });
@@ -1376,13 +1656,34 @@
     ownerSetup: ownerSetup, staffConnect: staffConnect, connectionCode: connectionCode,
     completeOwnerSetup: completeOwnerSetup, leaveMulti: leaveMulti,
     createStaffUser: createStaffUser, updateMember: updateMember, setMemberEnabled: setMemberEnabled,
+    linkMemberToEmployee: linkMemberToEmployee, createEmployeeForMember: createEmployeeForMember,
+    refreshMembers: refreshMembers, setEmployeeActive: setEmployeeActive,
+    employeeById: employeeById, memberForEmployee: memberForEmployee, employeeAccessInfo: employeeAccessInfo,
+    memberLinkState: memberLinkState, membersNeedingLink: membersNeedingLink, employeesWithoutAccess: employeesWithoutAccess,
+    validateStaffCreate: validateStaffCreate, unsentCount: unsentCount, unsentList: unsentList, retryUnsent: retryUnsent,
     rulesText: rulesText, fbErr: fbErr, parseCfg: parseCfg, b64e: b64e, b64d: b64d,
     offerMigrateCheck: offerMigrateCheck, migrateLocal: migrateLocal,
     autoBackupDue: autoBackupDue, checkAutoBackup: checkAutoBackup,
     fetchWebOrders: fetchWebOrders, setPin: setPin, verifyPin: verifyPin, clearPin: clearPin,
     configure: function (cfg) { if (cfg && cfg.storage) storage = cfg.storage; if (cfg && cfg.onGate) fbOpts.onGate = cfg.onGate; },
     _resetForTest: resetForTest,
-    _internals: { docIdFor: docIdFor, parseDocId: parseDocId, rebuildFromDocs: rebuildFromDocs, nextCode: nextCode, myCode: myCode }
+    _internals: {
+      docIdFor: docIdFor, parseDocId: parseDocId, rebuildFromDocs: rebuildFromDocs, nextCode: nextCode, myCode: myCode,
+      /* টেস্ট হুক (v1.0.5): আসল Firebase ছাড়া মক বসানো */
+      setCloudForTest: function (o) {
+        o = o || {};
+        if (o.col !== undefined) col = o.col;
+        if (o.fbFs !== undefined) fbFs = o.fbFs;
+        if (o.fbFactory !== undefined) fbFactoryForTest = o.fbFactory;
+        if (o.members !== undefined) { MEMBERS = o.members; D.users = MEMBERS.map(mapMemberToUser); }
+        if (o.meUid !== undefined) ME_UID = o.meUid;
+        if (o.me !== undefined) ME = o.me;
+        if (o.multi !== undefined) { MULTI = !!o.multi; if (MULTI && !FBS) FBS = { cfg: { projectId: "test-project" }, shop: "main" }; }
+        if (o.fbs !== undefined) FBS = o.fbs;
+      },
+      getUnsent: function () { return H.clone(UNSENT); },
+      markUnsent: markUnsent, clearUnsent: clearUnsent
+    }
   };
   Object.defineProperty(S, "D", { get: function () { return D; }, set: function (v) { D = v; } });
   Object.defineProperty(S, "MULTI", { get: function () { return MULTI; } });
@@ -1390,5 +1691,6 @@
   Object.defineProperty(S, "FBS", { get: function () { return FBS; } });
   Object.defineProperty(S, "MEMBERS", { get: function () { return MEMBERS; } });
   Object.defineProperty(S, "ME", { get: function () { return ME; } });
+  Object.defineProperty(S, "ME_UID", { get: function () { return ME_UID; } });
   return S;
 });

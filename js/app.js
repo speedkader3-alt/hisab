@@ -377,7 +377,7 @@
           '<span class="ic">' + it[1] + "</span>" + esc(it[2]) + "</button>";
       }).join("");
     });
-    html += '<div class="side-foot">' + esc(t("appName")) + " v1.0.4 (PC)<br>ফোন অ্যাপের সাথে একই ডাটা সিঙ্ক হয়</div>";
+    html += '<div class="side-foot">' + esc(t("appName")) + " v1.0.5 (PC)<br>ফোন অ্যাপের সাথে একই ডাটা সিঙ্ক হয়</div>";
     sb.innerHTML = html;
     $all("[data-tab]", sb).forEach(function (b) { b.onclick = function () { tabRoot(b.getAttribute("data-tab")); }; });
     $all("[data-side]", sb).forEach(function (b) { b.onclick = function () { go(b.getAttribute("data-side"), {}); }; });
@@ -1895,7 +1895,7 @@
       (feat("multiUser") ? '<div class="card"><h3>👥 ' + t("users") + '</h3><button class="btn block ghost" id="setUsers" type="button">' + t("users") + "</button></div>" : "") +
       '<div class="card"><h3>🏪 ' + t("shopInfo") + '</h3><button class="btn block ghost" id="setShop" type="button">' + t("shopInfo") + "</button>" +
       (S.MULTI ? '<div class="acts"><button class="btn danger" id="setOut" type="button">' + t("logout") + "</button></div>" : "") + "</div>" +
-      '<p class="small muted" style="text-align:center">' + t("appName") + " • " + t("version") + (N.isNative && N.isNative() ? " 1.0.4</p>" : " 1.0.4 (PC ওয়েব)</p>");
+      '<p class="small muted" style="text-align:center">' + t("appName") + " • " + t("version") + (N.isNative && N.isNative() ? " 1.0.5</p>" : " 1.0.5 (PC ওয়েব)</p>");
     $all("[data-feat]", el).forEach(function (inp) {
       inp.onchange = function () {
         var k = inp.getAttribute("data-feat");
@@ -2130,6 +2130,17 @@
       var el = $("#syncStatus");
       el.textContent = txt || "";
       el.className = "sync-status" + (bad ? " bad" : "");
+      /* v1.0.5 (#9): না-যাওয়া এন্ট্রি থাকলে স্ট্যাটাসে চাপ দিলে আবার পাঠায় */
+      var pending = S.unsentCount ? S.unsentCount() : 0;
+      el.style.cursor = pending > 0 ? "pointer" : "";
+      el.title = pending > 0 ? "চাপ দিয়ে আবার পাঠান" : "";
+      el.onclick = pending > 0 ? function () {
+        toast("আবার পাঠানো হচ্ছে…");
+        S.retryUnsent().then(function (r) {
+          toast(r.remaining === 0 ? "সব এন্ট্রি ক্লাউডে গেছে ✔" : "এখনো " + r.remaining + "টি এন্ট্রি যায়নি — ইন্টারনেট দেখুন", r.remaining !== 0);
+          rerender();
+        });
+      } : null;
     });
     S.onChange(function () {
       applyTheme();

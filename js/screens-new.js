@@ -805,8 +805,10 @@
     el.innerHTML =
       '<div class="card"><h3>কর্মচারী</h3><div id="empList"></div>' +
       (canW ? '<div class="row"><label>নাম<input id="empN"></label><label>' + t("mobile") + '<input id="empPh" type="tel"></label>' +
+        '<label>' + t("email") + ' (অ্যাক্সেসের লগইন, ঐচ্ছিক)<input id="empEmail" type="email"></label>' +
         '<label>পদ<input id="empRole"></label><label>মাসিক বেতন (৳)<input type="number" id="empSal" min="0" step="any"></label>' +
         '<label>যোগদানের তারিখ<input type="date" id="empJoin"></label></div>' +
+        '<p class="small muted">অ্যাপ অ্যাক্সেস দিতে হলে আগে এখানে কর্মচারী যোগ করুন — তারপর ব্যবহারকারী পেজ থেকে এই কর্মীর জন্য অ্যাক্সেস বানানো যাবে।</p>' +
         '<button class="btn" id="empSave" type="button">কর্মচারী যোগ</button>' : "") + "</div>" +
       (canW ? '<div class="card"><h3>বেতন / অগ্রিম দিন</h3>' +
         '<div class="row"><label>কর্মচারী<select id="prEmp"></select></label>' +
@@ -820,26 +822,72 @@
         '<div class="sumbox" id="prSum"></div>' +
         '<button class="btn block" id="prSave" type="button">বেতন সংরক্ষণ</button></div>' : "") +
       '<div class="card"><h3>মাসের বেতন তালিকা</h3><label>মাস<input type="month" id="prListMon" value="' + mon + '"></label><div id="prList"></div></div>';
+    function accessBadge(e) {
+      if (!S.MULTI) return "";
+      var info = S.employeeAccessInfo(e.id);
+      if (!info) return ' <span class="badge">অ্যাপ অ্যাক্সেস নেই</span>';
+      return info.enabled
+        ? ' <span class="badge ok">অ্যাপ অ্যাক্সেস: চালু (' + esc(info.role) + ")</span>"
+        : ' <span class="badge bad">অ্যাপ অ্যাক্সেস: বন্ধ (' + esc(info.role) + ")</span>";
+    }
     function drawEmps() {
       var emps = (D().employees || []);
       $("#empList", el).innerHTML = emps.length ? emps.map(function (e) {
-        return '<div class="list-item"><div class="grow"><div class="t1">' + esc(e.name) + '</div><div class="t2">' + esc(e.role || "") + (e.ph ? " • " + esc(e.ph) : "") + " • বেতন " + money(e.salary) + (e.active === false ? ' <span class="badge bad">বন্ধ</span>' : "") + "</div></div>" +
+        return '<div class="list-item"><div class="grow"><div class="t1">' + esc(e.name) + accessBadge(e) + '</div><div class="t2">' + esc(e.role || "") + (e.ph ? " • " + esc(e.ph) : "") + (e.email ? " • " + esc(e.email) : "") + " • বেতন " + money(e.salary) + (e.active === false ? ' <span class="badge bad">বন্ধ</span>' : "") + "</div></div>" +
           (canW ? '<button type="button" class="btn ghost sm" data-empedit="' + e.id + '">' + t("edit") + "</button>" : "") +
-          (canW && (flag("del") || isOwner()) ? delBtn("employees", e.id) : "") + "</div>";
+          (canW ? '<button type="button" class="btn ghost sm" data-empactive="' + e.id + '">' + (e.active === false ? "চালু করুন" : "বন্ধ করুন") + "</button>" : "") +
+          (canW && (flag("del") || isOwner()) ? '<button type="button" class="btn danger sm" data-empdel="' + e.id + '">🗑 ' + t("del") + "</button>" : "") + "</div>";
       }).join("") : '<p class="empty">' + t("noData") + "</p>";
       var sel = $("#prEmp", el);
       if (sel) sel.innerHTML = emps.filter(function (e) { return e.active !== false; }).map(function (e) {
         return '<option value="' + e.id + '">' + esc(e.name) + " (" + money(e.salary) + ")</option>";
       }).join("");
       bindDeletes(el, function () { drawEmps(); drawList(); });
+      /* v1.0.5 (#14b): কর্মী বন্ধ/মুছলে সংযুক্ত অ্যাক্সেসও বন্ধ — আগেই সতর্কবার্তা */
+      $all("[data-empactive]", el).forEach(function (b) {
+        b.onclick = function () {
+          var e = emps.find(function (x) { return x.id === b.getAttribute("data-empactive"); });
+          if (!e) return;
+          var info = S.MULTI ? S.employeeAccessInfo(e.id) : null;
+          var turningOff = e.active !== false;
+          var msg = turningOff
+            ? (info && info.enabled ? "এই কর্মীকে বন্ধ করলে এই কর্মীর অ্যাপ অ্যাক্সেসও বন্ধ হয়ে যাবে। চলবে?" : "এই কর্মীকে বন্ধ করবেন?")
+            : "এই কর্মীকে আবার চালু করবেন? অ্যাপ অ্যাক্সেস থাকলে ব্যবহারকারী পেজ থেকে চালু করতে হবে।";
+          U.confirmDlg(msg).then(function (ok) {
+            if (!ok) return;
+            S.setEmployeeActive(e.id, !turningOff).then(function (res) {
+              if (showResult(res)) { if (res.accessDisabled) toast("কর্মীর অ্যাপ অ্যাক্সেসও বন্ধ হয়েছে"); drawEmps(); drawList(); }
+            });
+          });
+        };
+      });
+      $all("[data-empdel]", el).forEach(function (b) {
+        b.onclick = function (ev) {
+          ev.stopPropagation();
+          var e = emps.find(function (x) { return x.id === b.getAttribute("data-empdel"); });
+          if (!e) return;
+          var info = S.MULTI ? S.employeeAccessInfo(e.id) : null;
+          var msg = info && info.enabled
+            ? "এই কর্মীকে মুছলে এই কর্মীর অ্যাপ অ্যাক্সেসও বন্ধ হয়ে যাবে (বেতনের ইতিহাস থাকবে)। চলবে?"
+            : t("confirmDelete");
+          U.confirmDlg(msg).then(function (ok) {
+            if (!ok) return;
+            S.del("employees", e.id).then(function (res) {
+              if (res && res.ok === false && res.error) { toast(res.error, true); return; }
+              toast(res && res.accessDisabled ? "মুছে ফেলা হয়েছে — অ্যাপ অ্যাক্সেসও বন্ধ হয়েছে" : "মুছে ফেলা হয়েছে");
+              drawEmps(); drawList();
+            }).catch(function (err) { toast(String(err && err.message || err), true); });
+          });
+        };
+      });
       $all("[data-empedit]", el).forEach(function (b) {
         b.onclick = function () {
           var e = emps.find(function (x) { return x.id === b.getAttribute("data-empedit"); });
-          $("#empN", el).value = e.name; $("#empPh", el).value = e.ph || ""; $("#empRole", el).value = e.role || "";
+          $("#empN", el).value = e.name; $("#empPh", el).value = e.ph || ""; $("#empEmail", el).value = e.email || ""; $("#empRole", el).value = e.role || "";
           $("#empSal", el).value = e.salary; $("#empJoin", el).value = e.joinDate || "";
           $("#empSave", el).textContent = "হালনাগাদ";
           $("#empSave", el).onclick = function () {
-            S.addEmployee({ id: e.id, name: val(el, "#empN"), ph: val(el, "#empPh"), role: val(el, "#empRole"), salary: numVal(el, "#empSal"), joinDate: val(el, "#empJoin"), active: e.active !== false })
+            S.addEmployee({ id: e.id, name: val(el, "#empN"), ph: val(el, "#empPh"), email: val(el, "#empEmail"), role: val(el, "#empRole"), salary: numVal(el, "#empSal"), joinDate: val(el, "#empJoin"), active: e.active !== false })
               .then(function (res) { if (showResult(res)) U.rerender(); });
           };
         };
@@ -871,7 +919,7 @@
     $("#prListMon", el).addEventListener("change", drawList);
     var es = $("#empSave", el);
     if (es) es.onclick = function () {
-      S.addEmployee({ name: val(el, "#empN"), ph: val(el, "#empPh"), role: val(el, "#empRole"), salary: numVal(el, "#empSal"), joinDate: val(el, "#empJoin"), branchId: U.writeBranch() })
+      S.addEmployee({ name: val(el, "#empN"), ph: val(el, "#empPh"), email: val(el, "#empEmail"), role: val(el, "#empRole"), salary: numVal(el, "#empSal"), joinDate: val(el, "#empJoin"), branchId: U.writeBranch() })
         .then(function (res) { if (showResult(res)) U.rerender(); });
     };
     var ps = $("#prSave", el);
@@ -1100,6 +1148,8 @@
   });
 
   /* ================= ব্যবহারকারী ও রোল ================= */
+  /* v1.0.5 (#14): আগে কর্মী এন্ট্রি (বেতন পেজ), তারপর অ্যাক্সেস।
+   * মালিকের অ্যাকাউন্ট এই নিয়মের বাইরে। */
   screen("users", "users", function (el) {
     if (!S.MULTI) {
       el.innerHTML = '<div class="card"><h3>' + t("users") + '</h3><p>একাধিক ব্যবহারকারী ব্যবহার করতে আগে ক্লাউড সিঙ্ক চালু করুন (ব্যাকআপ ও ক্লাউড)।</p>' +
@@ -1113,19 +1163,6 @@
         '<div class="card">' + kv("আপনার নাম", esc((S.currentUser() || {}).name || "")) + kv("রোল", esc((S.currentUser() || {}).role || "")) + "</div>";
       return;
     }
-    var members = S.MEMBERS || [];
-    el.innerHTML =
-      '<div class="card"><h3>নতুন ব্যবহারকারী</h3>' +
-      '<label>নাম<input id="uN"></label><label>' + t("email") + '<input id="uE" type="email"></label>' +
-      '<label>' + t("password") + ' (কমপক্ষে ৬ অক্ষর)<input id="uP" type="password"></label>' +
-      '<label>রোল (প্রিসেট)<select id="uPreset">' + Object.keys(H.PRESETS).map(function (k) { return '<option value="' + esc(k) + '">' + esc(k) + "</option>"; }).join("") + "</select></label>" +
-      '<div id="uPerms"></div>' +
-      '<button class="btn block" id="uCreate" type="button">ব্যবহারকারী বানান</button>' +
-      '<p class="small muted">ব্যবহারকারীকে আগে স্টাফ সংযোগ কোড দিয়ে এই দোকানে যোগ হতে হবে, তারপর এই ইমেইল-পাসওয়ার্ডে লগইন করবেন।</p></div>' +
-      '<div class="card"><h3>ব্যবহারকারীরা</h3><div id="uList">' +
-      (members.length ? members.map(function (m) {
-        return '<div class="list-item" data-member="' + esc(m.uid) + '"><div class="grow"><div class="t1">' + esc(m.name) + " — " + esc(m.role) + '</div><div class="t2">' + esc(m.email || "") + (m.code ? " • কোড " + esc(m.code) : "") + '</div></div><span class="badge ' + (m.enabled ? "ok" : "bad") + '">' + (m.enabled ? "চালু" : "বন্ধ") + "</span></div>";
-      }).join("") : '<p class="empty">' + t("noData") + "</p>") + "</div></div>";
     function permEditor(p, f, prefix) {
       return "<h3>অধিকার</h3>" + H.AREAS.map(function (a) {
         var lv = (p && p[a[0]]) || 0;
@@ -1141,51 +1178,192 @@
       $all("[data-flag]", box).forEach(function (c) { f[c.getAttribute("data-flag")] = c.checked; });
       return { p: p, f: f };
     }
-    function drawPerms() {
-      var preset = H.PRESETS[val(el, "#uPreset")] || { p: {}, f: {} };
-      $("#uPerms", el).innerHTML = permEditor(preset.p, preset.f, "u");
+    function empOptions(selectedId) {
+      return S.employeesWithoutAccess().map(function (e) {
+        return '<option value="' + esc(e.id) + '"' + (e.id === selectedId ? " selected" : "") + ">" + esc(e.name) + (e.role ? " (" + esc(e.role) + ")" : "") + "</option>";
+      }).join("");
     }
-    drawPerms();
-    $("#uPreset", el).addEventListener("change", drawPerms);
-    $("#uCreate", el).onclick = function () {
-      var preset = H.PRESETS[val(el, "#uPreset")] || {};
-      var pf = readPerms($("#uPerms", el));
-      S.createStaffUser({
-        name: val(el, "#uN"), email: val(el, "#uE"), pw: val(el, "#uP"),
-        role: preset.role || "staff", p: pf.p, f: pf.f, branches: []
-      }).then(function (res) {
-        if (res.ok) { toast("ব্যবহারকারী তৈরি হয়েছে ✔"); }
-        else toast(res.error || t("failed"), true);
-      });
-    };
-    $all("[data-member]", el).forEach(function (n) {
-      n.onclick = function () {
-        var m = members.find(function (x) { return x.uid === n.getAttribute("data-member"); });
-        if (!m) return;
-        var isSelfOwner = m.role === "owner";
-        U.openModal("<h3>" + esc(m.name) + "</h3>" + kv(t("email"), esc(m.email || "")) + kv("রোল", esc(m.role)) +
-          (isSelfOwner ? '<p class="small muted">মালিকের অধিকার বদলানো যায় না।</p>' : permEditor(m.p || {}, m.f || {}, "m")) +
-          '<div class="acts">' +
-          (isSelfOwner ? "" : '<button class="btn" id="mSave" type="button">অধিকার সংরক্ষণ</button>' +
-            '<button class="btn ' + (m.enabled ? "danger" : "") + '" id="mToggle" type="button">' + (m.enabled ? "বন্ধ করুন" : "চালু করুন") + "</button>") +
-          '<button class="btn ghost" id="mClose" type="button">' + t("close") + "</button></div>",
-          function (mm) {
-            $("#mClose", mm).onclick = U.closeModal;
-            var sv = $("#mSave", mm);
-            if (sv) sv.onclick = function () {
-              var pf = readPerms(mm);
-              S.updateMember(m.uid, { p: pf.p, f: pf.f }).then(function (res) {
-                if (res.ok) { U.closeModal(); toast(t("saved")); } else toast(res.error || t("failed"), true);
-              });
-            };
-            var tg = $("#mToggle", mm);
-            if (tg) tg.onclick = function () {
-              S.setMemberEnabled(m.uid, !m.enabled).then(function (res) {
-                if (res.ok) { U.closeModal(); toast(t("saved")); U.rerender(); } else toast(res.error || t("failed"), true);
-              });
-            };
-          });
+    function linkOptions() {
+      return S.employeesWithoutAccess().map(function (e) {
+        return '<option value="' + esc(e.id) + '">' + esc(e.name) + (e.role ? " (" + esc(e.role) + ")" : "") + "</option>";
+      }).join("");
+    }
+    function memberRow(m) {
+      var st = S.memberLinkState(m);
+      var emp = m.employeeId ? S.employeeById(m.employeeId) : null;
+      var linkLine = "";
+      if (st === "owner") linkLine = '<div class="t2">মালিকের অ্যাকাউন্ট — কর্মী এন্ট্রি লাগে না</div>';
+      else if (st === "linked") linkLine = '<div class="t2">কর্মী: ' + esc(emp.name) + "</div>";
+      else if (st === "emp-inactive") linkLine = '<div class="t2"><span class="badge bad">কর্মী বন্ধ</span> ' + esc(emp.name) + " — অ্যাক্সেস বন্ধ করা উচিত</div>";
+      else linkLine = '<div class="t2"><span class="badge bad">কর্মী তালিকায় নেই</span> — কর্মী এন্ট্রি ছাড়া অ্যাক্সেস দেওয়া হয়েছে</div>';
+      var actions = "";
+      if (st === "unlinked") {
+        var opts = linkOptions();
+        actions = '<div class="acts" style="flex-wrap:wrap">' +
+          (opts ? '<select data-linksel="' + esc(m.uid) + '" style="width:auto;min-height:40px">' + opts + "</select>" +
+            '<button type="button" class="btn ghost sm" data-linkgo="' + esc(m.uid) + '">কর্মীর সঙ্গে সংযোগ দিন</button>' : '<span class="small muted">সংযোগ দেওয়ার মতো কর্মী নেই — আগে বেতন পেজে কর্মচারী যোগ করুন, অথবা নিচের বোতামে কর্মী বানান।</span>') +
+          '<button type="button" class="btn ghost sm" data-mkemp="' + esc(m.uid) + '">কর্মী হিসেবে যোগ করে সংযোগ দিন</button>' +
+          (m.enabled ? '<button type="button" class="btn danger sm" data-mdisable="' + esc(m.uid) + '">অ্যাক্সেস বন্ধ করুন</button>' : "") +
+          "</div>";
+      } else if (st === "emp-inactive" && m.enabled) {
+        actions = '<div class="acts"><button type="button" class="btn danger sm" data-mdisable="' + esc(m.uid) + '">অ্যাক্সেস বন্ধ করুন</button></div>';
+      }
+      return '<div class="list-item" data-member="' + esc(m.uid) + '"><div class="grow"><div class="t1">' + esc(m.name) + " — " + esc(m.role) + '</div><div class="t2">' + esc(m.email || "") + (m.code ? " • কোড " + esc(m.code) : "") + "</div>" + linkLine + actions + '</div><span class="badge ' + (m.enabled ? "ok" : "bad") + '">' + (m.enabled ? "চালু" : "বন্ধ") + "</span></div>";
+    }
+    function drawUsers() {
+      var box = $("#uList", el);
+      if (!box) return;
+      var members = S.MEMBERS || [];
+      box.innerHTML = members.length ? members.map(memberRow).join("") : '<p class="empty">' + t("noData") + "</p>";
+      bindMemberRows();
+    }
+    function drawCreateBox() {
+      var box = $("#uCreateBox", el);
+      if (!box) return;
+      var emps = D().employees || [];
+      var free = S.employeesWithoutAccess();
+      if (!emps.length) {
+        box.innerHTML = '<div class="alert">আগে বেতন পেজে কর্মচারী যোগ করুন — কর্মী এন্ট্রি ছাড়া অ্যাক্সেস দেওয়া যাবে না।</div>' +
+          '<button class="btn block" id="uGoPayroll" type="button">বেতন পেজে যান — কর্মচারী যোগ করুন</button>';
+        $("#uGoPayroll", box).onclick = function () { go("payroll", {}); };
+        return;
+      }
+      if (!free.length) {
+        box.innerHTML = '<div class="alert info">সব কর্মীর আগেই অ্যাক্সেস আছে। নতুন অ্যাক্সেস দিতে আগে বেতন পেজে নতুন কর্মচারী যোগ করুন।</div>' +
+          '<button class="btn block" id="uGoPayroll" type="button">বেতন পেজে যান — কর্মচারী যোগ করুন</button>';
+        $("#uGoPayroll", box).onclick = function () { go("payroll", {}); };
+        return;
+      }
+      box.innerHTML =
+        '<label>কর্মচারী বাছুন (বেতন তালিকা থেকে)<select id="uEmp">' + empOptions(free[0].id) + "</select></label>" +
+        '<label>নাম<input id="uN"></label><label>' + t("email") + ' (লগইন)<input id="uE" type="email"></label>' +
+        '<label>' + t("password") + ' (কমপক্ষে ৬ অক্ষর)<input id="uP" type="password"></label>' +
+        '<label>রোল (প্রিসেট)<select id="uPreset">' + Object.keys(H.PRESETS).map(function (k) { return '<option value="' + esc(k) + '">' + esc(k) + "</option>"; }).join("") + "</select></label>" +
+        '<div id="uPerms"></div>' +
+        '<button class="btn block" id="uCreate" type="button">ব্যবহারকারী বানান</button>' +
+        '<p class="small muted">ব্যবহারকারীকে আগে স্টাফ সংযোগ কোড দিয়ে এই দোকানে যোগ হতে হবে, তারপর এই ইমেইল-পাসওয়ার্ডে লগইন করবেন।</p>';
+      function drawPerms() {
+        var preset = H.PRESETS[val(el, "#uPreset")] || { p: {}, f: {} };
+        $("#uPerms", el).innerHTML = permEditor(preset.p, preset.f, "u");
+      }
+      function fillFromEmployee() {
+        var emp = S.employeeById(val(el, "#uEmp"));
+        if (!emp) return;
+        $("#uN", el).value = emp.name || "";
+        $("#uE", el).value = emp.email || "";
+      }
+      drawPerms(); fillFromEmployee();
+      $("#uPreset", el).addEventListener("change", drawPerms);
+      $("#uEmp", el).addEventListener("change", fillFromEmployee);
+      $("#uCreate", el).onclick = function () {
+        var preset = H.PRESETS[val(el, "#uPreset")] || {};
+        var pf = readPerms($("#uPerms", el));
+        S.createStaffUser({
+          employeeId: val(el, "#uEmp"),
+          name: val(el, "#uN"), email: val(el, "#uE"), pw: val(el, "#uP"),
+          role: preset.role || "staff", p: pf.p, f: pf.f, branches: []
+        }).then(function (res) {
+          if (res.ok) {
+            toast("ব্যবহারকারী তৈরি হয়েছে ✔");
+            var pw = $("#uP", el); if (pw) pw.value = "";
+            drawUsers(); drawCreateBox();
+          } else toast(res.error || t("failed"), true);
+        });
       };
+    }
+    function openMember(m) {
+      var isOwnerMember = m.role === "owner";
+      var isSelf = m.uid === S.ME_UID;
+      var st = S.memberLinkState(m);
+      var emp = m.employeeId ? S.employeeById(m.employeeId) : null;
+      var linkHtml = "";
+      if (isOwnerMember) linkHtml = '<p class="small muted">মালিকের অ্যাকাউন্ট — কর্মী এন্ট্রি লাগে না। মালিকের অধিকার বদলানো যায় না।</p>';
+      else if (st === "linked") linkHtml = kv("কর্মী", esc(emp.name));
+      else if (st === "emp-inactive") linkHtml = '<div class="alert">কর্মী বন্ধ আছেন (' + esc(emp.name) + ") — এই অ্যাক্সেস বন্ধ করা উচিত।</div>";
+      else linkHtml = '<div class="alert">কর্মী তালিকায় নেই — এই ব্যবহারকারীর কর্মী এন্ট্রি নেই। তালিকা থেকে কর্মীর সঙ্গে সংযোগ দিন, কর্মী হিসেবে যোগ করুন, অথবা অ্যাক্সেস বন্ধ করুন।</div>';
+      U.openModal("<h3>" + esc(m.name) + "</h3>" + kv(t("email"), esc(m.email || "")) + kv("রোল", esc(m.role)) + linkHtml +
+        '<label>নাম<input id="mName" value="' + esc(m.name || "") + '"></label>' +
+        (isOwnerMember ? "" : permEditor(m.p || {}, m.f || {}, "m")) +
+        '<div class="acts">' +
+        '<button class="btn" id="mSave" type="button">' + (isOwnerMember ? "নাম সংরক্ষণ" : "অধিকার সংরক্ষণ") + "</button>" +
+        (isSelf ? '<span class="small muted">নিজের অ্যাক্সেস বন্ধ করা যাবে না।</span>' : '<button class="btn ' + (m.enabled ? "danger" : "") + '" id="mToggle" type="button">' + (m.enabled ? "বন্ধ করুন" : "চালু করুন") + "</button>") +
+        '<button class="btn ghost" id="mClose" type="button">' + t("close") + "</button></div>",
+        function (mm) {
+          $("#mClose", mm).onclick = U.closeModal;
+          $("#mSave", mm).onclick = function () {
+            var patch = { name: val(mm, "#mName") };
+            if (!isOwnerMember) { var pf = readPerms(mm); patch.p = pf.p; patch.f = pf.f; }
+            S.updateMember(m.uid, patch).then(function (res) {
+              if (res.ok) { U.closeModal(); toast(t("saved")); drawUsers(); } else toast(res.error || t("failed"), true);
+            });
+          };
+          var tg = $("#mToggle", mm);
+          if (tg) tg.onclick = function () {
+            var doToggle = function () {
+              S.setMemberEnabled(m.uid, !m.enabled).then(function (res) {
+                if (res.ok) { U.closeModal(); toast(t("saved")); drawUsers(); } else toast(res.error || t("failed"), true);
+              });
+            };
+            if (isOwnerMember && m.enabled) {
+              U.confirmDlg("এই মালিক অ্যাকাউন্ট বন্ধ করলে এই ইমেইল দিয়ে আর লগইন করা যাবে না। চলবে?").then(function (ok) { if (ok) doToggle(); });
+            } else doToggle();
+          };
+        });
+    }
+    function bindMemberRows() {
+      $all("[data-member]", el).forEach(function (n) {
+        n.onclick = function (ev) {
+          if (ev.target && ev.target.closest && (ev.target.closest("button") || ev.target.closest("select"))) return;
+          var m = (S.MEMBERS || []).find(function (x) { return x.uid === n.getAttribute("data-member"); });
+          if (m) openMember(m);
+        };
+      });
+      $all("[data-linkgo]", el).forEach(function (b) {
+        b.onclick = function () {
+          var uid = b.getAttribute("data-linkgo");
+          var sel = el.querySelector('[data-linksel="' + uid + '"]');
+          if (!sel || !sel.value) { toast("কর্মচারী বাছুন", true); return; }
+          S.linkMemberToEmployee(uid, sel.value).then(function (res) {
+            if (res.ok) { toast("সংযোগ দেওয়া হয়েছে ✔"); drawUsers(); drawCreateBox(); } else toast(res.error || t("failed"), true);
+          });
+        };
+      });
+      $all("[data-mkemp]", el).forEach(function (b) {
+        b.onclick = function () {
+          var uid = b.getAttribute("data-mkemp");
+          var m = (S.MEMBERS || []).find(function (x) { return x.uid === uid; });
+          if (!m) return;
+          U.confirmDlg(m.name + "-কে কর্মচারী হিসেবে যোগ করে এই অ্যাক্সেসের সঙ্গে সংযোগ দেওয়া হবে। চলবে?").then(function (ok) {
+            if (!ok) return;
+            S.createEmployeeForMember(uid, {}).then(function (res) {
+              if (res.ok) { toast("কর্মী যোগ + সংযোগ হয়েছে ✔"); drawUsers(); drawCreateBox(); } else toast(res.error || t("failed"), true);
+            });
+          });
+        };
+      });
+      $all("[data-mdisable]", el).forEach(function (b) {
+        b.onclick = function () {
+          var uid = b.getAttribute("data-mdisable");
+          var m = (S.MEMBERS || []).find(function (x) { return x.uid === uid; });
+          U.confirmDlg((m ? m.name : "এই ব্যবহারকারীর") + " অ্যাক্সেস বন্ধ করবেন? ডাটা ও ইতিহাস থাকবে, শুধু লগইন বন্ধ হবে।").then(function (ok) {
+            if (!ok) return;
+            S.setMemberEnabled(uid, false).then(function (res) {
+              if (res.ok) { toast("অ্যাক্সেস বন্ধ হয়েছে"); drawUsers(); } else toast(res.error || t("failed"), true);
+            });
+          });
+        };
+      });
+    }
+    el.innerHTML =
+      '<div class="card"><h3>নতুন ব্যবহারকারী</h3><div id="uCreateBox"></div></div>' +
+      '<div class="card"><h3>ব্যবহারকারীরা</h3><div id="uList"></div></div>';
+    drawCreateBox(); drawUsers();
+    /* v1.0.5 (#12): পেজে ঢুকলে ক্লাউড থেকে তাজা তালিকা; সদস্য বদলালে
+     * শুধু তালিকা আবার আঁকা হয় (ফর্মের লেখা মুছে যায় না)। */
+    S.refreshMembers().then(function () { if (document.body.contains(el)) { drawUsers(); drawCreateBox(); } });
+    S.onChange(function (d, ev) {
+      if (ev !== "members" || !document.body.contains(el)) return;
+      drawUsers();
     });
   });
   /* ================= খাতা এন্ট্রি (দিলাম/পেলাম) ================= */
