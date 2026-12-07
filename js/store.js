@@ -1,0 +1,1394 @@
+/* ============================================================================
+ * ব্যবসার হিসাব — ডাটা স্তর (store.js)
+ * ----------------------------------------------------------------------------
+ * পুরনো অ্যাপের ডাটা-আচরণ হুবহু: localStorage কী `business-hisab-v2`
+ * (MULTI মোডে `business-hisab-mu-<projectId>-<shop>`), প্রতিটা মিউটেশনে
+ * সিঙ্ক্রোনাস লোকাল সেভ + Firestore write-through (`shops/<shop>/docs/
+ * <k>_<id>` ডকে {j:JSON}), snapshot এলে D পুনর্গঠন, owner-pending
+ * বুটস্ট্র্যাপ, ব্যাকআপ = কাঁচা JSON.stringify(D), ইমপোর্ট = merge।
+ *
+ * নতুন কালেকশনের Firestore ডক: `zz_<kind>_<id>` — পুরনো ওয়েব অ্যাপ
+ * এগুলো উপেক্ষা করে (প্রথম অক্ষর 'z' তার বালতিতে নেই), তাই একই
+ * Firebase প্রজেক্টে ওয়েব ও Android একসঙ্গে চলতে পারে। সেটিংস ডক
+ * `zz_settings_main`, মাস-লক ডক `zz_lockedMonths_main`।
+ *
+ * লোডের ক্রম: engine.js আগে, তারপর store.js (ব্রাউজারে)। Node-এ
+ * require('./engine.js') নিজে থেকে হয়।
+ * ========================================================================== */
+(function (root, factory) {
+  if (typeof module !== "undefined" && module.exports) module.exports = factory(root);
+  else root.S = factory(root);
+})(typeof self !== "undefined" ? self : this, function (root) {
+  "use strict";
+  var H = root.H || (typeof require !== "undefined" ? require("./engine.js") : null);
+  if (!H) throw new Error("engine.js আগে লোড করুন (H পাওয়া যায়নি)");
+
+  /* ---------------- storage (localStorage বা মেমরি fallback) ---------------- */
+  var memStore = {};
+  var storage = null;
+  function defaultStorage() {
+    try {
+      if (typeof localStorage !== "undefined") {
+        var t = "__hisab_test__"; localStorage.setItem(t, "1"); localStorage.removeItem(t);
+        return localStorage;
+      }
+    } catch (e) { /* fallback */ }
+    return {
+      getItem: function (k) { return k in memStore ? memStore[k] : null; },
+      setItem: function (k, v) { memStore[k] = String(v); },
+      removeItem: function (k) { delete memStore[k]; }
+    };
+  }
+  storage = defaultStorage();
+  function sget(k) { try { return storage.getItem(k); } catch (e) { return null; } }
+  function sset(k, v) { try { storage.setItem(k, v); } catch (e) { /* উপেক্ষা */ } }
+  function sdel(k) { try { storage.removeItem(k); } catch (e) { /* উপেক্ষা */ } }
+
+  /* ---------------- অবস্থা ---------------- */
+  var D = H.emptyData();
+  var FBS = null, MULTI = false, KEY = "business-hisab-v2";
+  var col = null, fbAuth = null, fbFs = null, fbReady = false;
+  var ME = null, ME_UID = null, MEMBERS = [], memUnsub = null, dataUnsub = null;
+  var PEND = null;
+  var subscribers = [], statusCbs = [], gateCbs = [], errorCbs = [];
+  var fbOpts = {};
+  var OKT = "✔ ক্লাউডে সংরক্ষিত", BADT = "⚠ ক্লাউডে সেভ হয়নি — এখনই ব্যাকআপ নিন";
+  var FB_URLS = ["https://cdnjs.cloudflare.com/ajax/libs/firebase/11.9.0/firebase-app-compat.min.js", "https://cdnjs.cloudflare.com/ajax/libs/firebase/11.9.0/firebase-auth-compat.min.js", "https://cdnjs.cloudflare.com/ajax/libs/firebase/11.9.0/firebase-firestore-compat.min.js"];
+
+  function emit(event, detail) { subscribers.slice().forEach(function (cb) { try { cb(D, event, detail); } catch (e) { /* UI ত্রুটি সিঙ্ক থামাবে না */ } }); }
+  function onChange(cb) { subscribers.push(cb); return function () { subscribers = subscribers.filter(function (x) { return x !== cb; }); }; }
+  function setStatus(t, bad) { statusCbs.slice().forEach(function (cb) { try { cb(t, !!bad); } catch (e) {} }); }
+  function onStatus(cb) { statusCbs.push(cb); return function () { statusCbs = statusCbs.filter(function (x) { return x !== cb; }); }; }
+  function gate(state, extra) { gateCbs.slice().forEach(function (cb) { try { cb(state, extra); } catch (e) {} }); if (fbOpts.onGate) { try { fbOpts.onGate(state, extra); } catch (e) {} } }
+  function onGate(cb) { gateCbs.push(cb); return function () { gateCbs = gateCbs.filter(function (x) { return x !== cb; }); }; }
+  function emitError(err, ctx) { errorCbs.slice().forEach(function (cb) { try { cb(err, ctx); } catch (e) {} }); }
+  function onError(cb) { errorCbs.push(cb); return function () { errorCbs = errorCbs.filter(function (x) { return x !== cb; }); }; }
+
+  /* ---------------- Firebase কনফিগ পড়া (পুরনো FBS হুবহু) ---------------- */
+  function b64e(o) {
+    var s = JSON.stringify(o);
+    if (typeof btoa !== "undefined") return btoa(unescape(encodeURIComponent(s)));
+    return Buffer.from(s, "utf8").toString("base64");
+  }
+  function b64d(s) {
+    s = String(s).trim();
+    if (typeof atob !== "undefined") return JSON.parse(decodeURIComponent(escape(atob(s))));
+    return JSON.parse(Buffer.from(s, "base64").toString("utf8"));
+  }
+  function parseCfg(txt) { var o = {}; String(txt).replace(/["']?(\w+)["']?\s*:\s*["']([^"']+)["']/g, function (m, k, v) { o[k] = v; return m; }); return o; }
+  function readFbConfig() {
+    try {
+      if (typeof location !== "undefined" && location.hash) {
+        var m = location.hash.match(/#fb=([A-Za-z0-9+\/=_-]+)/);
+        if (m) {
+          var o = b64d(m[1]);
+          if (o && o.c && o.c.apiKey) {
+            sset("hisab-fb", JSON.stringify({ cfg: o.c, shop: o.s || "main" }));
+            try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
+          }
+        }
+      }
+    } catch (e) { /* উপেক্ষা */ }
+    try { return JSON.parse(sget("hisab-fb") || "null"); } catch (e) { return null; }
+  }
+  function readPending() { try { return JSON.parse(sget("hisab-owner-pending") || "null"); } catch (e) { return null; } }
+
+  /* ---------------- লোড/সেভ ---------------- */
+  function lsave() { sset(KEY, JSON.stringify(D)); }
+  function save() {
+    lsave();
+    if (D.settings && D.settings.numLocale) sset("hisab-num", D.settings.numLocale);
+    emit("save");
+  }
+  function load() {
+    FBS = readFbConfig();
+    PEND = readPending();
+    MULTI = !!FBS;
+    KEY = MULTI ? "business-hisab-mu-" + FBS.cfg.projectId + "-" + FBS.shop : "business-hisab-v2";
+    var parsed = null;
+    try { var r = sget(KEY); if (r) parsed = JSON.parse(r); } catch (e) { parsed = null; }
+    D = Object.assign(H.emptyData(), parsed || {});
+    H.migrateData(D, { numLocale: sget("hisab-num") || undefined });
+    if (!MULTI) {
+      var added = H.seedHeads(D);
+      var created = H.runAuto(D);
+      if (added.length || created.length) lsave();
+    }
+    emit("load");
+    return D;
+  }
+  function migrate(d) {
+    var target = d || D;
+    H.migrateData(target, { numLocale: sget("hisab-num") || undefined });
+    if (target === D) { lsave(); emit("migrate"); }
+    return target;
+  }
+  function resetForTest(newStorage) {
+    if (newStorage) storage = newStorage;
+    D = H.emptyData(); FBS = null; MULTI = false; KEY = "business-hisab-v2";
+    col = null; fbAuth = null; fbFs = null; fbReady = false; ME = null; ME_UID = null; MEMBERS = []; PEND = null;
+    return load();
+  }
+
+  /* ---------------- Firestore ডক আইডি ---------------- */
+  function docIdFor(kind, id) {
+    if (kind === "settings") return "zz_settings_main";
+    if (kind === "lockedMonths") return "zz_lockedMonths_main";
+    if (H.OLD_KEYS.indexOf(kind) >= 0) return kind + "_" + id;
+    return "zz_" + kind + "_" + id;
+  }
+  function parseDocId(id) {
+    if (id === "zz_settings_main") return { kind: "settings" };
+    if (id === "zz_lockedMonths_main") return { kind: "lockedMonths" };
+    if (id.indexOf("zz_") === 0) {
+      var rest = id.slice(3), i = rest.indexOf("_");
+      return { kind: i > 0 ? rest.slice(0, i) : rest };
+    }
+    var k = id.charAt(0);
+    if (H.OLD_KEYS.indexOf(k) >= 0 && id.charAt(1) === "_") return { kind: k };
+    return { kind: null };
+  }
+  function myCode() { return MULTI && ME && ME.role !== "owner" ? (ME.code || "") : ""; }
+  function isOwner() { return !MULTI || !!(ME && ME.role === "owner"); }
+
+  /* ---------------- write-through (পুরনো cput/cdel হুবহু) ---------------- */
+  function cput(kind, record) {
+    lsave();
+    if (!col) return Promise.resolve(true);
+    setStatus("সেভ হচ্ছে…");
+    var body = kind === "settings" ? { j: JSON.stringify(D.settings) } :
+      kind === "lockedMonths" ? { j: JSON.stringify(D.lockedMonths || []) } :
+      { j: JSON.stringify(record) };
+    return col.doc(docIdFor(kind, record && record.id)).set(body).then(function () {
+      setStatus(OKT); return true;
+    }).catch(function (e) {
+      setStatus(BADT, 1);
+      if (e && e.code === "permission-denied") emitError(e, { type: "permission-denied", kind: kind, msg: "এই কাজের অনুমতি নেই। সার্ভার আটকে দিয়েছে।" });
+      else emitError(e, { type: "cput", kind: kind });
+      return false;
+    });
+  }
+  function cdel(kind, id) {
+    lsave();
+    if (!col) return Promise.resolve(true);
+    return col.doc(docIdFor(kind, id)).delete().then(function () { setStatus(OKT); return true; }).catch(function (e) {
+      setStatus(BADT, 1);
+      if (e && e.code === "permission-denied") emitError(e, { type: "permission-denied", kind: kind, msg: "এই কাজের অনুমতি নেই। সার্ভার আটকে দিয়েছে।" });
+      else emitError(e, { type: "cdel", kind: kind });
+      return false;
+    });
+  }
+  function put(kind, record) {
+    if (kind === "settings") { D.settings = record; save(); return cput("settings").then(function () { emit("put", { k: kind }); return record; }); }
+    if (kind === "lockedMonths") { D.lockedMonths = record; save(); return cput("lockedMonths").then(function () { emit("put", { k: kind }); return record; }); }
+    if (!Array.isArray(D[kind])) D[kind] = [];
+    var i = D[kind].findIndex(function (x) { return x.id === record.id; });
+    if (i < 0) D[kind].push(record); else D[kind][i] = record;
+    lsave();
+    return cput(kind, record).then(function () { emit("put", { k: kind, id: record.id }); return record; });
+  }
+  function syncRecords(list) {
+    return (list || []).reduce(function (p, it) { return p.then(function () { return put(it.k, it.record); }); }, Promise.resolve());
+  }
+  function syncRemoved(list) {
+    return (list || []).reduce(function (p, it) { return p.then(function () { return cdel(it.k, it.id); }); }, Promise.resolve());
+  }
+  function saveSettings() {
+    save();
+    return Promise.all([cput("settings"), cput("lockedMonths")]).then(function () { emit("settings"); });
+  }
+
+  /* ---------------- ইতিহাস (পুরনো l + নতুন history একসঙ্গে) ---------------- */
+  function currentUserName() {
+    var u = currentUser();
+    return u ? u.name : "মালিক";
+  }
+  function logHistory(action, detail) {
+    detail = detail || {};
+    var entry = {
+      id: H.uid(), ts: new Date().toISOString(), by: currentUserName(),
+      byId: (currentUser() && currentUser().id) || "",
+      k: detail.k || "", ent: detail.ent || H.ENT[detail.k] || detail.k || "",
+      ref: detail.ref || "", act: action, branchId: detail.branchId || activeBranch()
+    };
+    if (detail.ch) entry.ch = detail.ch;
+    if (detail.snap) entry.snap = detail.snap;
+    D.l.push(entry);
+    D.history.push(H.historyFromLog(entry));
+    lsave();
+    return cput("l", entry).then(function () { emit("history", entry); return entry; });
+  }
+  function logEdit(k, before, after) {
+    var ch = H.diffSnap(D, k, before, after);
+    if (!ch.length) return Promise.resolve(null);
+    return logHistory("এডিট", { k: k, ref: H.refOf(k, after), ch: ch, branchId: H.branchOf(after) });
+  }
+  function logDel(k, record) {
+    return logHistory("মোছা", { k: k, ref: H.refOf(k, record), snap: Object.entries(H.snapOf(D, k, record)), branchId: H.branchOf(record) });
+  }
+  function logCreate(k, record) {
+    return logHistory("তৈরি", { k: k, ref: H.refOf(k, record), snap: Object.entries(H.snapOf(D, k, record)), branchId: H.branchOf(record) });
+  }
+  function logRaw(ent, ref, act, ch) { return logHistory(act, { k: "", ent: ent, ref: ref, ch: ch }); }
+  function history() {
+    return (D.history || []).slice().sort(function (a, b) { return String(b.ts || "").localeCompare(String(a.ts || "")); });
+  }
+
+  /* ---------------- মোছা (cascadeসহ) ---------------- */
+  function del(kind, id, opts) {
+    opts = opts || {};
+    var record = (D[kind] || []).find(function (x) { return x.id === id; });
+    var result = H.deleteRecord(D, kind, id);
+    if (!result.ok) return Promise.resolve(result);
+    var jobs = [];
+    if (record && opts.log !== false) jobs.push(logDel(kind, record));
+    result.removed.forEach(function (r) { jobs.push(cdel(r.k, r.id)); });
+    lsave();
+    return Promise.all(jobs).then(function () { emit("del", { k: kind, id: id }); return result; });
+  }
+
+  /* ---------------- ব্যাকআপ ---------------- */
+  function exportBackup() { return JSON.stringify(D); }
+  function downloadBackup() {
+    var name = "hisab-backup-" + H.todayStr() + ".json", data = exportBackup();
+    try { sset("hisab-lastbk", new Date().toLocaleString("bn-BD")); } catch (e) {}
+    if (typeof document === "undefined") return { ok: false, reason: "no-dom", filename: name, data: data };
+    try {
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([data], { type: "application/json" }));
+      a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      return { ok: true, filename: name };
+    } catch (e) { return { ok: false, error: String(e && e.message || e), filename: name, data: data }; }
+  }
+  function importBackup(json) {
+    var b;
+    try { b = typeof json === "string" ? JSON.parse(json) : json; } catch (e) { return Promise.resolve({ ok: false, error: "ফাইলটি পড়া যায়নি।" }); }
+    if (!b || typeof b !== "object" || Array.isArray(b)) return Promise.resolve({ ok: false, error: "ফাইলটি পড়া যায়নি।" });
+    var toSync = [];
+    H.OLD_KEYS.concat(H.NEW_KEYS).forEach(function (k) {
+      (Array.isArray(b[k]) ? b[k] : []).forEach(function (o) { if (o && o.id) toSync.push({ k: k, id: o.id }); });
+    });
+    var res = H.mergeBackup(D, b);
+    lsave();
+    var jobs = toSync.map(function (it) {
+      var rec = (D[it.k] || []).find(function (x) { return x.id === it.id; });
+      return rec ? cput(it.k, rec) : Promise.resolve(true);
+    });
+    if (b.settings) jobs.push(saveSettings());
+    return Promise.all(jobs).then(function () {
+      return logHistory("ব্যাকআপ ইমপোর্ট", { ent: "ব্যাকআপ", ref: "", ch: [["যোগ", "", String(res.added)], ["বদল", "", String(res.replaced)]] });
+    }).then(function () {
+      emit("import", res);
+      return { ok: true, added: res.added, replaced: res.replaced, skipped: res.skipped };
+    });
+  }
+  function autoBackupDue() {
+    var ab = (D.settings && D.settings.autoBackup) || {};
+    if (!ab.on) return false;
+    if (!ab.lastAt) return true;
+    var last = new Date(ab.lastAt);
+    if (isNaN(last.getTime())) return true;
+    return H.dhakaToday(last) !== H.todayStr();
+  }
+  function checkAutoBackup(cb) {
+    if (!autoBackupDue()) return Promise.resolve(false);
+    var data = exportBackup(), name = "hisab-backup-" + H.todayStr() + ".json";
+    var done = function () {
+      D.settings.autoBackup.lastAt = new Date().toISOString();
+      try { sset("hisab-lastbk", new Date().toLocaleString("bn-BD")); } catch (e) {}
+      return saveSettings().then(function () { emit("autoBackup", { filename: name }); return true; });
+    };
+    if (cb) { var r = cb(data, name); return (r && r.then ? r.then(done) : done()); }
+    return done();
+  }
+
+  /* ---------------- ব্যবহারকারী ও অনুমতি ---------------- */
+  function mapMemberToUser(m) {
+    return {
+      id: m.uid || m.id || "", uid: m.uid || m.id || "", name: m.name || "", email: m.email || "",
+      role: m.role || "staff", code: m.code || "", enabled: m.enabled !== false,
+      p: m.p || {}, f: m.f || {}, w: m.w || {}, canEdit: !!m.canEdit, canDel: !!m.canDel,
+      branches: m.branches || []
+    };
+  }
+  function currentUser() {
+    if (MULTI) {
+      if (!ME) return null;
+      return mapMemberToUser(Object.assign({ uid: ME_UID }, ME));
+    }
+    var cid = sget("hisab-current-user");
+    var local = (D.users || []).find(function (u) { return u.id === cid && u.enabled !== false; });
+    if (local) return local;
+    var ownerRec = (D.users || []).find(function (u) { return u.role === "owner"; });
+    var base = { id: "owner", name: sget("hisab-user") || "মালিক", email: "", role: "owner", code: "", enabled: true, branches: [] };
+    var perms = H.ownerPerms();
+    return Object.assign(base, perms, ownerRec ? { name: ownerRec.name || base.name, email: ownerRec.email || "" } : {});
+  }
+  function setCurrentUser(id) { sset("hisab-current-user", id || ""); emit("user"); }
+  function can(area, level) { return H.userCan(currentUser(), area, level); }
+  function flag(f) { return H.userFlag(currentUser(), f); }
+  function canBranch(branchId) {
+    var u = currentUser();
+    if (!u || u.role === "owner") return true;
+    if (!u.branches || !u.branches.length) return true;
+    return u.branches.indexOf(branchId || H.MAIN_BRANCH) >= 0;
+  }
+  function featureOn(key) {
+    var f = (D.settings && D.settings.features) || {};
+    if (key === "branches" || key === "transfers") return H.hasBranches(D) && f[key] !== false;
+    return f[key] !== false;
+  }
+  function setFeature(key, on) {
+    D.settings.features = D.settings.features || {};
+    D.settings.features[key] = !!on;
+    /* মালিক নিজে টগল বদলালে সেটাই চূড়ান্ত — v1.0.4-এর একবারের
+     * সংশোধন যেন পরে আবার জোর করে বন্ধ না করে। */
+    if (["khataEntry", "bizNotes", "groupTagada", "payQR"].indexOf(key) >= 0) D.settings.v104KhataOffApplied = true;
+    return saveSettings();
+  }
+  function updateSettings(patch) {
+    H.deepMergeDefaults(patch || {}, {});
+    Object.keys(patch || {}).forEach(function (k) {
+      var v = patch[k];
+      if (v && typeof v === "object" && !Array.isArray(v) && D.settings[k] && typeof D.settings[k] === "object") Object.assign(D.settings[k], v);
+      else D.settings[k] = v;
+    });
+    return saveSettings();
+  }
+  function activeBranch() {
+    var id = sget("hisab-branch") || H.primaryBranchId(D);
+    return H.branchesOf(D).some(function (b) { return b.id === id; }) ? id : H.primaryBranchId(D);
+  }
+  function setBranch(id) { sset("hisab-branch", id || H.MAIN_BRANCH); emit("branch", { id: activeBranch() }); }
+
+  /* ======================================================================
+   * উচ্চ-স্তরের অপারেশন (validate → engine → sync → history)
+   * প্রতিটা {ok, errors, warnings, ...} ফেরত দেয়।
+   * ==================================================================== */
+  function fail(v) { return { ok: false, errors: v.errors, warnings: v.warnings }; }
+  function validateOrFail(entry) {
+    var v = H.validateEntry(D, entry, { user: currentUser() });
+    return v.ok ? v : fail(v);
+  }
+  function addPurchase(input) {
+    var v = validateOrFail(Object.assign({ kind: "p" }, input));
+    if (!v.ok) return Promise.resolve(v);
+    var built = H.buildPurchase(D, input, { code: myCode() });
+    return syncRecords([{ k: "p", record: built.invoice }].concat(built.txs.map(function (t) { return { k: "t", record: t }; })))
+      .then(function () { return logCreate("p", built.invoice); })
+      .then(function () { emit("change", { op: "addPurchase" }); return { ok: true, warnings: v.warnings, invoice: built.invoice, txs: built.txs }; });
+  }
+  function editPurchase(id, input) {
+    var o = (D.p || []).find(function (x) { return x.id === id; });
+    if (!o) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ইনভয়েজ পাওয়া যায়নি।" }], warnings: [] });
+    var v = validateOrFail(Object.assign({ kind: "p", editingId: id }, input));
+    if (!v.ok) return Promise.resolve(v);
+    var before = H.clone(o);
+    var items = H.cleanItems(input.items, D), costs = H.cleanCosts(input.costs);
+    o.d = input.d || o.d; o.who = H.canon(input.who || "", H.partyNames(D.p)); o.ph = H.nm(input.ph || ""); o.ad = H.nm(input.ad || "");
+    o.items = items; o.costs = costs;
+    o.dc = input.dc != null ? H.num(input.dc) : H.invoiceDiscount(input.dv, input.du === "%", H.tv(o));
+    if (input.dueDate !== undefined) o.dueDate = input.dueDate;
+    return put("p", o).then(function () { return logEdit("p", before, o); })
+      .then(function () { emit("change", { op: "editPurchase" }); return { ok: true, warnings: v.warnings, invoice: o }; });
+  }
+  function addSale(input) {
+    var v = validateOrFail(Object.assign({ kind: "s" }, input));
+    if (!v.ok) return Promise.resolve(v);
+    var built = H.buildSale(D, input, { code: myCode() });
+    return syncRecords([{ k: "s", record: built.invoice }].concat(built.txs.map(function (t) { return { k: "t", record: t }; })))
+      .then(function () { return logCreate("s", built.invoice); })
+      .then(function () { emit("change", { op: "addSale" }); return { ok: true, warnings: v.warnings, invoice: built.invoice, txs: built.txs }; });
+  }
+  function editSale(id, input) {
+    var o = (D.s || []).find(function (x) { return x.id === id; });
+    if (!o) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ইনভয়েজ পাওয়া যায়নি।" }], warnings: [] });
+    var v = validateOrFail(Object.assign({ kind: "s", editingId: id }, input));
+    if (!v.ok) return Promise.resolve(v);
+    var before = H.clone(o);
+    var items = H.cleanItems(input.items, D), costs = H.cleanCosts(input.costs);
+    o.d = input.d || o.d; o.who = H.canon(input.who || "", H.partyNames(D.s)); o.ph = H.nm(input.ph || ""); o.ad = H.nm(input.ad || "");
+    o.items = items; o.costs = costs;
+    o.dc = input.dc != null ? H.num(input.dc) : H.invoiceDiscount(input.dv, input.du === "%", H.tv(o));
+    if (input.dlv !== undefined) { if (H.num(input.dlv) > 0) o.dlv = H.num(input.dlv); else delete o.dlv; }
+    if (input.dueDate !== undefined) o.dueDate = input.dueDate;
+    var costRes = H.rebuildSaleCostTx(D, o, input.scm);
+    var jobs = [put("s", o)];
+    costRes.removed.forEach(function (t) { jobs.push(cdel("t", t.id)); });
+    if (costRes.tx) jobs.push(cput("t", costRes.tx));
+    return Promise.all(jobs).then(function () { return logEdit("s", before, o); })
+      .then(function () { emit("change", { op: "editSale" }); return { ok: true, warnings: v.warnings, invoice: o }; });
+  }
+  function addReturn(k, invoiceId, input) {
+    var inv = (k === "s" ? D.s : D.p).find(function (x) { return x.id === invoiceId; });
+    if (!inv) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ইনভয়েজ পাওয়া যায়নি।" }], warnings: [] });
+    var v = validateOrFail({ kind: "r", refKind: k, ref: invoiceId, invoice: inv, d: input.d, items: input.items });
+    if (!v.ok) return Promise.resolve(v);
+    var built = H.buildReturn(D, k, inv, input, { code: myCode() });
+    if (!built.ok) return Promise.resolve({ ok: false, errors: [{ code: "return", msg: built.error }], warnings: [] });
+    D.r.push(built.ret);
+    var jobs = [put("r", built.ret)];
+    if (built.tx) jobs.push(put("t", built.tx));
+    return Promise.all(jobs).then(function () { return logCreate("r", built.ret); })
+      .then(function () { emit("change", { op: "addReturn" }); return { ok: true, warnings: v.warnings, ret: built.ret, tx: built.tx, V: built.V, credit: built.credit, need: built.need }; });
+  }
+  function editReturn(id, input) {
+    var r = (D.r || []).find(function (x) { return x.id === id; });
+    if (!r) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "রিটার্ন পাওয়া যায়নি।" }], warnings: [] });
+    var inv = (r.k === "s" ? D.s : D.p).find(function (x) { return x.id === r.ref; });
+    if (!inv) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "মূল ইনভয়েজ পাওয়া যায়নি।" }], warnings: [] });
+    var v = validateOrFail({ kind: "r", refKind: r.k, ref: r.ref, invoice: inv, d: input.d || r.d, items: input.items, editingId: id });
+    if (!v.ok) return Promise.resolve(v);
+    var built = H.buildReturn(D, r.k, inv, Object.assign({}, input, { editingReturn: r }), { code: myCode() });
+    if (!built.ok) return Promise.resolve({ ok: false, errors: [{ code: "return", msg: built.error }], warnings: [] });
+    return put("r", r).then(function () { return logEdit("r", built.before, r); })
+      .then(function () { emit("change", { op: "editReturn" }); return { ok: true, warnings: v.warnings, ret: r, V: built.V }; });
+  }
+  function addPayment(k, invoiceId, input) {
+    var inv = (k === "s" ? D.s : D.p).find(function (x) { return x.id === invoiceId; });
+    if (!inv) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ইনভয়েজ পাওয়া যায়নি।" }], warnings: [] });
+    if (input.d && H.isMonthLocked(D, input.d)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: H.monthOf(input.d) + " মাস লক করা আছে।" }], warnings: [] });
+    var built = H.buildPayment(D, k, inv, input);
+    if (!built.tx) return Promise.resolve({ ok: false, errors: [{ code: "bad-amount", msg: "টাকার অঙ্ক দিন।" }], warnings: [] });
+    return put("t", built.tx).then(function () { return logCreate("t", built.tx); })
+      .then(function () { emit("change", { op: "addPayment" }); return { ok: true, warnings: [], tx: built.tx, due: H.dueOfInvoice(D, k, inv) }; });
+  }
+  function addExpense(input) {
+    var v = validateOrFail(Object.assign({ kind: "e" }, input));
+    if (!v.ok) return Promise.resolve(v);
+    var built = H.buildExpense(D, input);
+    return syncRecords([{ k: "e", record: built.expense }].concat(built.tx ? [{ k: "t", record: built.tx }] : []))
+      .then(function () { return logCreate("e", built.expense); })
+      .then(function () { emit("change", { op: "addExpense" }); return { ok: true, warnings: v.warnings, expense: built.expense, tx: built.tx }; });
+  }
+  function editExpenseOp(id, input) {
+    var e = (D.e || []).find(function (x) { return x.id === id; });
+    if (!e) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "খরচ পাওয়া যায়নি।" }], warnings: [] });
+    var v = validateOrFail(Object.assign({ kind: "e", editingId: id }, input));
+    if (!v.ok) return Promise.resolve(v);
+    var res = H.editExpense(D, e, input);
+    if (!res.ok) return Promise.resolve({ ok: false, errors: [{ code: "edit", msg: res.error }], warnings: [] });
+    var jobs = [put("e", e)]; if (res.tx) jobs.push(cput("t", res.tx));
+    return Promise.all(jobs).then(function () { return logEdit("e", res.before, e); })
+      .then(function () { emit("change", { op: "editExpense" }); return { ok: true, warnings: v.warnings, expense: e }; });
+  }
+  function editTxOp(id, input) {
+    var t = (D.t || []).find(function (x) { return x.id === id; });
+    if (!t) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "লেনদেন পাওয়া যায়নি।" }], warnings: [] });
+    if (!H.txEditable(t)) return Promise.resolve({ ok: false, errors: [{ code: "not-editable", msg: "মূল এন্ট্রি থেকে বদলান।" }], warnings: [] });
+    if ((input.d && H.isMonthLocked(D, input.d)) || H.isMonthLocked(D, t.d)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: "লক করা মাসের লেনদেন বদলানো যাবে না।" }], warnings: [] });
+    var res = H.editTx(D, t, input);
+    if (!res.ok) return Promise.resolve({ ok: false, errors: [{ code: "edit", msg: res.error }], warnings: [] });
+    return put("t", t).then(function () { return logEdit("t", res.before, t); })
+      .then(function () { emit("change", { op: "editTx" }); return { ok: true, warnings: [], tx: t }; });
+  }
+  function addManualTx(input) {
+    var built = H.buildManualTx(D, input);
+    if (built.error) return Promise.resolve({ ok: false, errors: [{ code: "tx", msg: built.error }], warnings: [] });
+    if (input.d && H.isMonthLocked(D, input.d)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: H.monthOf(input.d) + " মাস লক করা আছে।" }], warnings: [] });
+    return syncRecords(built.txs.map(function (t) { return { k: "t", record: t }; }))
+      .then(function () { emit("change", { op: "addManualTx" }); return { ok: true, warnings: built.warning ? [{ code: "low-balance", msg: built.warning }] : [], txs: built.txs }; });
+  }
+  function addAdjustment(input) {
+    var v = validateOrFail(Object.assign({ kind: "a" }, input));
+    if (!v.ok) return Promise.resolve(v);
+    var a = H.buildAdjustment(D, input);
+    return put("a", a).then(function () { return logCreate("a", a); })
+      .then(function () { emit("change", { op: "addAdjustment" }); return { ok: true, warnings: v.warnings, adjustment: a }; });
+  }
+  function saveProduct(input) {
+    var n = H.nm(input.n || "");
+    if (!n) return Promise.resolve({ ok: false, errors: [{ code: "no-name", msg: "পণ্যের নাম দিন।" }], warnings: [] });
+    var dup = (D.k || []).find(function (x) { return H.nk(x.n) === H.nk(n) && x.id !== input.id; });
+    if (dup && !input.id) return Promise.resolve({ ok: false, errors: [{ code: "duplicate", msg: "এই পণ্য আগে থেকেই আছে: " + dup.n }], warnings: [] });
+    var fields = {
+      unit: H.nm(input.unit || ""), sp: H.num(input.sp), min: H.num(input.min),
+      barcode: H.nm(input.barcode || ""), image: input.image || "", expiryDate: input.expiryDate || "",
+      batch: H.nm(input.batch || ""), batches: input.batches || [], altUnit: H.nm(input.altUnit || ""), conversion: H.num(input.conversion)
+    };
+    if (input.id) {
+      var q = (D.k || []).find(function (x) { return x.id === input.id; });
+      if (!q) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "পণ্য পাওয়া যায়নি।" }], warnings: [] });
+      var before = H.clone(q), jobs = [];
+      if (q.n !== n) {
+        var ren = H.renameProduct(D, q.n, n, { confirmMerge: !!input.confirmMerge });
+        if (!ren.ok) return Promise.resolve({ ok: false, errors: [{ code: "rename", msg: ren.error }], warnings: [], needsConfirm: true, target: ren.target });
+        q.n = ren.target;
+        ren.changed.forEach(function (c) { jobs.push(cput(c.k, c.record)); });
+        jobs.push(logRaw("পণ্য", before.n, "নাম বদল", [["নাম", before.n, ren.target]]));
+      }
+      Object.assign(q, fields);
+      jobs.push(put("k", q));
+      return Promise.all(jobs).then(function () { return logEdit("k", before, q); })
+        .then(function () { emit("change", { op: "saveProduct" }); return { ok: true, warnings: [], product: q }; });
+    }
+    var rec = Object.assign({ id: H.uid(), n: H.canon(n, H.prodNames(D)) }, fields);
+    return put("k", rec).then(function () { return logCreate("k", rec); })
+      .then(function () { emit("change", { op: "saveProduct" }); return { ok: true, warnings: [], product: rec }; });
+  }
+  function addHead(name) {
+    var v = H.nm(name || ""); if (!v) return Promise.resolve({ ok: false, errors: [{ code: "no-name", msg: "খাতের নাম দিন।" }], warnings: [] });
+    var ex = H.heads(D).find(function (x) { return H.nk(x) === H.nk(v); });
+    if (ex) return Promise.resolve({ ok: false, errors: [{ code: "duplicate", msg: "এই খাত আগে থেকেই আছে: " + ex }], warnings: [], head: ex });
+    var rec = { id: H.uid(), n: v };
+    return put("h", rec).then(function () { return logCreate("h", rec); })
+      .then(function () { emit("change", { op: "addHead" }); return { ok: true, warnings: [], head: rec }; });
+  }
+  function renameHeadOp(old, nw, confirmMerge) {
+    var ren = H.renameHead(D, old, nw, { confirmMerge: !!confirmMerge });
+    if (!ren.ok) return Promise.resolve({ ok: false, errors: [{ code: "rename", msg: ren.error }], warnings: [], needsConfirm: true, target: ren.target });
+    var jobs = ren.changed.map(function (c) { return cput(c.k, c.record); });
+    ren.removedHeads.forEach(function (r) { jobs.push(cdel("h", r.id)); });
+    lsave();
+    return Promise.all(jobs).then(function () { return logRaw("খরচের খাত", old, "নাম বদল", [["নাম", old, ren.target]]); })
+      .then(function () { emit("change", { op: "renameHead" }); return { ok: true, warnings: [], target: ren.target }; });
+  }
+  function saveFixed(input) {
+    var v = validateOrFail(Object.assign({ kind: "f", editingId: input.id }, input));
+    if (!v.ok) return Promise.resolve(v);
+    var fields = { c: input.c, a: H.num(input.a), day: Math.min(31, Math.max(1, H.num(input.day) || 1)), m: H.mediumKey(D, input.m || "নগদ"), n: H.nm(input.n || ""), auto: !!input.auto, branchId: input.branchId || activeBranch() };
+    if (input.id) {
+      var t = (D.f || []).find(function (x) { return x.id === input.id; });
+      if (!t) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "স্থায়ী খরচ পাওয়া যায়নি।" }], warnings: [] });
+      var before = H.clone(t);
+      Object.assign(t, fields);
+      if (input.on !== undefined) t.on = !!input.on;
+      return put("f", t).then(function () { return logEdit("f", before, t); }).then(function () { return runAutoNow(); })
+        .then(function () { emit("change", { op: "saveFixed" }); return { ok: true, warnings: v.warnings, fixed: t }; });
+    }
+    var rec = Object.assign({ id: H.uid(), on: true, from: H.todayStr().slice(0, 7) }, fields);
+    return put("f", rec).then(function () { return logCreate("f", rec); }).then(function () { return runAutoNow(); })
+      .then(function () { emit("change", { op: "saveFixed" }); return { ok: true, warnings: v.warnings, fixed: rec }; });
+  }
+  function fxPayMonth(fxId, mon, input) {
+    input = input || {};
+    var fx = (D.f || []).find(function (x) { return x.id === fxId; });
+    if (!fx) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "স্থায়ী খরচ পাওয়া যায়নি।" }], warnings: [] });
+    var due = H.dueDate(fx, mon), today = H.todayStr();
+    var date = input.d || (due <= today ? due : today);
+    if (H.isMonthLocked(D, date)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: H.monthOf(date) + " মাস লক করা আছে।" }], warnings: [] });
+    var r = H.fxPay(D, fx, mon, input.amount != null ? H.num(input.amount) : fx.a, input.medium || fx.m, date);
+    if (!r) return Promise.resolve({ ok: false, errors: [{ code: "already-paid", msg: "এই মাসের খরচ আগেই দেওয়া হয়েছে।" }], warnings: [] });
+    return syncRecords([{ k: "e", record: r.expense }].concat(r.tx ? [{ k: "t", record: r.tx }] : []))
+      .then(function () { emit("change", { op: "fxPayMonth" }); return { ok: true, warnings: [], expense: r.expense, tx: r.tx }; });
+  }
+  function runAutoNow(today) {
+    var created = H.runAuto(D, today);
+    var jobs = [];
+    created.forEach(function (r) {
+      jobs.push(cput("e", r.expense));
+      if (r.tx) jobs.push(cput("t", r.tx));
+    });
+    lsave();
+    return Promise.all(jobs).then(function () { if (created.length) emit("change", { op: "runAuto" }); return created; });
+  }
+  function saveFund(input) {
+    var v = validateOrFail(Object.assign({ kind: "n", editingId: input.id }, input));
+    if (!v.ok) return Promise.resolve(v);
+    var pt = input.pt || "";
+    var jobs = [];
+    if (input.newParty && H.nm(input.newParty.n || "")) {
+      var pn = H.nm(input.newParty.n);
+      var u = (D.u || []).find(function (x) { return H.nk(x.n) === H.nk(pn); });
+      if (!u) { u = { id: H.uid(), n: pn, ph: H.nm(input.newParty.ph || ""), ad: H.nm(input.newParty.ad || "") }; jobs.push(put("u", u)); }
+      pt = u.id;
+    }
+    var rep = String(input.ty || "").endsWith("r");
+    var fields = { d: input.d || H.todayStr(), pt: pt, ty: input.ty, m: H.mediumKey(D, input.m || "নগদ"), a: H.num(input.a), int: rep ? H.num(input.int) : 0, n: H.nm(input.n || ""), branchId: input.branchId || activeBranch() };
+    if (input.inst !== undefined) fields.inst = input.inst;
+    var f, before = null;
+    if (input.id) {
+      f = (D.n || []).find(function (x) { return x.id === input.id; });
+      if (!f) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "এন্ট্রি পাওয়া যায়নি।" }], warnings: [] });
+      before = H.clone(f);
+      Object.assign(f, fields);
+    } else {
+      f = Object.assign({ id: H.uid() }, fields);
+      D.n.push(f);
+    }
+    var applied = H.applyFund(D, f);
+    jobs.push(put("n", f));
+    applied.removedTx.forEach(function (t) { jobs.push(cdel("t", t.id)); });
+    if (applied.removedExpense) jobs.push(cdel("e", applied.removedExpense.id));
+    if (applied.expense) jobs.push(cput("e", applied.expense));
+    applied.txs.forEach(function (t) { jobs.push(cput("t", t)); });
+    lsave();
+    return Promise.all(jobs).then(function () { return before ? logEdit("n", before, f) : logCreate("n", f); })
+      .then(function () { emit("change", { op: "saveFund" }); return { ok: true, warnings: v.warnings, fund: f }; });
+  }
+  function saveAsset(input) {
+    var v = validateOrFail(Object.assign({ kind: "x", editingId: input.id }, input));
+    if (!v.ok) return Promise.resolve(v);
+    var cost = H.num(input.cost);
+    var fields = { n: H.nm(input.n || ""), d: input.d || H.todayStr(), cost: cost, life: H.num(input.life), salv: Math.min(cost, H.num(input.salv) || 0), m: H.mediumKey(D, input.m || "নগদ"), note: H.nm(input.note || ""), branchId: input.branchId || activeBranch() };
+    var a, before = null;
+    if (input.id) {
+      a = (D.x || []).find(function (x) { return x.id === input.id; });
+      if (!a) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "সম্পদ পাওয়া যায়নি।" }], warnings: [] });
+      before = H.clone(a);
+      Object.assign(a, fields);
+    } else {
+      a = Object.assign({ id: H.uid(), st: "on" }, fields);
+      D.x.push(a);
+    }
+    var applied = H.applyAssetTx(D, a);
+    var jobs = [put("x", a)];
+    applied.removed.forEach(function (t) { jobs.push(cdel("t", t.id)); });
+    applied.txs.forEach(function (t) { jobs.push(cput("t", t)); });
+    lsave();
+    return Promise.all(jobs).then(function () { return before ? logEdit("x", before, a) : logCreate("x", a); })
+      .then(function () { emit("change", { op: "saveAsset" }); return { ok: true, warnings: v.warnings, asset: a }; });
+  }
+  function assetDispose(id, mode, input) {
+    input = input || {};
+    var a = (D.x || []).find(function (x) { return x.id === id; });
+    if (!a) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "সম্পদ পাওয়া যায়নি।" }], warnings: [] });
+    var before = H.clone(a);
+    if (mode === "sold") {
+      var ed = input.ed || H.todayStr();
+      if (ed < a.d) return Promise.resolve({ ok: false, errors: [{ code: "bad-date", msg: "বিক্রির তারিখ কেনার আগে হতে পারে না।" }], warnings: [] });
+      if (H.isMonthLocked(D, ed)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: H.monthOf(ed) + " মাস লক করা আছে।" }], warnings: [] });
+      a.st = "sold"; a.ed = ed; a.sp = H.num(input.sp); a.sm = H.mediumKey(D, input.sm || a.m);
+    } else if (mode === "off") {
+      var ed2 = input.ed || H.todayStr();
+      if (ed2 < a.d) return Promise.resolve({ ok: false, errors: [{ code: "bad-date", msg: "বাতিলের তারিখ কেনার আগে হতে পারে না।" }], warnings: [] });
+      a.st = "off"; a.ed = ed2; a.sp = 0; delete a.sm;
+    } else if (mode === "re") {
+      a.st = "on"; delete a.ed; delete a.sp; delete a.sm;
+    }
+    var applied = H.applyAssetTx(D, a);
+    var jobs = [put("x", a)];
+    applied.removed.forEach(function (t) { jobs.push(cdel("t", t.id)); });
+    applied.txs.forEach(function (t) { jobs.push(cput("t", t)); });
+    lsave();
+    return Promise.all(jobs).then(function () { return logHistory(mode === "sold" ? "বিক্রি" : "এডিট", { k: "x", ref: a.n, ch: H.diffSnap(D, "x", before, a) }); })
+      .then(function () { emit("change", { op: "assetDispose" }); return { ok: true, warnings: [], asset: a, gainLoss: H.dispGL(a) }; });
+  }
+
+  /* ---------------- নতুন ফিচারের অপারেশন ---------------- */
+  function addBranch(input) {
+    var name = H.nm((input && input.name) || "");
+    if (!name) return Promise.resolve({ ok: false, errors: [{ code: "no-name", msg: "শাখার নাম দিন।" }], warnings: [] });
+    if ((D.branches || []).some(function (b) { return H.nk(b.name) === H.nk(name); })) return Promise.resolve({ ok: false, errors: [{ code: "duplicate", msg: "এই নামে শাখা আছে।" }], warnings: [] });
+    var rec = { id: H.uid(), name: name, addr: H.nm(input.addr || ""), ph: H.nm(input.ph || ""), main: false, active: true };
+    return put("branches", rec).then(function () { return logCreate("branches", rec); })
+      .then(function () { emit("change", { op: "addBranch" }); return { ok: true, warnings: [], branch: rec }; });
+  }
+  function updateBranch(id, patch) {
+    var b = (D.branches || []).find(function (x) { return x.id === id; });
+    if (!b) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "শাখা পাওয়া যায়নি।" }], warnings: [] });
+    Object.assign(b, patch || {});
+    return put("branches", b).then(function () { emit("change", { op: "updateBranch" }); return { ok: true, warnings: [], branch: b }; });
+  }
+  function addTransfer(input) {
+    var v = validateOrFail(Object.assign({ kind: "transfer", transferKind: input.kind || "product" }, input));
+    if (!v.ok) return Promise.resolve(v);
+    var built = H.buildTransfer(D, input, { code: myCode() });
+    return syncRecords([{ k: "transfers", record: built.transfer }].concat(built.txs.map(function (t) { return { k: "t", record: t }; })))
+      .then(function () { return logCreate("transfers", built.transfer); })
+      .then(function () { emit("change", { op: "addTransfer" }); return { ok: true, warnings: v.warnings, transfer: built.transfer, txs: built.txs }; });
+  }
+  function receiveTransfer(id, date) {
+    var tr = (D.transfers || []).find(function (x) { return x.id === id; });
+    if (!tr) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "পাঠানোর রেকর্ড পাওয়া যায়নি।" }], warnings: [] });
+    tr.status = "received"; tr.receivedDate = date || H.todayStr();
+    return put("transfers", tr).then(function () { emit("change", { op: "receiveTransfer" }); return { ok: true, warnings: [], transfer: tr }; });
+  }
+  function addEmployee(input) {
+    var name = H.nm((input && input.name) || "");
+    if (!name) return Promise.resolve({ ok: false, errors: [{ code: "no-name", msg: "কর্মচারীর নাম দিন।" }], warnings: [] });
+    var rec = { id: (input && input.id) || H.uid(), name: name, ph: H.nm(input.ph || ""), role: input.role || "", salary: H.num(input.salary), joinDate: input.joinDate || "", active: input.active !== false, branchId: input.branchId || activeBranch() };
+    var ex = (D.employees || []).find(function (e) { return e.id === rec.id; });
+    var before = ex ? H.clone(ex) : null;
+    return put("employees", rec).then(function () { return before ? logEdit("employees", before, rec) : logCreate("employees", rec); })
+      .then(function () { emit("change", { op: "addEmployee" }); return { ok: true, warnings: [], employee: rec }; });
+  }
+  function addPayroll(input) {
+    var v = validateOrFail(Object.assign({ kind: "payroll" }, input));
+    if (!v.ok) return Promise.resolve(v);
+    var built = H.buildPayroll(D, input);
+    if (!(built.payroll.amount > 0)) return Promise.resolve({ ok: false, errors: [{ code: "bad-amount", msg: "বেতনের অঙ্ক দিন।" }], warnings: [] });
+    return syncRecords([{ k: "payroll", record: built.payroll }, { k: "e", record: built.expense }].concat(built.tx ? [{ k: "t", record: built.tx }] : []))
+      .then(function () { return logCreate("payroll", built.payroll); })
+      .then(function () { emit("change", { op: "addPayroll" }); return { ok: true, warnings: v.warnings, payroll: built.payroll }; });
+  }
+  function addCheque(input) {
+    var v = validateOrFail(Object.assign({ kind: "cheque" }, input));
+    if (!v.ok) return Promise.resolve(v);
+    var rec = {
+      id: input.id || H.uid(), d: input.d || H.todayStr(), dueDate: input.dueDate || "", amount: H.num(input.amount),
+      dir: input.dir === "out" ? "out" : "in", party: H.nm(input.party || ""), ph: H.nm(input.ph || ""),
+      bank: H.nm(input.bank || ""), no: H.nm(input.no || ""), status: "pending",
+      refKind: input.refKind || "", refId: input.refId || "", branchId: input.branchId || activeBranch(), note: H.nm(input.note || "")
+    };
+    return put("cheques", rec).then(function () { return logCreate("cheques", rec); })
+      .then(function () { emit("change", { op: "addCheque" }); return { ok: true, warnings: v.warnings, cheque: rec }; });
+  }
+  function clearCheque(id, input) {
+    input = input || {};
+    var c = (D.cheques || []).find(function (x) { return x.id === id; });
+    if (!c) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "চেক পাওয়া যায়নি।" }], warnings: [] });
+    if (c.status === "cleared") return Promise.resolve({ ok: false, errors: [{ code: "already", msg: "চেকটি আগেই ক্লিয়ার হয়েছে।" }], warnings: [] });
+    var date = input.d || c.dueDate || H.todayStr();
+    if (H.isMonthLocked(D, date)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: H.monthOf(date) + " মাস লক করা আছে।" }], warnings: [] });
+    var tx = H.buildChequeClearTx(D, c, input);
+    c.status = "cleared"; c.clearedDate = date; if (tx) c.txId = tx.id;
+    var jobs = [put("cheques", c)]; if (tx) jobs.push(put("t", tx));
+    return Promise.all(jobs).then(function () { return logHistory("এডিট", { k: "cheques", ent: "চেক", ref: c.no || c.party, ch: [["অবস্থা", "বাকি", "ক্লিয়ার"]] }); })
+      .then(function () { emit("change", { op: "clearCheque" }); return { ok: true, warnings: [], cheque: c, tx: tx }; });
+  }
+  function bounceCheque(id) {
+    var c = (D.cheques || []).find(function (x) { return x.id === id; });
+    if (!c) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "চেক পাওয়া যায়নি।" }], warnings: [] });
+    /* ক্লিয়ার হওয়ার পর বাউন্স হলে ক্লিয়ারিং লেনদেন ফেরত নেওয়া হয় — নাহলে বকেয়া/ব্যালেন্স ভুল থেকে যাবে */
+    var jobs = [];
+    if (c.txId) {
+      var ti = D.t.findIndex(function (x) { return x.id === c.txId; });
+      if (ti >= 0) { var tx = D.t[ti]; D.t.splice(ti, 1); jobs.push(cdel("t", tx.id)); }
+      c.txId = "";
+    }
+    c.status = "bounced";
+    jobs.push(put("cheques", c));
+    return Promise.all(jobs).then(function () { return logHistory("এডিট", { k: "cheques", ent: "চেক", ref: c.no || c.party, ch: [["অবস্থা", "ক্লিয়ার/বাকি", "বাউন্স"]] }); })
+      .then(function () { emit("change", { op: "bounceCheque" }); return { ok: true, warnings: [], cheque: c }; });
+  }
+  function addQuotation(input) {
+    var v = validateOrFail(Object.assign({ kind: "quotation" }, input));
+    if (!v.ok) return Promise.resolve(v);
+    var q = H.buildQuotation(D, input, { code: myCode() });
+    return put("quotations", q).then(function () { return logCreate("quotations", q); })
+      .then(function () { emit("change", { op: "addQuotation" }); return { ok: true, warnings: v.warnings, quotation: q }; });
+  }
+  function convertQuotation(id, saleInput) {
+    var q = (D.quotations || []).find(function (x) { return x.id === id; });
+    if (!q) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "কোটেশন পাওয়া যায়নি।" }], warnings: [] });
+    var input = Object.assign(H.quotationToSaleInput(q), saleInput || {});
+    return addSale(input).then(function (res) {
+      if (!res.ok) return res;
+      q.status = "converted"; q.convertedSaleId = res.invoice.id;
+      return put("quotations", q).then(function () { return { ok: true, warnings: res.warnings, invoice: res.invoice, quotation: q }; });
+    });
+  }
+  function addChallan(input) {
+    var v = validateOrFail(Object.assign({ kind: "challan" }, input));
+    if (!v.ok) return Promise.resolve(v);
+    var c = H.buildChallan(D, input, { code: myCode() });
+    return put("challans", c).then(function () { return logCreate("challans", c); })
+      .then(function () { emit("change", { op: "addChallan" }); return { ok: true, warnings: v.warnings, challan: c }; });
+  }
+  function addPurchaseOrder(input) {
+    var v = validateOrFail(Object.assign({ kind: "purchaseOrder" }, input));
+    if (!v.ok) return Promise.resolve(v);
+    var po = H.buildPurchaseOrder(D, input, { code: myCode() });
+    return put("purchaseOrders", po).then(function () { return logCreate("purchaseOrders", po); })
+      .then(function () { emit("change", { op: "addPurchaseOrder" }); return { ok: true, warnings: v.warnings, purchaseOrder: po }; });
+  }
+  function receivePurchaseOrder(poId, purchaseInput) {
+    var po = (D.purchaseOrders || []).find(function (x) { return x.id === poId; });
+    if (!po) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ক্রয় অর্ডার পাওয়া যায়নি।" }], warnings: [] });
+    var input = Object.assign({ who: po.who, ph: po.ph, ad: po.ad, branchId: H.branchOf(po) }, purchaseInput || {});
+    return addPurchase(input).then(function (res) {
+      if (!res.ok) return res;
+      po.received = po.received || [];
+      po.received.push({ purchaseId: res.invoice.id, d: res.invoice.d, items: (res.invoice.items || []).map(function (x) { return { i: x.i, q: x.q }; }) });
+      po.status = H.poStatus(po);
+      return put("purchaseOrders", po).then(function () { return { ok: true, warnings: res.warnings, invoice: res.invoice, purchaseOrder: po }; });
+    });
+  }
+  function addStockCount(input) {
+    var rec = {
+      id: input.id || H.uid(), no: input.no || H.nextNo(D, "sc", myCode()), d: input.d || H.todayStr(),
+      branchId: input.branchId || activeBranch(), status: "draft", note: H.nm(input.note || ""),
+      lines: (input.lines || []).map(function (l) { return { i: H.canon(l.i, H.prodNames(D)), actual: H.num(l.actual) }; }).filter(function (l) { return l.i; }),
+      by: currentUserName()
+    };
+    return put("stockCounts", rec).then(function () { return logCreate("stockCounts", rec); })
+      .then(function () { emit("change", { op: "addStockCount" }); return { ok: true, warnings: [], stockCount: rec, diff: H.stockCountDiff(D, rec) }; });
+  }
+  function applyStockCountOp(id) {
+    var sc = (D.stockCounts || []).find(function (x) { return x.id === id; });
+    if (!sc) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "স্টক গণনা পাওয়া যায়নি।" }], warnings: [] });
+    if (sc.status === "applied") return Promise.resolve({ ok: false, errors: [{ code: "already", msg: "এই গণনা আগেই প্রয়োগ করা হয়েছে।" }], warnings: [] });
+    if (H.isMonthLocked(D, sc.d)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: H.monthOf(sc.d) + " মাস লক করা আছে।" }], warnings: [] });
+    var res = H.applyStockCount(D, sc);
+    var jobs = [put("stockCounts", sc)];
+    res.adjustments.forEach(function (a) { jobs.push(cput("a", a)); });
+    lsave();
+    return Promise.all(jobs).then(function () { return logHistory("এডিট", { k: "stockCounts", ent: "স্টক গণনা", ref: sc.no, ch: [["অবস্থা", "খসড়া", "প্রয়োগ করা"]] }); })
+      .then(function () { emit("change", { op: "applyStockCount" }); return { ok: true, warnings: [], stockCount: sc, adjustments: res.adjustments, diff: res.diff }; });
+  }
+  function convertWebOrder(id, saleInput) {
+    var wo = (D.webOrders || []).find(function (x) { return x.id === id; });
+    if (!wo) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ওয়েবসাইট অর্ডার পাওয়া যায়নি।" }], warnings: [] });
+    if (wo.status === "converted") return Promise.resolve({ ok: false, errors: [{ code: "already", msg: "এই অর্ডার আগেই বিক্রয়ে রূপান্তরিত হয়েছে।" }], warnings: [] });
+    var input = Object.assign(H.webOrderSaleInput(wo), saleInput || {});
+    return addSale(input).then(function (res) {
+      if (!res.ok) return res;
+      wo.status = "converted"; wo.saleId = res.invoice.id;
+      return put("webOrders", wo).then(function () { return { ok: true, warnings: res.warnings, invoice: res.invoice, webOrder: wo }; });
+    });
+  }
+  function lockMonth(month) {
+    if (!/^\d{4}-\d{2}$/.test(month || "")) return Promise.resolve({ ok: false, errors: [{ code: "bad-month", msg: "মাস সঠিক নয় (YYYY-MM)।" }], warnings: [] });
+    if (!isOwner() && !flag("cfg")) return Promise.resolve({ ok: false, errors: [{ code: "no-permission", msg: "মাস লক করার অনুমতি নেই।" }], warnings: [] });
+    if (H.lockedMonthSet(D)[month]) return Promise.resolve({ ok: true, warnings: [], already: true });
+    D.lockedMonths.push(month); D.lockedMonths.sort();
+    return saveSettings().then(function () { return logHistory("লক", { ent: "মাস লক", ref: month }); })
+      .then(function () { emit("change", { op: "lockMonth" }); return { ok: true, warnings: [] }; });
+  }
+  function unlockMonth(month) {
+    if (!isOwner() && !flag("cfg")) return Promise.resolve({ ok: false, errors: [{ code: "no-permission", msg: "মাস আনলক করার অনুমতি নেই।" }], warnings: [] });
+    if (H.isYearClosed(D, +String(month).slice(0, 4))) return Promise.resolve({ ok: false, errors: [{ code: "year-closed", msg: "বছর বন্ধ করা আছে; আগে বছর খুলতে হবে।" }], warnings: [] });
+    D.lockedMonths = (D.lockedMonths || []).filter(function (x) { return (typeof x === "string" ? x : x.m) !== month; });
+    return saveSettings().then(function () { return logHistory("আনলক", { ent: "মাস লক", ref: month }); })
+      .then(function () { emit("change", { op: "unlockMonth" }); return { ok: true, warnings: [] }; });
+  }
+  function closeYear(year, opts) {
+    opts = opts || {};
+    year = +year;
+    if (!isOwner() && !flag("cfg")) return Promise.resolve({ ok: false, errors: [{ code: "no-permission", msg: "বছর বন্ধ করার অনুমতি নেই।" }], warnings: [] });
+    if (H.isYearClosed(D, year)) return Promise.resolve({ ok: false, errors: [{ code: "already", msg: "এই বছর আগেই বন্ধ করা হয়েছে।" }], warnings: [] });
+    var curYear = +H.todayStr().slice(0, 4);
+    if (year >= curYear && !opts.force) return Promise.resolve({ ok: false, errors: [{ code: "future-year", msg: "চলতি বা ভবিষ্যৎ বছর বন্ধ করা যাবে না।" }], warnings: [] });
+    var closing = H.buildYearClosing(D, year, currentUserName(), opts);
+    for (var m = 1; m <= 12; m++) {
+      var mon = year + "-" + String(m).padStart(2, "0");
+      if (!H.lockedMonthSet(D)[mon]) D.lockedMonths.push(mon);
+    }
+    D.lockedMonths.sort();
+    return put("yearClosings", closing).then(function () { return saveSettings(); })
+      .then(function () { return logHistory("বছর বন্ধ", { ent: "বছর শেষের হিসাব", ref: String(year) }); })
+      .then(function () { emit("change", { op: "closeYear" }); return { ok: true, warnings: [], closing: closing }; });
+  }
+  function recordInstallmentPayment(fundId, payment) {
+    var f = (D.n || []).find(function (x) { return x.id === fundId; });
+    if (!f) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ঋণের এন্ট্রি পাওয়া যায়নি।" }], warnings: [] });
+    f.inst = f.inst || { count: 0, paid: [] };
+    f.inst.paid = f.inst.paid || [];
+    var pay = { d: payment.d || H.todayStr(), a: H.num(payment.a), m: H.mediumKey(D, payment.m || f.m) };
+    f.inst.paid.push(pay);
+    var isLoan = f.ty === "loan";
+    var repayment = { d: pay.d, pt: f.pt || "", ty: isLoan ? "loanr" : "invr", m: pay.m, a: pay.a, int: H.num(payment.int), n: payment.n || "কিস্তি পরিশোধ", branchId: H.branchOf(f) };
+    return put("n", f).then(function () { return saveFund(repayment); })
+      .then(function (res) { emit("change", { op: "installmentPayment" }); return { ok: res.ok, warnings: res.warnings || [], schedule: H.installmentSchedule(f), repayment: res.fund }; });
+  }
+
+  /* ======================================================================
+   * Firebase সিঙ্ক (MULTI মোড — পুরনো startMulti/startData হুবহু)
+   * ==================================================================== */
+  function fbErr(e) {
+    var c = (e && e.code) || "";
+    var map = { "auth/wrong-password": "পাসওয়ার্ড ভুল।", "auth/invalid-credential": "ইমেইল বা পাসওয়ার্ড ভুল।", "auth/invalid-login-credentials": "ইমেইল বা পাসওয়ার্ড ভুল।", "auth/user-disabled": "এই অ্যাকাউন্টটি বন্ধ করা হয়েছে।", "auth/user-not-found": "এই ইমেইলে কোনো অ্যাকাউন্ট নেই।", "auth/invalid-email": "ইমেইলটি সঠিক নয়।", "auth/email-already-in-use": "এই ইমেইল আগে থেকেই ব্যবহার হচ্ছে।", "auth/weak-password": "পাসওয়ার্ড অন্তত ৬ অক্ষরের দিন।", "auth/network-request-failed": "ইন্টারনেট সংযোগ নেই।", "auth/too-many-requests": "অনেকবার ভুল হয়েছে। কিছুক্ষণ পরে চেষ্টা করুন।", "auth/operation-not-allowed": "Firebase-এ Email/Password লগইন চালু করা হয়নি।", "auth/requires-recent-login": "নিরাপত্তার জন্য লগআউট করে আবার লগইন করে চেষ্টা করুন।", "permission-denied": "অনুমতি নেই (সার্ভারের নিয়মে আটকে গেছে)।" };
+    return map[c] || ("ত্রুটি: " + (c || (e && e.message) || "অজানা"));
+  }
+  function rulesText(uid) {
+    var oldKinds = [["s", "s"], ["p", "p"], ["r", "r"], ["e", "e"], ["t", "t"], ["a", "a"], ["h", "h"], ["k", "k"], ["f", "f"], ["g", "g"], ["n", "n"], ["u", "u"], ["x", "x"], ["l", "l"]];
+    var newKinds = ["branches", "transfers", "employees", "payroll", "cheques", "quotations", "challans", "purchaseOrders", "stockCounts", "webOrders", "yearClosings", "parties", "bankRecons", "khata", "notes"];
+    var okOld = oldKinds.map(function (pair) { return "(id.matches('" + pair[0] + "_.*') && me().w.get('" + pair[1] + "', false))"; });
+    var okNew = newKinds.map(function (k) { return "(id.matches('zz_" + k + "_.*') && me().w.get('" + k + "', false))"; });
+    var ok = okOld.concat(okNew).join(" ||\n          ");
+    return "rules_version = '2';\n" +
+      "service cloud.firestore {\n" +
+      "  match /databases/{database}/documents {\n" +
+      "    match /shops/{shop} {\n" +
+      "      function isOwner() { return request.auth != null && request.auth.uid == '" + uid + "'; }\n" +
+      "      function mref() { return /databases/$(database)/documents/shops/$(shop)/members/$(request.auth.uid); }\n" +
+      "      function me() { return get(mref()).data; }\n" +
+      "      function isMember() { return request.auth != null && (isOwner() || (exists(mref()) && me().enabled == true)); }\n" +
+      "      function kindOk(id) {\n" +
+      "        return isOwner() || (\n          " + ok + "\n        );\n" +
+      "      }\n" +
+      "      match /members/{uid} {\n" +
+      "        allow read: if request.auth != null && (request.auth.uid == uid || isOwner());\n" +
+      "        allow write: if isOwner();\n" +
+      "      }\n" +
+      "      match /docs/{id} {\n" +
+      "        allow read: if isMember();\n" +
+      "        allow create: if isMember() && kindOk(id);\n" +
+      "        allow update: if isMember() && kindOk(id) && (isOwner() || me().canEdit == true);\n" +
+      "        allow delete: if isMember() && kindOk(id) && (isOwner() || (!id.matches('l_.*') && (me().canDel == true || (id.matches('t_.*') && me().canEdit == true))));\n" +
+      "      }\n" +
+      "    }\n" +
+      "  }\n" +
+      "}";
+  }
+  function loadFirebase() {
+    if (typeof window === "undefined" || typeof document === "undefined") return Promise.reject(new Error("no-dom"));
+    if (window.firebase && window.firebase.firestore) return Promise.resolve();
+    return FB_URLS.reduce(function (p, u) {
+      return p.then(function () {
+        return new Promise(function (res, rej) {
+          var s = document.createElement("script"); s.src = u; s.onload = res; s.onerror = function () { rej(new Error("load " + u)); }; document.head.appendChild(s);
+        });
+      });
+    }, Promise.resolve());
+  }
+  function rebuildFromDocs(docs) {
+    var n = H.emptyData();
+    H.OLD_KEYS.forEach(function (k) { n[k] = []; });
+    H.NEW_KEYS.forEach(function (k) { n[k] = []; });
+    n.branches = [];
+    var settingsDoc = null, lockedDoc = null;
+    (docs || []).forEach(function (d) {
+      var v = d.data || {}, o;
+      try { o = v.j ? JSON.parse(v.j) : v; } catch (e) { return; }
+      var parsed = parseDocId(d.id);
+      if (parsed.kind === "settings") { settingsDoc = o; return; }
+      if (parsed.kind === "lockedMonths") { lockedDoc = o; return; }
+      if (parsed.kind && Array.isArray(n[parsed.kind])) n[parsed.kind].push(o);
+      else if (parsed.kind) { n[parsed.kind] = [o]; }
+    });
+    if (settingsDoc && typeof settingsDoc === "object") n.settings = settingsDoc;
+    if (Array.isArray(lockedDoc)) n.lockedMonths = lockedDoc;
+    n.c = H.seqCounters(n, myCode());
+    H.migrateData(n, { numLocale: sget("hisab-num") || undefined });
+    if (MEMBERS.length) n.users = MEMBERS.map(mapMemberToUser);
+    return n;
+  }
+  function startData() {
+    if (fbReady) return; fbReady = true;
+    col = fbFs.collection("shops/" + FBS.shop + "/docs");
+    var first = true;
+    dataUnsub = col.onSnapshot(function (snap) {
+      var docs = snap.docs.map(function (d) { return { id: d.id, data: d.data() }; });
+      var empty = !snap.docs.length;
+      D = rebuildFromDocs(docs);
+      lsave();
+      if (first) {
+        first = false;
+        if (empty && isOwner()) {
+          var offer = offerMigrateCheck();
+          if (offer && fbOpts.onOfferMigrate) { try { fbOpts.onOfferMigrate(offer); } catch (e) {} }
+          if (!docs.some(function (d) { return d.id === "zz_settings_main"; })) saveSettings();
+        }
+      }
+      if (isOwner()) {
+        var added = H.seedHeads(D);
+        added.forEach(function (h) { cput("h", h); });
+        if (added.length) { cput("g", D.g[0]); lsave(); }
+      }
+      if (can("expense", 2)) runAutoNow();
+      setStatus(OKT);
+      emit("snapshot", { empty: empty });
+    }, function (err) { setStatus(BADT, 1); emitError(err, { type: "snapshot" }); });
+  }
+  function startMembers() {
+    if (startMembers.on) return; startMembers.on = 1;
+    fbFs.collection("shops/" + FBS.shop + "/members").onSnapshot(function (s) {
+      MEMBERS = s.docs.map(function (d) { return Object.assign({ uid: d.id }, d.data()); });
+      D.users = MEMBERS.map(mapMemberToUser);
+      lsave();
+      emit("members");
+    }, function () {});
+  }
+  function onMember() {
+    startData();
+    gate("ready");
+    if (isOwner()) startMembers();
+    emit("member", { user: currentUser() });
+  }
+  function initFirebase(opts) {
+    fbOpts = opts || {};
+    if (!FBS) { FBS = readFbConfig(); PEND = readPending(); MULTI = !!FBS; if (FBS) KEY = "business-hisab-mu-" + FBS.cfg.projectId + "-" + FBS.shop; }
+    if (!MULTI) return Promise.resolve({ ok: false, reason: "no-config" });
+    gate("loading");
+    return loadFirebase().then(function () {
+      try { if (!root.firebase.apps || !root.firebase.apps.length) root.firebase.initializeApp(FBS.cfg); } catch (e) {}
+      fbAuth = root.firebase.auth(); fbFs = root.firebase.firestore();
+      return fbFs.enablePersistence({ synchronizeTabs: true }).catch(function () {});
+    }).then(function () {
+      fbAuth.onAuthStateChanged(function (u) {
+        if (memUnsub) { memUnsub(); memUnsub = null; }
+        if (!u) { ME = null; ME_UID = null; fbReady = false; gate("login"); return; }
+        ME_UID = u.uid;
+        memUnsub = fbFs.doc("shops/" + FBS.shop + "/members/" + u.uid).onSnapshot(function (s) {
+          if (!s.exists) { ME = null; if (PEND && PEND.uid === u.uid) gate("rules", u.uid); else gate("nomember"); return; }
+          ME = s.data();
+          if (!ME.enabled) { gate("disabled"); return; }
+          onMember();
+        }, function (err) { ME = null; if (PEND && PEND.uid === u.uid) gate("rules", u.uid); else gate("denied"); });
+      });
+      return { ok: true };
+    }).catch(function (e) {
+      gate("offline");
+      return { ok: false, reason: "load-failed", error: fbErr(e) };
+    });
+  }
+  function signIn(email, pw) { return fbAuth.signInWithEmailAndPassword(String(email || "").trim(), pw).then(function () { return { ok: true }; }).catch(function (e) { return { ok: false, error: fbErr(e) }; }); }
+  function signOut() { return fbAuth ? fbAuth.signOut().then(function () { return { ok: true }; }) : Promise.resolve({ ok: true }); }
+  function sendPasswordReset(email) { return fbAuth.sendPasswordResetEmail(email).then(function () { return { ok: true }; }).catch(function (e) { return { ok: false, error: fbErr(e) }; }); }
+  function completeOwnerSetup() {
+    var uid = ME_UID || (fbAuth && fbAuth.currentUser && fbAuth.currentUser.uid);
+    if (!uid) return Promise.resolve({ ok: false, error: "লগইন নেই।" });
+    var perms = H.ownerPerms();
+    var o = { name: (PEND && PEND.name) || "মালিক", email: (fbAuth.currentUser && fbAuth.currentUser.email) || "", role: "owner", enabled: true, code: "", p: perms.p, f: perms.f, canEdit: true, canDel: true, w: perms.w, branches: [] };
+    return fbFs.doc("shops/" + FBS.shop + "/members/" + uid).set(o).then(function () {
+      sdel("hisab-owner-pending"); PEND = null;
+      return { ok: true };
+    }).catch(function (e) { return { ok: false, error: "এখনো নিয়ম প্রকাশ হয়নি, বা কোনো ভুল আছে। (" + fbErr(e) + ")" }; });
+  }
+  function ownerSetup(input, opts) {
+    opts = opts || {};
+    var cfg = parseCfg(input.cfgText || input.cfg || "");
+    var name = H.nm(input.name || ""), email = String(input.email || "").trim(), pw = input.pw || "";
+    if (!cfg.apiKey || !cfg.projectId) return Promise.resolve({ ok: false, error: "Firebase কনফিগারেশন পুরোটা পেস্ট করুন (apiKey ও projectId লাগবে)।" });
+    if (!name || !email || pw.length < 6) return Promise.resolve({ ok: false, error: "নাম, ইমেইল ও কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন।" });
+    return loadFirebase().then(function () {
+      try { root.firebase.initializeApp(cfg); } catch (e) {}
+      return root.firebase.auth().createUserWithEmailAndPassword(email, pw).catch(function (e) {
+        if (e.code === "auth/email-already-in-use") return root.firebase.auth().signInWithEmailAndPassword(email, pw);
+        throw e;
+      });
+    }).then(function (cr) {
+      sset("hisab-fb", JSON.stringify({ cfg: cfg, shop: "main" }));
+      sset("hisab-owner-pending", JSON.stringify({ uid: cr.user.uid, name: name }));
+      FBS = { cfg: cfg, shop: "main" }; PEND = { uid: cr.user.uid, name: name }; MULTI = true;
+      KEY = "business-hisab-mu-" + cfg.projectId + "-main";
+      if (opts.reload !== false && typeof location !== "undefined") location.reload();
+      return { ok: true, uid: cr.user.uid, reload: true };
+    }).catch(function (e) {
+      return { ok: false, error: e && e.message && e.message.indexOf("load ") === 0 ? "ইন্টারনেট সংযোগ নেই বা Firebase লোড হয়নি।" : fbErr(e) };
+    });
+  }
+  function staffConnect(codeText, opts) {
+    opts = opts || {};
+    try {
+      var t = String(codeText || "").trim();
+      var m = t.indexOf("#fb=") >= 0 ? t.split("#fb=")[1] : t;
+      var o = b64d(m);
+      if (!o.c || !o.c.apiKey) throw new Error("bad");
+      sset("hisab-fb", JSON.stringify({ cfg: o.c, shop: o.s || "main" }));
+      FBS = { cfg: o.c, shop: o.s || "main" }; MULTI = true;
+      KEY = "business-hisab-mu-" + o.c.projectId + "-" + FBS.shop;
+      if (opts.reload !== false && typeof location !== "undefined") location.reload();
+      return { ok: true, reload: true };
+    } catch (e) { return { ok: false, error: "সংযোগ কোডটি সঠিক নয়।" }; }
+  }
+  function connectionCode() { return FBS ? b64e({ c: FBS.cfg, s: FBS.shop }) : ""; }
+  function leaveMulti() { sdel("hisab-fb"); sdel("hisab-owner-pending"); FBS = null; MULTI = false; PEND = null; }
+  function nextCode() {
+    var used = {};
+    MEMBERS.forEach(function (m) { if (m.code) used[m.code] = 1; });
+    for (var i = 0; i < 26; i++) { var c = String.fromCharCode(65 + i); if (!used[c]) return c; }
+    return "Z" + MEMBERS.length;
+  }
+  function createStaffUser(input) {
+    var p = input.p || {}, f = input.f || {};
+    var base = { p: p, f: f, w: H.wmap(p), canEdit: !!f.edit, canDel: !!f.del, branches: input.branches || [] };
+    var name = H.nm(input.name || ""), email = String(input.email || "").trim(), pw = input.pw || "";
+    if (!name || !email || pw.length < 6) return Promise.resolve({ ok: false, error: "নাম, ইমেইল ও কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন।" });
+    if (MEMBERS.some(function (m) { return String(m.email).toLowerCase() === email.toLowerCase(); })) return Promise.resolve({ ok: false, error: "এই ইমেইলে আগেই ব্যবহারকারী আছে।" });
+    var app2 = root.firebase.initializeApp(FBS.cfg, "sec" + Date.now());
+    var uid;
+    return app2.auth().createUserWithEmailAndPassword(email, pw).then(function (cr) {
+      uid = cr.user.uid;
+      return app2.auth().signOut();
+    }).then(function () {
+      return app2.delete().catch(function () {});
+    }).then(function () {
+      return fbFs.doc("shops/" + FBS.shop + "/members/" + uid).set(Object.assign({ name: name, email: email, role: input.role || "staff", enabled: true, code: nextCode() }, base));
+    }).then(function () { return { ok: true, uid: uid }; }).catch(function (e) {
+      return app2.delete().catch(function () {}).then(function () { return { ok: false, error: fbErr(e) }; });
+    });
+  }
+  function updateMember(uid, patch) {
+    var m = MEMBERS.find(function (x) { return x.uid === uid; });
+    if (!m) return Promise.resolve({ ok: false, error: "ব্যবহারকারী পাওয়া যায়নি।" });
+    var p = patch.p || m.p || {}, f = patch.f || m.f || {};
+    var doc = Object.assign({}, m, patch, { p: p, f: f, w: H.wmap(p), canEdit: !!f.edit, canDel: !!f.del });
+    delete doc.uid;
+    return fbFs.doc("shops/" + FBS.shop + "/members/" + uid).set(doc).then(function () { return { ok: true }; }).catch(function (e) { return { ok: false, error: fbErr(e) }; });
+  }
+  function setMemberEnabled(uid, enabled) {
+    var m = MEMBERS.find(function (x) { return x.uid === uid; });
+    if (!m) return Promise.resolve({ ok: false, error: "ব্যবহারকারী পাওয়া যায়নি।" });
+    var doc = Object.assign({}, m, { enabled: !!enabled }); delete doc.uid;
+    return fbFs.doc("shops/" + FBS.shop + "/members/" + uid).set(doc).then(function () { return { ok: true }; }).catch(function (e) { return { ok: false, error: fbErr(e) }; });
+  }
+  function offerMigrateCheck() {
+    var old = null;
+    try { old = JSON.parse(sget("business-hisab-v2") || "null"); } catch (e) {}
+    if (!old || !["p", "s", "e", "t"].some(function (k) { return (old[k] || []).length; })) return null;
+    var count = H.OLD_KEYS.reduce(function (a, k) { return a + (old[k] || []).length; }, 0);
+    return { count: count, data: old };
+  }
+  function migrateLocal(old) {
+    if (!old) { var chk = offerMigrateCheck(); old = chk && chk.data; }
+    if (!old) return Promise.resolve({ ok: false, error: "আগের কোনো ডাটা পাওয়া যায়নি।" });
+    setStatus("পুরনো ডাটা ক্লাউডে তোলা হচ্ছে…");
+    var jobs = [], c = 0;
+    H.OLD_KEYS.forEach(function (k) {
+      (old[k] || []).forEach(function (o) {
+        if (!o || !o.id) return;
+        if (!D[k].some(function (x) { return x.id === o.id; })) D[k].push(o);
+        jobs.push(cput(k, o)); c++;
+      });
+    });
+    lsave();
+    return Promise.all(jobs).then(function () { setStatus(OKT); emit("migrateLocal", { count: c }); return { ok: true, count: c }; });
+  }
+
+  /* ======================================================================
+   * ওয়েবসাইট অর্ডার আনা ও PIN লক
+   * ==================================================================== */
+  function fetchWebOrders() {
+    var api = (D.settings && D.settings.webApi) || {};
+    if (!api.url) return Promise.resolve({ ok: false, error: "ওয়েবসাইট API-র ঠিকানা সেটিংসে দেওয়া হয়নি।" });
+    if (typeof fetch === "undefined") return Promise.resolve({ ok: false, error: "এই পরিবেশে নেটওয়ার্ক অনুরোধ করা যায় না।" });
+    var headers = {};
+    if (api.key) headers["x-api-key"] = api.key;
+    return fetch(api.url, { headers: headers }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (data) {
+      var list = Array.isArray(data) ? data : (data.orders || []);
+      var existing = {};
+      (D.webOrders || []).forEach(function (o) { if (o.extId) existing[o.extId] = 1; });
+      var jobs = [], added = 0;
+      list.forEach(function (raw) {
+        var mapped = H.mapWebOrder(raw);
+        if (mapped.extId && existing[mapped.extId]) return;
+        var rec = Object.assign({ id: H.uid(), branchId: activeBranch() }, mapped);
+        jobs.push(put("webOrders", rec)); added++;
+      });
+      return Promise.all(jobs).then(function () { emit("change", { op: "fetchWebOrders" }); return { ok: true, added: added, total: list.length }; });
+    }).catch(function (e) { return { ok: false, error: String(e && e.message || e) }; });
+  }
+  function sha256Hex(text) {
+    if (typeof require !== "undefined") {
+      try { return Promise.resolve(require("crypto").createHash("sha256").update(text, "utf8").digest("hex")); } catch (e) {}
+    }
+    var subtle = (typeof crypto !== "undefined" && crypto.subtle) || (root.crypto && root.crypto.subtle);
+    if (!subtle) return Promise.reject(new Error("crypto unavailable"));
+    return subtle.digest("SHA-256", new TextEncoder().encode(text)).then(function (buf) {
+      return Array.from(new Uint8Array(buf)).map(function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+    });
+  }
+  function setPin(pin) {
+    var salt = H.uid() + H.uid();
+    return sha256Hex(salt + ":" + String(pin)).then(function (hash) {
+      D.settings.appLock = Object.assign({}, D.settings.appLock, { enabled: true, pinHash: hash, salt: salt });
+      return saveSettings();
+    }).then(function () { return { ok: true }; });
+  }
+  function verifyPin(pin) {
+    var lock = (D.settings && D.settings.appLock) || {};
+    if (!lock.enabled || !lock.pinHash) return Promise.resolve(true);
+    return sha256Hex((lock.salt || "") + ":" + String(pin)).then(function (hash) { return hash === lock.pinHash; });
+  }
+  function clearPin() {
+    D.settings.appLock = Object.assign({}, D.settings.appLock, { enabled: false, pinHash: "", salt: "" });
+    return saveSettings().then(function () { return { ok: true }; });
+  }
+
+  /* ======================================================================
+   * v1.0.3: খাতা এন্ট্রি, ব্যবসার নোট, ব্যবসা প্রোফাইল/প্রাইমারি/ডিলিট,
+   * টেনে রিলোডের জন্য ক্লাউড রিফ্রেশ
+   * ==================================================================== */
+  function khataValidate(input, editing) {
+    var errors = [];
+    if (!H.nm((input && input.who) || "") && !editing) errors.push({ code: "no-name", msg: "পক্ষের নাম দিন।" });
+    if (!(H.num(input && input.a) > 0)) errors.push({ code: "bad-amount", msg: "টাকার অঙ্ক দিন।" });
+    var d = (input && input.d) || H.todayStr();
+    if (!H.isDateStr(d)) errors.push({ code: "bad-date", msg: "তারিখ ঠিক নেই।" });
+    else if (H.isMonthLocked(D, d)) errors.push({ code: "month-locked", msg: H.monthOf(d) + " মাস লক করা আছে।" });
+    if (editing && H.isMonthLocked(D, editing.d)) errors.push({ code: "month-locked", msg: H.monthOf(editing.d) + " মাস লক করা আছে — এই এন্ট্রি বদলানো যাবে না।" });
+    return errors;
+  }
+  function addKhataEntry(input) {
+    input = input || {};
+    var errors = khataValidate(input, null);
+    if (errors.length) return Promise.resolve({ ok: false, errors: errors, warnings: [] });
+    var built = H.buildKhataEntry(D, {
+      k: input.k, who: input.who, ph: input.ph, dir: input.dir, a: input.a,
+      d: input.d || H.todayStr(), n: input.n, m: input.m, photo: input.photo,
+      branchId: input.branchId || activeBranch()
+    });
+    var recs = [{ k: "khata", record: built.entry }];
+    if (built.tx) recs.push({ k: "t", record: built.tx });
+    return syncRecords(recs)
+      .then(function () { return logCreate("khata", built.entry); })
+      .then(function () {
+        emit("change", { op: "addKhataEntry" });
+        return { ok: true, warnings: [], entry: built.entry, tx: built.tx, balance: H.partyLedger(D, built.entry.k, built.entry.who, "", "") ? H.partyLedger(D, built.entry.k, built.entry.who, "", "").balance : H.khataNet(D, built.entry.k, built.entry.who) };
+      });
+  }
+  function editKhataEntry(id, input) {
+    input = input || {};
+    var entry = (D.khata || []).find(function (x) { return x.id === id; });
+    if (!entry) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "খাতা এন্ট্রি পাওয়া যায়নি।" }], warnings: [] });
+    var errors = khataValidate(Object.assign({}, input, { who: entry.who }), entry);
+    if (errors.length) return Promise.resolve({ ok: false, errors: errors, warnings: [] });
+    var before = H.clone(entry);
+    var res = H.applyKhataEdit(D, entry, input);
+    var jobs = [put("khata", entry)];
+    if (res.removedTx) jobs.push(cdel("t", res.removedTx.id));
+    if (res.tx) jobs.push(cput("t", res.tx));
+    lsave();
+    return Promise.all(jobs).then(function () { return logEdit("khata", before, entry); })
+      .then(function () {
+        emit("change", { op: "editKhataEntry" });
+        var led = H.partyLedger(D, entry.k, entry.who, "", "");
+        return { ok: true, warnings: [], entry: entry, tx: res.tx, balance: led ? led.balance : H.khataNet(D, entry.k, entry.who) };
+      });
+  }
+  function deleteKhataEntry(id) {
+    var entry = (D.khata || []).find(function (x) { return x.id === id; });
+    if (!entry) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "খাতা এন্ট্রি পাওয়া যায়নি।" }], warnings: [] });
+    if (H.isMonthLocked(D, entry.d)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: H.monthOf(entry.d) + " মাস লক করা আছে — এই এন্ট্রি মোছা যাবে না।" }], warnings: [] });
+    return del("khata", id).then(function (res) {
+      return { ok: !!(res && res.ok), errors: res && res.ok ? [] : [{ code: "del", msg: (res && res.error) || "মোছা হয়নি।" }], warnings: [] };
+    });
+  }
+  function saveNote(input) {
+    input = input || {};
+    var text = H.nm(input.text || "");
+    if (!text && !H.nm(input.title || "")) return Promise.resolve({ ok: false, errors: [{ code: "empty", msg: "নোট লিখুন।" }], warnings: [] });
+    var rec, before = null;
+    if (input.id) {
+      rec = (D.notes || []).find(function (x) { return x.id === input.id; });
+      if (!rec) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "নোট পাওয়া যায়নি।" }], warnings: [] });
+      before = H.clone(rec);
+      rec.title = H.nm(input.title || ""); rec.text = text;
+      rec.updatedAt = new Date().toISOString();
+    } else {
+      rec = {
+        id: H.uid(), d: input.d || H.todayStr(), title: H.nm(input.title || ""), text: text,
+        ts: new Date().toISOString(), updatedAt: "", branchId: input.branchId || activeBranch()
+      };
+    }
+    return put("notes", rec).then(function () { return before ? logEdit("notes", before, rec) : logCreate("notes", rec); })
+      .then(function () { emit("change", { op: "saveNote" }); return { ok: true, warnings: [], note: rec }; });
+  }
+  function saveShopProfile(patch) {
+    patch = patch || {};
+    var cur = (D.g || [])[0] || { id: "main" };
+    var rec = Object.assign({}, cur, {
+      id: "main",
+      name: patch.name !== undefined ? H.nm(patch.name) : (cur.name || ""),
+      ph: patch.ph !== undefined ? H.nm(patch.ph) : (cur.ph || ""),
+      addr: patch.addr !== undefined ? H.nm(patch.addr) : (cur.addr || ""),
+      type: patch.type !== undefined ? H.nm(patch.type) : (cur.type || ""),
+      nid: patch.nid !== undefined ? H.nm(patch.nid) : (cur.nid || ""),
+      age: patch.age !== undefined ? H.nm(patch.age) : (cur.age || ""),
+      mobile: patch.mobile !== undefined ? H.nm(patch.mobile) : (cur.mobile || "")
+    });
+    if (!rec.name) return Promise.resolve({ ok: false, errors: [{ code: "no-name", msg: "ব্যবসার নাম দিন।" }], warnings: [] });
+    return put("g", rec).then(function () {
+      return logRaw("ব্যবসার প্রোফাইল", rec.name, "এডিট", [["নাম", cur.name || "", rec.name]]);
+    }).then(function () { emit("change", { op: "saveShopProfile" }); return { ok: true, warnings: [], shop: H.shopInfo(D) }; });
+  }
+  function setPrimaryBranch(id) {
+    var branches = H.branchesOf(D);
+    var target = branches.find(function (b) { return b.id === id; });
+    if (!target) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "শাখা পাওয়া যায়নি।" }], warnings: [] });
+    if (!D.branches || !D.branches.length) D.branches = branches.map(function (b) { return Object.assign({}, b); });
+    var jobs = [];
+    D.branches.forEach(function (b) {
+      var shouldMain = b.id === id;
+      if (!!b.main !== shouldMain) { b.main = shouldMain; jobs.push(put("branches", b)); }
+    });
+    setBranch(id);
+    return Promise.all(jobs).then(function () {
+      return logRaw("শাখা", target.name, "প্রাইমারি সেট", [["প্রাইমারি শাখা", "", target.name]]);
+    }).then(function () { emit("change", { op: "setPrimaryBranch" }); return { ok: true, warnings: [], branch: target }; });
+  }
+  function deleteBranch(id) {
+    var branches = H.branchesOf(D);
+    var target = branches.find(function (b) { return b.id === id; });
+    if (!target) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "শাখা পাওয়া যায়নি।" }], warnings: [] });
+    if (H.primaryBranchId(D) === id) return Promise.resolve({ ok: false, errors: [{ code: "primary", msg: "এটি প্রাইমারি ব্যবসা — আগে অন্য শাখাকে প্রাইমারি করুন, তারপর মুছুন।" }], warnings: [] });
+    var counts = H.branchRecordCount(D, id);
+    if (counts.total > 0) {
+      return Promise.resolve({
+        ok: false, recordCount: counts.total,
+        errors: [{ code: "has-records", msg: "এই শাখায় " + counts.total + "টি রেকর্ড আছে — ডাটা বাঁচাতে মুছা যাবে না। আগে রেকর্ডগুলো অন্য শাখায় সরান বা ব্যাকআপ নিয়ে রাখুন।" }],
+        warnings: []
+      });
+    }
+    D.branches = (D.branches || []).filter(function (b) { return b.id !== id; });
+    if (activeBranch() === id) setBranch(H.primaryBranchId(D));
+    lsave();
+    return cdel("branches", id).then(function () {
+      return logRaw("শাখা", target.name, "মোছা", [["শাখা", target.name, "মুছে ফেলা হয়েছে"]]);
+    }).then(function () { emit("change", { op: "deleteBranch" }); return { ok: true, warnings: [], branch: target }; });
+  }
+  /* টেনে রিলোড: ক্লাউড থেকে সর্বশেষ ডাটা আবার পড়া (স্ন্যাপশটের একই পথ);
+   * ক্লাউড না থাকলে ফোনের সংরক্ষিত ডাটা আবার পড়ে রেন্ডার হয়। */
+  function refreshFromCloud() {
+    if (col) {
+      setStatus("রিলোড হচ্ছে…");
+      return col.get().then(function (snap) {
+        var docs = snap.docs.map(function (d) { return { id: d.id, data: d.data() }; });
+        D = rebuildFromDocs(docs);
+        lsave();
+        setStatus(OKT);
+        emit("refresh", { cloud: true });
+        return { ok: true, cloud: true };
+      }).catch(function (e) {
+        setStatus(BADT, 1);
+        emitError(e, { type: "refresh" });
+        return { ok: false, cloud: true, error: "ক্লাউড থেকে রিলোড হয়নি — ইন্টারনেট দেখুন।" };
+      });
+    }
+    try {
+      var parsed = null;
+      var r = sget(KEY);
+      if (r) parsed = JSON.parse(r);
+      D = Object.assign(H.emptyData(), parsed || {});
+      H.migrateData(D, { numLocale: sget("hisab-num") || undefined });
+      H.seedHeads(D);
+      H.runAuto(D);
+      lsave();
+      emit("refresh", { cloud: false });
+      return Promise.resolve({ ok: true, cloud: false });
+    } catch (e) {
+      return Promise.resolve({ ok: false, cloud: false, error: "রিলোড হয়নি।" });
+    }
+  }
+
+  /* ---------------- S অবজেক্ট (API চুক্তি) ---------------- */
+  var S = {
+    load: load, save: save, migrate: migrate,
+    exportBackup: exportBackup, importBackup: importBackup, downloadBackup: downloadBackup,
+    initFirebase: initFirebase, onChange: onChange, onStatus: onStatus, onGate: onGate, onError: onError,
+    logHistory: logHistory, logEdit: logEdit, logDel: logDel, logCreate: logCreate, logRaw: logRaw, history: history,
+    currentUser: currentUser, setCurrentUser: setCurrentUser, can: can, flag: flag, isOwner: isOwner, canBranch: canBranch,
+    featureOn: featureOn, setFeature: setFeature, updateSettings: updateSettings, saveSettings: saveSettings,
+    activeBranch: activeBranch, setBranch: setBranch,
+    put: put, del: del, cput: cput, cdel: cdel, syncRecords: syncRecords, syncRemoved: syncRemoved,
+    addPurchase: addPurchase, editPurchase: editPurchase, addSale: addSale, editSale: editSale,
+    addReturn: addReturn, editReturn: editReturn, addPayment: addPayment,
+    addExpense: addExpense, editExpense: editExpenseOp, editTx: editTxOp, addManualTx: addManualTx,
+    addAdjustment: addAdjustment, saveProduct: saveProduct, addHead: addHead, renameHead: renameHeadOp,
+    saveFixed: saveFixed, fxPayMonth: fxPayMonth, runAutoNow: runAutoNow,
+    saveFund: saveFund, saveAsset: saveAsset, assetDispose: assetDispose,
+    addBranch: addBranch, updateBranch: updateBranch, addTransfer: addTransfer, receiveTransfer: receiveTransfer,
+    addKhataEntry: addKhataEntry, editKhataEntry: editKhataEntry, deleteKhataEntry: deleteKhataEntry,
+    saveNote: saveNote, saveShopProfile: saveShopProfile,
+    setPrimaryBranch: setPrimaryBranch, deleteBranch: deleteBranch, refreshFromCloud: refreshFromCloud,
+    addEmployee: addEmployee, addPayroll: addPayroll, addCheque: addCheque, clearCheque: clearCheque, bounceCheque: bounceCheque,
+    addQuotation: addQuotation, convertQuotation: convertQuotation, addChallan: addChallan,
+    addPurchaseOrder: addPurchaseOrder, receivePurchaseOrder: receivePurchaseOrder,
+    addStockCount: addStockCount, applyStockCount: applyStockCountOp, convertWebOrder: convertWebOrder,
+    lockMonth: lockMonth, unlockMonth: unlockMonth, closeYear: closeYear, recordInstallmentPayment: recordInstallmentPayment,
+    signIn: signIn, signOut: signOut, sendPasswordReset: sendPasswordReset,
+    ownerSetup: ownerSetup, staffConnect: staffConnect, connectionCode: connectionCode,
+    completeOwnerSetup: completeOwnerSetup, leaveMulti: leaveMulti,
+    createStaffUser: createStaffUser, updateMember: updateMember, setMemberEnabled: setMemberEnabled,
+    rulesText: rulesText, fbErr: fbErr, parseCfg: parseCfg, b64e: b64e, b64d: b64d,
+    offerMigrateCheck: offerMigrateCheck, migrateLocal: migrateLocal,
+    autoBackupDue: autoBackupDue, checkAutoBackup: checkAutoBackup,
+    fetchWebOrders: fetchWebOrders, setPin: setPin, verifyPin: verifyPin, clearPin: clearPin,
+    configure: function (cfg) { if (cfg && cfg.storage) storage = cfg.storage; if (cfg && cfg.onGate) fbOpts.onGate = cfg.onGate; },
+    _resetForTest: resetForTest,
+    _internals: { docIdFor: docIdFor, parseDocId: parseDocId, rebuildFromDocs: rebuildFromDocs, nextCode: nextCode, myCode: myCode }
+  };
+  Object.defineProperty(S, "D", { get: function () { return D; }, set: function (v) { D = v; } });
+  Object.defineProperty(S, "MULTI", { get: function () { return MULTI; } });
+  Object.defineProperty(S, "KEY", { get: function () { return KEY; } });
+  Object.defineProperty(S, "FBS", { get: function () { return FBS; } });
+  Object.defineProperty(S, "MEMBERS", { get: function () { return MEMBERS; } });
+  Object.defineProperty(S, "ME", { get: function () { return ME; } });
+  return S;
+});

@@ -1,0 +1,2713 @@
+/* ============================================================================
+ * ব্যবসার হিসাব — হিসাব-ইঞ্জিন (engine.js)
+ * ----------------------------------------------------------------------------
+ * পুরনো একক-ফাইল PWA (hisab-src/index.html)-এর হিসাব-যুক্তি হুবহু পোর্ট করা
+ * হয়েছে (বিশ্লেষণ: hisab-app/analysis.md)। এই ফাইলে DOM নেই; ব্রাউজারে
+ * গ্লোবাল `H` অবজেক্ট হিসেবে এবং Node-এ CommonJS মডিউল হিসেবে চলবে।
+ *
+ * মূল নীতি (পুরনো অ্যাপের মতোই):
+ *  - সব হিসাব ডিরাইভড: স্টক/গড় দাম/বকেয়া/ব্যালেন্স/লাভ সংরক্ষিত হয় না,
+ *    প্রতিবার মূল এন্ট্রি থেকে হিসাব হয়।
+ *  - টাকার সব চলাচল একটিমাত্র লেজার D.t দিয়ে যায়।
+ *  - গড় ক্রয়দাম সর্বকালীন ওজনযুক্ত গড় (moving average/FIFO নয়)।
+ *  - পণ্য/পক্ষ/খাত নাম-স্ট্রিং দিয়ে যুক্ত (nk নরমালাইজেশনসহ)।
+ *
+ * সচেতন সংশোধন (একটিমাত্র): পুরনো `today` ছিল UTC তারিখ; এখানে
+ * todayStr() Asia/Dhaka স্থানীয় তারিখ দেয়। তারিখ-ভিত্তিক বাকি সব নিয়ম
+ * (অবচয় ক্যাপ, স্থায়ী খরচ auto ইত্যাদি) আগের মতোই।
+ *
+ * এই ফাইলের ফাংশনগুলো পাস করা D অবজেক্টের উপর কাজ করে। হিসাব-ফাংশন
+ * D বদলায় না; builder/apply ফাংশন শুধু মেমরিতে D বদলায় (সেভ/সিঙ্ক
+ * store.js-এর কাজ)।
+ * ========================================================================== */
+(function (root, factory) {
+  if (typeof module !== "undefined" && module.exports) module.exports = factory();
+  else root.H = factory();
+})(typeof self !== "undefined" ? self : this, function () {
+  "use strict";
+
+  /* ---------------- ধ্রুবক (পুরনো অ্যাপের হুবহু) ---------------- */
+  var AC_OLD = ["নগদ", "ব্যাংক", "বিকাশ"]; // পুরনো মাধ্যম (কোড বদলানো যাবে না)
+  var EH = ["দোকান ভাড়া", "কর্মচারীর বেতন", "বিদ্যুৎ/পানি/গ্যাস", "মোবাইল/ইন্টারনেট", "বিপণন/বিজ্ঞাপন", "অন্যান্য ব্যয়", "ডেলিভারি চার্জ", "কমিশন", "প্যাকেজিং", "গাড়িভাড়া", "লোডিং/আনলোডিং", "ঋণের সুদ / অতিরিক্ত"];
+  var DEPHEAD = "অবচয় (স্থায়ী সম্পদ)", INTHEAD = "ঋণের সুদ / অতিরিক্ত";
+  var TYN = { inv: "বিনিয়োগ নিলাম", loan: "ঋণ নিলাম", invr: "বিনিয়োগ ফেরত দিলাম", loanr: "ঋণ ফেরত দিলাম" };
+  var ENT = { p: "ক্রয় ইনভয়েজ", s: "বিক্রয় ইনভয়েজ", r: "রিটার্ন", e: "খরচ", t: "টাকার লেনদেন", a: "স্টক সমন্বয়", f: "স্থায়ী খরচ", k: "পণ্য", n: "ঋণ-বিনিয়োগ", u: "পক্ষ", x: "স্থায়ী সম্পদ", h: "খরচের খাত", khata: "খাতা এন্ট্রি", notes: "ব্যবসার নোট" };
+  var OLD_KEYS = ["p", "s", "e", "t", "r", "a", "h", "k", "f", "g", "n", "u", "x", "l"];
+  var EPS = { due: 0.004, money: 0.005, stock: 1e-9 }; // পুরনো থ্রেশহোল্ড হুবহু
+  var MAIN_BRANCH = "main";
+
+  /* নতুন ফিচারের কালেকশন (D-এর নতুন টপ-লেভেল কী) */
+  var NEW_KEYS = ["branches", "transfers", "users", "history", "employees", "payroll",
+    "cheques", "quotations", "challans", "purchaseOrders", "stockCounts",
+    "webOrders", "lockedMonths", "yearClosings", "parties", "bankRecons",
+    "khata", "notes"];
+
+  /* মাধ্যমের সম্প্রসারিত তালিকা: পুরনো তিনটির স্ট্রিং-কোড অপরিবর্তিত।
+   * Nagad-এর বাংলা বানানও "নগদ" — ক্যাশের সঙ্গে গুলিয়ে যাওয়া ঠেকাতে
+   * আলাদা লেবেল "নগদ (Nagad)" ব্যবহার করা হয় (tx.m-তে এই স্ট্রিংই বসে)। */
+  var DEFAULT_MEDIUMS = [
+    { id: "cash", label: "নগদ" },
+    { id: "bank", label: "ব্যাংক" },
+    { id: "bkash", label: "বিকাশ" },
+    { id: "nagad", label: "নগদ (Nagad)" },
+    { id: "rocket", label: "রকেট" },
+    { id: "upay", label: "উপায়" }
+  ];
+
+  /* ---------------- ছোট ইউটিলিটি ---------------- */
+  function num(x) { var n = +x; return isFinite(n) ? n : 0; }
+  function round2(x) { return Math.round(x * 100) / 100; } // পুরনো রাউন্ডিং হুবহু
+  function clone(o) { return o == null ? o : JSON.parse(JSON.stringify(o)); }
+  function arr(D, k) { return (D && Array.isArray(D[k])) ? D[k] : []; }
+
+  /* নাম নরমালাইজেশন — পুরনো nm/nk/canon হুবহু */
+  function nm(s) { return String(s == null ? "" : s).trim().replace(/\s+/g, " "); }
+  function nk(s) { return String(s == null ? "" : s).replace(/\s+/g, "").toLowerCase(); }
+  function canon(s, list) { var t = nm(s), f = (list || []).find(function (x) { return nk(x) === nk(t); }); return f || t; }
+  /* সার্চ নরমালাইজেশন — পুরনো nz হুবহু (বাংলা অঙ্ক→ইংরেজি, কমা বাদ, lowercase) */
+  function nz(s) { return String(s == null ? "" : s).replace(/[০-৯]/g, function (c) { return "০১২৩৪৫৬৭৮৯".indexOf(c); }).replace(/,/g, "").toLowerCase(); }
+
+  /* মোবাইল নম্বর স্বাভাবিকীকরণ: +880 / 880 / 0 prefix মিলিয়ে মূল অংশ।
+   * ফেরত: শেষ ১০ অঙ্ক (1XXXXXXXXX) বা অঙ্ক না থাকলে ""। শুধু খোঁজার জন্য;
+   * লেজার-গ্রুপিং আগের মতো নাম-ভিত্তিকই থাকে। */
+  function normPhone(s) {
+    var d = nz(s).replace(/\D/g, "");
+    if (!d) return "";
+    if (d.length > 10) d = d.slice(-10);
+    return d;
+  }
+  function phoneIntl(s) { var d = normPhone(s); return d ? "880" + d : ""; }
+
+  /* ---------------- তারিখ ---------------- */
+  function p2(n) { return String(n).padStart(2, "0"); }
+  /* পুরনো dn/fmtD হুবহু: UTC দিন-সংখ্যা */
+  function dn(s) { var p = String(s).split("-").map(Number); return Date.UTC(p[0], p[1] - 1, p[2]) / 864e5; }
+  function fmtD(n) { return new Date(n * 864e5).toISOString().slice(0, 10); }
+  function isDateStr(s) { return typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && fmtD(dn(s)) === s; }
+  function addDays(s, n) { return fmtD(dn(s) + n); }
+  function daysBetween(a, b) { return dn(b) - dn(a); }
+  function monthOf(s) { return String(s || "").slice(0, 7); }
+  function nextM(m) { var p = m.split("-").map(Number), y = p[0], o = p[1] + 1; if (o > 12) { o = 1; y++; } return y + "-" + p2(o); }
+  function prevM(m) { var p = m.split("-").map(Number), y = p[0], o = p[1] - 1; if (o < 1) { o = 12; y--; } return y + "-" + p2(o); }
+  function monthEnd(m) { return dueDate({ day: 31 }, m); }
+  /* স্থায়ী খরচের নির্ধারিত তারিখ — পুরনো dueDate হুবহু (31→মাস-শেষ clamp) */
+  function dueDate(t, m) { var p = m.split("-").map(Number), dm = new Date(p[0], p[1], 0).getDate(); return m + "-" + p2(Math.min((t && t.day) || 1, dm)); }
+  /* সপ্তাহের শুরু (শনিবার) — পুরনো wkStart হুবহু */
+  function wkStart(d) { var n = dn(d), dow = new Date(n * 864e5).getUTCDay(); return fmtD(n - ((dow + 1) % 7)); }
+  function inRange(d, from, to) { return (!from || d >= from) && (!to || d <= to); }
+
+  /* Asia/Dhaka স্থানীয় তারিখ (সচেতন সংশোধন; পুরনোটি ছিল UTC) */
+  function dhakaToday(dateObj) {
+    var d = dateObj || new Date();
+    try {
+      var parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dhaka", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(d);
+      var y, m, dd;
+      parts.forEach(function (p) { if (p.type === "year") y = p.value; else if (p.type === "month") m = p.value; else if (p.type === "day") dd = p.value; });
+      if (y && m && dd) return y + "-" + m + "-" + dd;
+    } catch (e) { /* নিচের fallback */ }
+    var t = new Date(d.getTime() + 6 * 3600 * 1000); // ঢাকা UTC+6 (DST নেই)
+    return t.getUTCFullYear() + "-" + p2(t.getUTCMonth() + 1) + "-" + p2(t.getUTCDate());
+  }
+  function todayStr() { return dhakaToday(new Date()); }
+  function todayUTC() { return new Date().toISOString().slice(0, 10); } // পুরনো আচরণ (তুলনার জন্য)
+
+  /* দ্রুত তারিখ-পরিসর (পুরনো qa বোতামগুলোর সমতুল্য) */
+  function dateRange(kind, today) {
+    today = today || todayStr();
+    if (kind === "today") return { from: today, to: today };
+    if (kind === "week") { var s = wkStart(today); return { from: s, to: fmtD(dn(s) + 6) }; }
+    if (kind === "month") { var m = monthOf(today); return { from: m + "-01", to: monthEnd(m) }; }
+    if (kind === "lastMonth") { var pm = prevM(monthOf(today)); return { from: pm + "-01", to: monthEnd(pm) }; }
+    if (kind === "year") { var y = today.slice(0, 4); return { from: y + "-01-01", to: y + "-12-31" }; }
+    return { from: "", to: "" }; // সব সময়
+  }
+
+  /* ---------------- আইডি ও নম্বর ---------------- */
+  function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 6); } // পুরনো uid হুবহু
+  function newId(prefix) { return prefix ? String(prefix) + uid() : uid(); }
+  /* নির্ণেয় লেনদেন-id — পুরনো প্যাটার্ন হুবহু */
+  var IDS = {
+    fxExpense: function (fxId, mon) { return "fx_" + fxId + "_" + mon; },
+    fxTx: function (fxId, mon) { return "fxt_" + fxId + "_" + mon; },
+    fundTx: function (fundId) { return "ft_" + fundId; },
+    fundIntExpense: function (fundId) { return "fi_" + fundId; },
+    fundIntTx: function (fundId) { return "fit_" + fundId; },
+    assetTx: function (assetId) { return "fax_" + assetId; },
+    assetSaleTx: function (assetId) { return "fas_" + assetId; },
+    payrollExpense: function (id) { return "pr_" + id; },
+    payrollTx: function (id) { return "prt_" + id; },
+    khataTx: function (id) { return "kht_" + id; },
+    headSeed: function (i) { return "hd" + i; }
+  };
+  function makeNo(prefix, n, code) { return prefix + "-" + (code || "") + String(n).padStart(4, "0"); } // পুরনো pad
+  function seqMax(list, pre, code) {
+    var re = new RegExp("^" + pre + "-" + (code || "") + "(\\d+)$");
+    return (list || []).reduce(function (mx, x) { var m = re.exec((x && x.no) || ""); return Math.max(mx, m ? +m[1] : 0); }, 0);
+  }
+  /* MULTI মোডে কাউন্টার ডাটা থেকে ডিরাইভড — পুরনো seqCounters + নতুন কালেকশন */
+  function seqCounters(D, code) {
+    code = code || "";
+    return {
+      p: seqMax(arr(D, "p"), "P", code), s: seqMax(arr(D, "s"), "S", code),
+      sr: seqMax(arr(D, "r").filter(function (r) { return r.k === "s"; }), "SR", code),
+      pr: seqMax(arr(D, "r").filter(function (r) { return r.k === "p"; }), "PR", code),
+      q: seqMax(arr(D, "quotations"), "Q", code), ch: seqMax(arr(D, "challans"), "CH", code),
+      po: seqMax(arr(D, "purchaseOrders"), "PO", code), tr: seqMax(arr(D, "transfers"), "TR", code),
+      sc: seqMax(arr(D, "stockCounts"), "SC", code)
+    };
+  }
+  /* পরের নম্বর: single মোডে D.c বাড়িয়ে, MULTI-তে ডাটা থেকে (store সিদ্ধান্ত নেয়) */
+  function nextNo(D, kind, code) {
+    var map = { p: ["P", "p"], s: ["S", "s"], sr: ["SR", "sr"], pr: ["PR", "pr"], q: ["Q", "q"], ch: ["CH", "ch"], po: ["PO", "po"], tr: ["TR", "tr"], sc: ["SC", "sc"] };
+    var e = map[kind]; if (!e) return "";
+    D.c = D.c || {};
+    var derived = seqCounters(D, code)[e[1]] || 0;
+    var n = Math.max(D.c[e[1]] || 0, derived) + 1;
+    D.c[e[1]] = n;
+    return makeNo(e[0], n, code);
+  }
+
+  /* ---------------- সংখ্যা/টাকা ফরম্যাট (পুরনো N/T) ---------------- */
+  function numLocaleOf(settings) {
+    settings = settings || {};
+    if (settings.numLocale) return settings.numLocale;
+    if (settings.locale) return settings.locale;
+    if (settings.digits === "bn" || settings.lang === "bn-num") return "bn-BD";
+    return "en-IN"; // পুরনো ডিফল্ট
+  }
+  function fmtNum(n, settings) {
+    var loc = numLocaleOf(settings);
+    var maxF = settings && settings.maxFractionDigits != null ? settings.maxFractionDigits : 2;
+    try { return Number(n || 0).toLocaleString(loc, { maximumFractionDigits: maxF }); }
+    catch (e) { return Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: maxF }); }
+  }
+  function fmtMoney(n, settings) {
+    var sym = settings && settings.symbol != null ? settings.symbol : "৳";
+    return (n < 0 ? "−" : "") + sym + fmtNum(Math.abs(n), settings); // পুরনো T হুবহু (U+2212)
+  }
+  function settingsOf(D) { return (D && D.settings) || {}; }
+
+  /* ---------------- শাখা (branch) ---------------- */
+  function branchOf(rec) { return (rec && rec.branchId) || MAIN_BRANCH; }
+  function branchesOf(D) {
+    var b = arr(D, "branches");
+    return b.length ? b : [{ id: MAIN_BRANCH, name: "প্রধান শাখা", main: true, active: true }];
+  }
+  function branchName(D, id) {
+    var b = branchesOf(D).find(function (x) { return x.id === (id || MAIN_BRANCH); });
+    return b ? b.name : (id || MAIN_BRANCH);
+  }
+  function hasBranches(D) { return arr(D, "branches").length > 1; }
+
+  /* ---------------- মাধ্যম (medium) ---------------- */
+  function mediums(D) {
+    var s = settingsOf(D);
+    var list = Array.isArray(s.mediums) && s.mediums.length ? s.mediums.slice() : DEFAULT_MEDIUMS.slice();
+    /* লেনদেনে থাকা কিন্তু তালিকায় নেই এমন মাধ্যমও যোগ হয় (পুরনো ডাটা নিরাপদ) */
+    var seen = {};
+    list.forEach(function (m) { seen[typeof m === "string" ? m : m.label] = 1; });
+    arr(D, "t").forEach(function (t) { if (t.m && !seen[t.m]) { seen[t.m] = 1; list.push({ id: t.m, label: t.m }); } });
+    return list.map(function (m) { return typeof m === "string" ? { id: m, label: m } : m; });
+  }
+  function mediumLabel(D, m) {
+    if (!m) return m;
+    var f = mediums(D).find(function (x) { return x.id === m || x.label === m; });
+    return f ? f.label : m;
+  }
+  function mediumKey(D, m) { return mediumLabel(D, m); } // tx.m-তে লেবেল-স্ট্রিংই সংরক্ষিত
+
+  /* ---------------- ইনভয়েজের মৌলিক সূত্র (লাইন 363–369 হুবহু) ---------------- */
+  function lv(x) { return x.q * x.u - (x.d || 0); }
+  function tv(o) { return (o.items || []).reduce(function (a, x) { return a + lv(x); }, 0); }
+  function tc(o) { return (o.costs || []).reduce(function (a, x) { return a + num(x.a); }, 0); }
+  function dc(o) { return +o.dc || 0; }
+  function st(o) { return tv(o) - dc(o); }
+  function tdc(o) { return dc(o) + (o.items || []).reduce(function (a, x) { return a + (x.d || 0); }, 0); }
+  function dlv(o) { return +o.dlv || 0; } // নতুন: ক্রেতার কাছ থেকে নেওয়া ডেলিভারি চার্জ (পুরনো ইনভয়েজে নেই → 0)
+  /* লাইন ডিসকাউন্ট — পুরনো lineD হুবহু: [0, q*u]-তে clamp, রাউন্ড ছাড়া */
+  function lineDiscountRaw(q, u, v, isPct) { var g = num(q) * num(u); v = num(v); return Math.max(0, Math.min(g, isPct ? g * v / 100 : v)); }
+  /* সংরক্ষিত লাইন ডিসকাউন্ট 2dp রাউন্ড (পুরনো read() হুবহু) */
+  function makeLineItem(i, q, u, dv, isPct) { return { i: i, q: num(q), u: num(u), d: round2(lineDiscountRaw(q, u, dv, isPct)) }; }
+  /* ইনভয়েজ ডিসকাউন্ট — পুরনো discOf হুবহু: রাউন্ড হয় না */
+  function invoiceDiscount(v, isPct, sub) { v = num(v); sub = num(sub); return Math.max(0, isPct ? Math.min(sub, sub * v / 100) : Math.min(sub, v)); }
+  /* পুরনো read()-এর ফিল্টার: আইটেম শুধু i && q>0; খরচ শুধু a>0 */
+  function cleanItems(items, D) {
+    var names = D ? prodNames(D) : null;
+    return (items || []).map(function (x) {
+      return { i: names ? canon(x.i, names) : nm(x.i), q: num(x.q), u: num(x.u), d: round2(num(x.d)) };
+    }).filter(function (x) { return x.i && x.q > 0; });
+  }
+  function cleanCosts(costs) {
+    return (costs || []).map(function (x) { return { n: nm(x.n), a: num(x.a) }; }).filter(function (x) { return x.a > 0; });
+  }
+  function invoiceTotals(o) {
+    var sub = tv(o), c = tc(o), d = dc(o), s = st(o);
+    return {
+      tv: sub, tc: c, dc: d, st: s, tdc: tdc(o), dlv: dlv(o),
+      purchasePayable: s + c,          // ক্রয়ে প্রদেয়
+      salePayable: s + dlv(o),         // বিক্রয়ে ক্রেতার প্রদেয় (dlv থাকলে যোগ হয়)
+      lineDiscountTotal: (o.items || []).reduce(function (a, x) { return a + (x.d || 0); }, 0)
+    };
+  }
+  function prodNames(D) {
+    var set = {};
+    arr(D, "k").forEach(function (x) { if (x.n) set[x.n] = 1; });
+    ["p", "s"].forEach(function (k) { arr(D, k).forEach(function (o) { (o.items || []).forEach(function (x) { if (x.i) set[x.i] = 1; }); }); });
+    return Object.keys(set);
+  }
+  function partyNames(list) { var set = {}; (list || []).forEach(function (x) { if (x.who) set[x.who] = 1; }); return Object.keys(set); }
+  function prod(D, n) { return arr(D, "k").find(function (x) { return x.n === n; }) || null; }
+  function heads(D) { return arr(D, "h").map(function (x) { return x.n; }); }
+  function shopInfo(D) { return Object.assign({ name: "Confidence Haat", addr: "", ph: "01898887811, 01892324247", type: "", nid: "", age: "", mobile: "" }, arr(D, "g")[0] || {}); }
+
+  /* ---------------- রিটার্ন-সহায়ক (পুরনো rets/retV/retQ/retCg) ---------------- */
+  function rets(D, o) { return arr(D, "r").filter(function (r) { return r.ref === o.id; }); }
+  function retV(D, o) { return rets(D, o).reduce(function (a, r) { return a + (r.items || []).reduce(function (b, x) { return b + num(x.v); }, 0); }, 0); }
+  function retQ(D, o, i) { return rets(D, o).reduce(function (a, r) { return a + (r.items || []).filter(function (x) { return x.i === i; }).reduce(function (b, x) { return b + num(x.q); }, 0); }, 0); }
+  function retCg(D, o, m) { return rets(D, o).reduce(function (a, r) { return a + (r.items || []).reduce(function (b, x) { return b + num(x.q) * (m[x.i] ? m[x.i].avg : 0); }, 0); }, 0); }
+
+  /* ---------------- বকেয়া ও ব্যালেন্স (পুরনো paidOf/dueOf/bal) ---------------- */
+  function paidOf(D, o, k) {
+    return arr(D, "t").filter(function (t) { return t.ref === o.id && (t.rk === k || t.rk === k + "r"); })
+      .reduce(function (a, t) { return a + (t.rk === k ? num(t.a) : -num(t.a)); }, 0);
+  }
+  /* dueOfInvoice: পুরনো dueOf হুবহু; বিক্রয়ে dlv (নতুন) প্রদেয়তে যোগ হয়।
+   * pm===undefined = লেগ্যাসি ইনভয়েজ → ভিত্তি 0 (পরিশোধিত ধরা)। */
+  function dueOfInvoice(D, k, o) {
+    var base = o.pm === undefined ? 0 : (k === "s" ? st(o) + dlv(o) : st(o) + tc(o));
+    return base - retV(D, o) - paidOf(D, o, k);
+  }
+  function invoiceKind(D, o) {
+    if (!o) return null;
+    if (o.k === "s" || o.k === "p") return o.k;
+    if (arr(D, "s").some(function (x) { return x.id === o.id; })) return "s";
+    if (arr(D, "p").some(function (x) { return x.id === o.id; })) return "p";
+    return null;
+  }
+  /* H.dueOf(D, party): party ইনভয়েজ অবজেক্ট হলে সেই ইনভয়েজের বকেয়া;
+   * {k,o} হলে নির্দিষ্ট ধরনে; নাম-স্ট্রিং হলে ওই পক্ষের মোট বকেয়া
+   * (নাম-ভিত্তিক গ্রুপিং, পুরনো লেজারের মতো)। dueOf(D,"s",o)-ও চলবে। */
+  function dueOf(D, party, maybeInvoice) {
+    if (typeof party === "string" && maybeInvoice && typeof maybeInvoice === "object") return dueOfInvoice(D, party, maybeInvoice);
+    if (party && typeof party === "object") {
+      if (party.o && party.k) return dueOfInvoice(D, party.k, party.o);
+      var k = invoiceKind(D, party);
+      if (k) return dueOfInvoice(D, k, party);
+      if (party.name) party = party.name; else return 0;
+    }
+    if (typeof party === "string") {
+      var key = nk(party), sum = 0;
+      arr(D, "s").forEach(function (o) { if (nk(o.who || "") === key) sum += dueOfInvoice(D, "s", o); });
+      arr(D, "p").forEach(function (o) { if (nk(o.who || "") === key) sum += dueOfInvoice(D, "p", o); });
+      sum += khataNet(D, "s", party) + khataNet(D, "p", party);
+      return sum;
+    }
+    return 0;
+  }
+  function mediumBalance(D, medium, branchId) {
+    var mk = mediumKey(D, medium);
+    return arr(D, "t").filter(function (t) { return t.m === mk && (!branchId || branchOf(t) === branchId); })
+      .reduce(function (a, t) { return a + (t.k === "in" ? num(t.a) : -num(t.a)); }, 0);
+  }
+  function allBalances(D, branchId) {
+    var out = {}, tot = 0;
+    mediums(D).forEach(function (m) { var v = mediumBalance(D, m.label, branchId); out[m.label] = v; tot += v; });
+    out._total = tot;
+    return out;
+  }
+  /* পাওনা/দেনা তালিকা — পুরনো renderMoney-এর শ্রেণিবিভাগ হুবহু */
+  function duesList(D, branchId) {
+    var all = [];
+    arr(D, "s").forEach(function (o) { if (!branchId || branchOf(o) === branchId) all.push({ k: "s", o: o, d: dueOfInvoice(D, "s", o) }); });
+    arr(D, "p").forEach(function (o) { if (!branchId || branchOf(o) === branchId) all.push({ k: "p", o: o, d: dueOfInvoice(D, "p", o) }); });
+    all = all.filter(function (x) { return Math.abs(x.d) > EPS.due; });
+    var recv = all.filter(function (x) { return (x.k === "s") === (x.d > 0); });
+    var pay = all.filter(function (x) { return (x.k === "s") !== (x.d > 0); });
+    function enrich(x) {
+      var o = x.o, k = x.k;
+      return {
+        k: k, o: o, id: o.id, no: o.no, d: o.d, who: o.who || "", ph: o.ph || "", branchId: branchOf(o),
+        due: x.d, absDue: Math.abs(x.d),
+        total: (k === "s" ? st(o) + dlv(o) : st(o) + tc(o)) - retV(D, o),
+        paid: paidOf(D, o, k),
+        direction: (k === "s") === (x.d > 0) ? "receive" : "pay",
+        label: k === "s" ? (x.d > 0 ? "টাকা নিন" : "ফেরত দিন") : (x.d > 0 ? "টাকা দিন" : "ফেরত নিন")
+      };
+    }
+    var rc = recv.reduce(function (a, x) { return a + Math.abs(x.d); }, 0);
+    var py = pay.reduce(function (a, x) { return a + Math.abs(x.d); }, 0);
+    /* খাতা এন্ট্রি (ইনভয়েস ছাড়া দিলাম/পেলাম): পক্ষভিত্তিক নিট ব্যালেন্স
+     * ইনভয়েস-বকেয়ার একই শ্রেণিবিভাগে যোগ হয় — হোমের মোট পাবো/দেবো,
+     * ড্যাশবোর্ড ও ব্যবসার অবস্থা সব একই অঙ্ক দেখায়। */
+    var khataRows = [];
+    khataPartyNets(D, branchId).forEach(function (pn) {
+      if (Math.abs(pn.net) <= EPS.due) return;
+      var recvSide = (pn.k === "s") === (pn.net > 0);
+      var row = {
+        k: pn.k, o: null, id: "khata:" + pn.k + ":" + nk(pn.name), no: "খাতা", d: pn.lastDate || "",
+        who: pn.name, ph: pn.ph || "", branchId: branchId || MAIN_BRANCH,
+        due: pn.net, absDue: Math.abs(pn.net), total: pn.net, paid: 0, khata: true,
+        direction: recvSide ? "receive" : "pay",
+        label: pn.k === "s" ? (pn.net > 0 ? "টাকা নিন" : "ফেরত দিন") : (pn.net > 0 ? "টাকা দিন" : "ফেরত নিন")
+      };
+      khataRows.push(row);
+      if (recvSide) rc += Math.abs(pn.net); else py += Math.abs(pn.net);
+    });
+    var recvRows = recv.map(enrich).concat(khataRows.filter(function (r) { return r.direction === "receive"; }));
+    var payRows = pay.map(enrich).concat(khataRows.filter(function (r) { return r.direction === "pay"; }));
+    return { receivable: recvRows, payable: payRows, rc: rc, py: py, all: all.map(enrich).concat(khataRows) };
+  }
+
+  /* ======================================================================
+   * খাতা এন্ট্রি (TallyKhata-ধাঁচের সহজ দিলাম/পেলাম, ইনভয়েস ছাড়া) — v1.0.3
+   * ----------------------------------------------------------------------
+   * মডেল: নতুন কালেকশন D.khata (Firestore-এ zz_khata_* ডক; পুরনো ওয়েব
+   * অ্যাপ উপেক্ষা করে)। প্রতিটা এন্ট্রি: {id, d, k:"s"|"p", who, ph,
+   * dir:"give"|"receive", a, n (বিবরণ), m (মাধ্যম), photo, branchId, txId}।
+   *  - ক্রেতা (k=s): দিলাম/বেচা (give) = বাকি বেড়েছে, নগদ নড়েনি;
+   *    পেলাম (receive) = টাকা পেয়েছি, বাকি কমেছে + ক্যাশে জমা।
+   *  - সরবরাহকারী (k=p): পেলাম (receive) = মাল/বাকি নিয়েছি, দেনা বেড়েছে,
+   *    নগদ নড়েনি; দিলাম (give) = পরিশোধ করেছি, দেনা কমেছে + ক্যাশ থেকে গেছে।
+   * নগদ নড়লেই D.t-তে লেনদেন (rk:"kh", ref=এন্ট্রি id, নির্ণেয় id kht_<id>)
+   * — তাই ক্যাশ বুক/ব্যালেন্স পুরনো নিয়মেই মেলে, আলাদা হিসাব তৈরি হয় না।
+   * পক্ষের ব্যালেন্স = ইনভয়েস-বকেয়া + খাতা নিট (partyLedger/partySummary/
+   * dueOf/duesList সবখানে একই সূত্র)। স্টক/লাভে খাতা এন্ট্রির প্রভাব নেই
+   * (পণ্য বেচলে বিক্রয় ইনভয়েজই পথ)।
+   * ==================================================================== */
+  function khataSign(k, dir) {
+    /* +1 = ওই পক্ষের বকেয়া (পাওনা/দেনা) বাড়ে, −1 = কমে */
+    if (k === "s") return dir === "give" ? 1 : -1;
+    return dir === "receive" ? 1 : -1;
+  }
+  function khataCashMoves(k, dir) {
+    /* নগদ/ব্যাংক নড়ে কেবল: ক্রেতার কাছ থেকে পেলাম, সরবরাহকারীকে দিলাম */
+    return (k === "s" && dir === "receive") || (k === "p" && dir === "give");
+  }
+  function khataEntries(D, k, name, branchId) {
+    return arr(D, "khata").filter(function (e) {
+      return e.k === k && nk(e.who || "") === nk(name || "") && (!branchId || branchOf(e) === branchId);
+    }).slice().sort(function (a, b) { return String(a.d).localeCompare(String(b.d)) || String(a.id).localeCompare(String(b.id)); });
+  }
+  function khataNet(D, k, name, branchId) {
+    return khataEntries(D, k, name, branchId).reduce(function (a, e) { return a + khataSign(k, e.dir) * num(e.a); }, 0);
+  }
+  function khataPartyNets(D, branchId) {
+    var g = {};
+    arr(D, "khata").forEach(function (e) {
+      if (branchId && branchOf(e) !== branchId) return;
+      if (!e.who) return;
+      var key = e.k + "|" + nk(e.who);
+      var pn = g[key] || (g[key] = { k: e.k, name: e.who, ph: "", net: 0, gross: 0, count: 0, lastDate: "" });
+      pn.net += khataSign(e.k, e.dir) * num(e.a);
+      if (khataSign(e.k, e.dir) > 0) pn.gross += num(e.a);
+      if (e.ph) pn.ph = e.ph;
+      pn.count++;
+      if (String(e.d) > pn.lastDate) pn.lastDate = e.d;
+    });
+    return Object.keys(g).map(function (key) { return g[key]; });
+  }
+  function khataLabel(e) {
+    var base = e.k === "s"
+      ? (e.dir === "give" ? "দিলাম/বেচা (খাতা)" : "পেলাম (খাতা)")
+      : (e.dir === "receive" ? "পেলাম (খাতা)" : "দিলাম/পরিশোধ (খাতা)");
+    return base + (e.n ? " — " + e.n : "") + (khataCashMoves(e.k, e.dir) && e.m ? " (" + e.m + ")" : "");
+  }
+  function khataCashTx(D, e) {
+    if (!khataCashMoves(e.k, e.dir)) return null;
+    return {
+      id: IDS.khataTx(e.id), d: e.d, k: e.k === "s" ? "in" : "out",
+      m: mediumKey(D, e.m || "নগদ"), a: num(e.a), rk: "kh", ref: e.id,
+      n: "খাতা: " + e.who + (e.n ? " — " + e.n : ""), branchId: branchOf(e)
+    };
+  }
+  function khataPartyNames(D, k) {
+    var set = {};
+    partyNames(k === "s" ? arr(D, "s") : arr(D, "p")).forEach(function (n) { set[n] = 1; });
+    arr(D, "khata").forEach(function (e) { if (e.k === k && e.who) set[e.who] = 1; });
+    arr(D, "parties").forEach(function (p) { if (p.name) set[p.name] = 1; });
+    return Object.keys(set);
+  }
+  function buildKhataEntry(D, input, opts) {
+    opts = opts || {};
+    var k = input.k === "p" ? "p" : "s";
+    var dir = input.dir === "receive" ? "receive" : "give";
+    var who = canon(input.who || "", khataPartyNames(D, k));
+    var entry = {
+      id: opts.id || uid(), d: input.d || todayStr(), k: k, who: who,
+      ph: nm(input.ph || ""), dir: dir, a: num(input.a), n: nm(input.n || ""),
+      m: mediumKey(D, input.m || "নগদ"), photo: input.photo || "",
+      branchId: input.branchId || MAIN_BRANCH, txId: ""
+    };
+    var tx = khataCashTx(D, entry);
+    if (tx) entry.txId = tx.id;
+    D.khata = arr(D, "khata"); D.khata.push(entry);
+    if (tx) { D.t = arr(D, "t"); D.t.push(tx); }
+    return { entry: entry, tx: tx };
+  }
+  function applyKhataEdit(D, entry, input) {
+    var removedTx = null;
+    if (entry.txId) {
+      var ti = arr(D, "t").findIndex(function (x) { return x.id === entry.txId; });
+      if (ti >= 0) { removedTx = D.t[ti]; D.t.splice(ti, 1); }
+    }
+    entry.d = input.d || entry.d;
+    entry.dir = input.dir === "receive" ? "receive" : "give";
+    entry.a = num(input.a);
+    entry.n = nm(input.n || "");
+    if (input.ph !== undefined) entry.ph = nm(input.ph || "");
+    if (input.m !== undefined) entry.m = mediumKey(D, input.m || "নগদ");
+    if (input.photo !== undefined) entry.photo = input.photo || "";
+    if (input.branchId) entry.branchId = input.branchId;
+    var tx = khataCashTx(D, entry);
+    entry.txId = tx ? tx.id : "";
+    if (tx) D.t.push(tx);
+    return { removedTx: removedTx, tx: tx };
+  }
+  function khataMessage(D, entry, newBalance) {
+    var shop = shopInfo(D), S = settingsOf(D);
+    var what = entry.k === "s"
+      ? (entry.dir === "give" ? "বাকি দিলাম" : "টাকা পেলাম")
+      : (entry.dir === "receive" ? "মাল/বাকি নিলাম" : "পরিশোধ দিলাম");
+    var balTxt = entry.k === "s"
+      ? (newBalance >= 0 ? "আপনার বর্তমান পাবো " + fmtMoney(newBalance, S) : "আপনার অগ্রিম জমা " + fmtMoney(-newBalance, S))
+      : (newBalance >= 0 ? "আপনার বর্তমান পাবেন (আমাদের দেনা) " + fmtMoney(newBalance, S) : "আমাদের অগ্রিম জমা " + fmtMoney(-newBalance, S));
+    var lines = [
+      "আসসালামু আলাইকুম " + entry.who + ",",
+      shop.name + " থেকে: " + entry.d + " তারিখে " + what + " " + fmtMoney(entry.a, S) + (entry.n ? " (" + entry.n + ")" : "") + "।",
+      balTxt + "।",
+      "ধন্যবাদ।"
+    ];
+    if (shop.ph) lines.push("যোগাযোগ: " + shop.ph);
+    return lines.join("\n");
+  }
+  /* শাখার রেকর্ড-সংখ্যা (ডিলিট সুরক্ষার জন্য) ও পক্ষ-সংখ্যা */
+  var BRANCH_COUNT_KEYS = ["p", "s", "e", "t", "r", "a", "f", "n", "x", "quotations", "challans", "purchaseOrders", "stockCounts", "webOrders", "cheques", "payroll", "khata", "notes", "employees"];
+  function branchRecordCount(D, branchId) {
+    var total = 0, byKind = {};
+    BRANCH_COUNT_KEYS.forEach(function (k) {
+      var c = arr(D, k).filter(function (o) { return branchOf(o) === branchId; }).length;
+      if (c) { byKind[k] = c; total += c; }
+    });
+    var tr = arr(D, "transfers").filter(function (o) { return o.from === branchId || o.to === branchId; }).length;
+    if (tr) { byKind.transfers = tr; total += tr; }
+    return { total: total, byKind: byKind };
+  }
+  function branchPartyCounts(D, branchId) {
+    function distinct(list, kind) {
+      var set = {};
+      list.forEach(function (o) { if (o.who && branchOf(o) === branchId) set[nk(o.who)] = 1; });
+      arr(D, "khata").forEach(function (o) { if (o.k === kind && o.who && branchOf(o) === branchId) set[nk(o.who)] = 1; });
+      return Object.keys(set).length;
+    }
+    return { customers: distinct(arr(D, "s"), "s"), suppliers: distinct(arr(D, "p"), "p") };
+  }
+  function primaryBranchId(D) {
+    var b = branchesOf(D).find(function (x) { return x.main; });
+    return b ? b.id : MAIN_BRANCH;
+  }
+
+  /* ======================================================================
+   * calc() — পুরনো হিসাব হুবহু + শাখাভিত্তিক ভাগ
+   * opts: {from, to, branchId}
+   *  - from/to শুধু rq/rv/cogs/gp-কে প্রভাবিত করে (পুরনো inR-এর মতো)।
+   *  - avg সবসময় সর্বকালীন বৈশ্বিক (সব শাখা মিলিয়ে) — পুরনো আচরণ।
+   *  - branchId দিলে rq/rv ওই শাখার বিক্রয়/রিটার্নে সীমিত; left/val
+   *    শাখার স্টক (avg বৈশ্বিক)। branchId ছাড়া ফল পুরনো calc-এর সমান।
+   * প্রতিটা পণ্যের এন্ট্রিতে byBranch: {branchId:{bq,sq,xq,left,inTransit}}
+   * ==================================================================== */
+  function calc(D, opts) {
+    opts = opts || {};
+    var from = opts.from || "", to = opts.to || "", branchId = opts.branchId || null;
+    var m = {};
+    function g(i) {
+      if (!m[i]) m[i] = { bq: 0, bc: 0, sq: 0, rq: 0, rv: 0, xq: 0, avg: 0, left: 0, val: 0, cogs: 0, gp: 0, byBranch: {} };
+      return m[i];
+    }
+    function gb(o, b) {
+      if (!o.byBranch[b]) o.byBranch[b] = { bq: 0, sq: 0, xq: 0, trIn: 0, trOut: 0, left: 0, inTransit: 0 };
+      return o.byBranch[b];
+    }
+    /* ক্রয়: খরচ ও ডিসকাউন্ট লাইন-মূল্যের অনুপাতে (পুরনো সূত্র হুবহু) */
+    arr(D, "p").forEach(function (p) {
+      var t = tv(p), c = tc(p), tq = (p.items || []).reduce(function (a, x) { return a + num(x.q); }, 0);
+      (p.items || []).forEach(function (x) {
+        var o = g(x.i); o.bq += num(x.q);
+        o.bc += lv(x) * (t ? 1 - dc(p) / t : 1) + (t ? c * lv(x) / t : (tq ? c * num(x.q) / tq : 0));
+        gb(o, branchOf(p)).bq += num(x.q);
+      });
+    });
+    /* বিক্রয় */
+    arr(D, "s").forEach(function (s) {
+      var t = tv(s), f = t ? 1 - dc(s) / t : 1, inR = inRange(s.d, from, to), sb = branchOf(s);
+      (s.items || []).forEach(function (x) {
+        var o = g(x.i); o.sq += num(x.q); gb(o, sb).sq += num(x.q);
+        if (inR && (!branchId || sb === branchId)) { o.rq += num(x.q); o.rv += lv(x) * f; }
+      });
+    });
+    /* রিটার্ন: বিক্রয়-রিটার্ন sq কমায়; ক্রয়-রিটার্ন bq/bc কমায় (v-তে খরচ নেই — quirk হুবহু) */
+    arr(D, "r").forEach(function (r) {
+      var inR = inRange(r.d, from, to), rb = branchOf(r);
+      (r.items || []).forEach(function (x) {
+        var o = g(x.i);
+        if (r.k === "s") {
+          o.sq -= num(x.q); gb(o, rb).sq -= num(x.q);
+          if (inR && (!branchId || rb === branchId)) { o.rq -= num(x.q); o.rv -= num(x.v); }
+        } else {
+          o.bq -= num(x.q); o.bc -= num(x.v); gb(o, rb).bq -= num(x.q);
+        }
+      });
+    });
+    /* স্টক সমন্বয় */
+    arr(D, "a").forEach(function (a) { var o = g(a.i); o.xq += num(a.q); gb(o, branchOf(a)).xq += num(a.q); });
+    /* শাখা-পাঠানো (পণ্য): বৈশ্বিক স্টক বদলায় না; পথে থাকা মাল আলাদা */
+    arr(D, "transfers").forEach(function (tr) {
+      if (tr.kind !== "product" || tr.status === "cancelled") return;
+      var received = tr.status === "received" || !tr.status;
+      (tr.items || []).forEach(function (x) {
+        var o = g(x.i);
+        gb(o, tr.fromBranch || MAIN_BRANCH).trOut += num(x.q);
+        if (received) gb(o, tr.toBranch || MAIN_BRANCH).trIn += num(x.q);
+        else gb(o, tr.fromBranch || MAIN_BRANCH).inTransit += num(x.q);
+      });
+    });
+    Object.keys(m).forEach(function (name) {
+      var o = m[name];
+      o.avg = o.bq ? o.bc / o.bq : 0;
+      Object.keys(o.byBranch).forEach(function (b) {
+        var e = o.byBranch[b];
+        e.left = e.bq - e.sq - e.xq - e.trOut + e.trIn;
+      });
+      var globalLeft = o.bq - o.sq - o.xq;
+      if (branchId) {
+        var be = o.byBranch[branchId] || { left: 0, inTransit: 0 };
+        o.left = be.left; o.inTransit = be.inTransit || 0;
+      } else {
+        o.left = globalLeft;
+        o.inTransit = Object.keys(o.byBranch).reduce(function (a, b) { return a + (o.byBranch[b].inTransit || 0); }, 0);
+      }
+      o.globalLeft = globalLeft;
+      o.val = o.left * o.avg;
+      o.cogs = o.rq * o.avg;
+      o.gp = o.rv - o.cogs;
+    });
+    return m;
+  }
+  function saleCogs(s, m) { return (s.items || []).reduce(function (a, x) { return a + num(x.q) * (m[x.i] ? m[x.i].avg : 0); }, 0); }
+  function avgCost(D, product) { var m = calc(D); return m[product] ? m[product].avg : 0; }
+  /* calc-এর কী থেকে পণ্য খোঁজা: হুবহু নাম না মিললে nk-মিল (স্পেস/কেস উপেক্ষা) —
+   * পুরনো ডাটায় পণ্য-তালিকার নাম ও ইনভয়েজের নামে সামান্য ফারাক থাকলেও স্টক মেলে।
+   * হিসাবের সূত্র বদলায় না, শুধু খোঁজার পথ। */
+  function calcEntry(m, product) {
+    if (!m || !product) return null;
+    if (m[product]) return m[product];
+    var key = nk(product), found = null;
+    Object.keys(m).forEach(function (n) { if (!found && nk(n) === key) found = m[n]; });
+    return found;
+  }
+  function stockOf(D, product, branchId) {
+    var m = calc(D, branchId ? { branchId: branchId } : {});
+    var e = calcEntry(m, product);
+    return e ? e.left : 0;
+  }
+  function stockValTotal(D, branchId) {
+    var m = calc(D, branchId ? { branchId: branchId } : {});
+    return Object.keys(m).reduce(function (a, n) { return a + m[n].val; }, 0);
+  }
+  function inTransitOf(D, product) {
+    var m = calc(D);
+    if (product) return m[product] ? m[product].inTransit : 0;
+    return Object.keys(m).reduce(function (a, n) { return a + (m[n].inTransit || 0); }, 0);
+  }
+  /* ইনভয়েজ-লাভ (রিটার্ন বাদে) — পুরনো invH/তালিকার সূত্র */
+  function invoiceProfit(D, o, m) {
+    m = m || calc(D);
+    return st(o) + dlv(o) - retV(D, o) - (saleCogs(o, m) - retCg(D, o, m)) - tc(o);
+  }
+  /* বিক্রয় ইনভয়েজভিত্তিক আয়-ব্যয় (রিটার্ন বাদ নয়) — পুরনো salerep */
+  function saleReport(D, from, to, opts) {
+    opts = opts || {};
+    var m = calc(D, { from: from, to: to, branchId: opts.branchId });
+    var sales = arr(D, "s").filter(function (s) { return inRange(s.d, from, to) && (!opts.branchId || branchOf(s) === opts.branchId); });
+    var rows = sales.slice().sort(function (a, b) { return b.d.localeCompare(a.d); }).map(function (s) {
+      var a = st(s), cg = saleCogs(s, m), c = tc(s);
+      return { id: s.id, no: s.no, d: s.d, who: s.who || "", branchId: branchOf(s), income: a, dlv: dlv(s), cogs: cg, cost: c, totalCost: cg + c, profit: a - cg - c };
+    });
+    return {
+      rows: rows,
+      rev: rows.reduce(function (a, r) { return a + r.income; }, 0),
+      cogs: rows.reduce(function (a, r) { return a + r.cogs; }, 0),
+      sc: rows.reduce(function (a, r) { return a + r.cost; }, 0),
+      profit: rows.reduce(function (a, r) { return a + r.profit; }, 0)
+    };
+  }
+  /* ক্রয় ইনভয়েজভিত্তিক রিপোর্ট (বিক্রয় রিপোর্ট থেকে আলাদা) — পুরনো সূত্রই:
+   * পণ্য st, খরচ tc, মোট st+tc, পরিশোধিত paidOf, বকেয়া dueOfInvoice। */
+  function purchaseReport(D, from, to, opts) {
+    opts = opts || {};
+    var purs = arr(D, "p").filter(function (p) { return inRange(p.d, from, to) && (!opts.branchId || branchOf(p) === opts.branchId); });
+    var rows = purs.slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)) || String(b.no).localeCompare(String(a.no)); }).map(function (p) {
+      var items = st(p), costs = tc(p), ret = retV(D, p);
+      return {
+        id: p.id, no: p.no, d: p.d, who: p.who || "", ph: p.ph || "", branchId: branchOf(p),
+        items: items, costs: costs, total: items + costs, returns: ret,
+        paid: paidOf(D, p, "p"), due: dueOfInvoice(D, "p", p)
+      };
+    });
+    var rets2 = arr(D, "r").filter(function (r) { return r.k === "p" && inRange(r.d, from, to) && (!opts.branchId || branchOf(r) === opts.branchId); })
+      .slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)) || String(b.no).localeCompare(String(a.no)); })
+      .map(function (r) { return { id: r.id, no: r.no, d: r.d, who: r.who || "", ref: r.ref || "", refno: r.refno || "", value: (r.items || []).reduce(function (a, x) { return a + num(x.v); }, 0) }; });
+    return {
+      rows: rows, returns: rets2,
+      count: rows.length,
+      items: rows.reduce(function (a, r) { return a + r.items; }, 0),
+      costs: rows.reduce(function (a, r) { return a + r.costs; }, 0),
+      total: rows.reduce(function (a, r) { return a + r.total; }, 0),
+      returnsTotal: rets2.reduce(function (a, r) { return a + r.value; }, 0),
+      paid: rows.reduce(function (a, r) { return a + r.paid; }, 0),
+      due: rows.reduce(function (a, r) { return a + r.due; }, 0)
+    };
+  }
+  function productProfit(D, from, to, opts) {
+    opts = opts || {};
+    var m = calc(D, { from: from, to: to, branchId: opts.branchId });
+    var rows = Object.keys(m).sort().filter(function (n) { return m[n].rq > 0; }).map(function (n) {
+      var o = m[n], pr = prod(D, n);
+      return { name: n, unit: pr ? (pr.unit || "") : "", rq: o.rq, rv: o.rv, cogs: o.cogs, gp: o.gp, avg: o.avg, left: o.left, val: o.val, margin: o.rv ? o.gp / o.rv * 100 : 0 };
+    });
+    return rows;
+  }
+  function topProducts(D, from, to, opts) {
+    opts = opts || {};
+    var rows = productProfit(D, from, to, opts);
+    var by = opts.by === "gp" ? "gp" : (opts.by === "rv" ? "rv" : "rq");
+    rows.sort(function (a, b) { return b[by] - a[by]; });
+    return opts.limit ? rows.slice(0, opts.limit) : rows;
+  }
+
+  /* ======================================================================
+   * স্থায়ী সম্পদ ও অবচয় (লাইন 1112–1124 হুবহু)
+   * দৈনিক সরলরৈখিক, দুই প্রান্তসহ দিন, আয়ু round(বছর×365)
+   * ==================================================================== */
+  function aLife(a) { return Math.max(1, Math.round(num(a.life) * 365)); }
+  function aDay(a) { return (num(a.cost) - (num(a.salv) || 0)) / aLife(a); }
+  function aDep(a, f, t) {
+    var s = dn(a.d), last = s + aLife(a) - 1, e0 = a.st !== "on" && a.ed ? dn(a.ed) : Infinity;
+    var lo = Math.max(dn(f), s), hi = Math.min(dn(t), e0, last);
+    return hi >= lo ? (hi - lo + 1) * aDay(a) : 0;
+  }
+  function aAcc(a, t) { return aDep(a, a.d, t); }
+  function aBookAt(a, t) { return num(a.cost) - aAcc(a, t); }
+  function dispGL(a) { return (a.st === "sold" ? num(a.sp) || 0 : 0) - aBookAt(a, a.ed); }
+  function depRange(D, f, t, branchId) {
+    return arr(D, "x").filter(function (a) { return !branchId || branchOf(a) === branchId; })
+      .reduce(function (s, a) { return s + aDep(a, f, t); }, 0);
+  }
+  function dispRange(D, f, t, branchId) {
+    return arr(D, "x").filter(function (a) { return a.st !== "on" && a.ed && a.ed >= f && a.ed <= t && (!branchId || branchOf(a) === branchId); })
+      .reduce(function (s, a) { return s + dispGL(a); }, 0);
+  }
+  /* H.depreciation(asset, date): date পর্যন্ত অবচয়ের পূর্ণ ছবি */
+  function depreciation(asset, date) {
+    date = date || todayStr();
+    var acc = aAcc(asset, date), book = num(asset.cost) - acc, perDay = aDay(asset);
+    var out = {
+      lifeDays: aLife(asset), perDay: perDay, perWeek: perDay * 7, perMonth: perDay * 365 / 12,
+      accumulated: acc, book: book, cost: num(asset.cost), salv: num(asset.salv) || 0,
+      fullyDepreciated: book <= (num(asset.salv) || 0) + EPS.money,
+      gainLoss: asset.st !== "on" && asset.ed ? dispGL(asset) : 0
+    };
+    return out;
+  }
+  function assetSummary(D, date, branchId) {
+    date = date || todayStr();
+    var list = arr(D, "x").filter(function (a) { return !branchId || branchOf(a) === branchId; });
+    var on = list.filter(function (a) { return a.st === "on"; });
+    return {
+      cost: on.reduce(function (s, a) { return s + num(a.cost); }, 0),
+      accumulated: on.reduce(function (s, a) { return s + aAcc(a, date); }, 0),
+      book: on.reduce(function (s, a) { return s + num(a.cost) - aAcc(a, date); }, 0),
+      perDay: on.reduce(function (s, a) { return s + (aDep(a, date, date) > 0 ? aDay(a) : 0); }, 0),
+      assets: list.map(function (a) {
+        var asof = a.st === "on" ? date : a.ed, dep = depreciation(a, asof);
+        return { id: a.id, n: a.n, d: a.d, cost: num(a.cost), life: num(a.life), salv: num(a.salv) || 0, st: a.st, ed: a.ed || "", sp: num(a.sp) || 0, accumulated: dep.accumulated, book: a.st === "on" ? dep.book : 0, perDay: a.st === "on" && aDep(a, date, date) > 0 ? dep.perDay : 0, perWeek: dep.perWeek, perMonth: dep.perMonth, fullyDepreciated: dep.fullyDepreciated, gainLoss: dep.gainLoss, branchId: branchOf(a) };
+      })
+    };
+  }
+
+  /* ======================================================================
+   * লাভ-ক্ষতি (পুরনো render() হুবহু)
+   * dep আজ পর্যন্ত ক্যাপ; dg (সম্পদ বিক্রি) ক্যাপহীন — পুরনো আচরণ।
+   * dlv (নতুন ডেলিভারি চার্জ আয়) আলাদা লাইনে যোগ হয়; পুরনো ডাটায় 0।
+   * ==================================================================== */
+  function profitLoss(D, from, to, opts) {
+    opts = opts || {};
+    from = from || ""; to = to || "";
+    var today = opts.today || todayStr(), branchId = opts.branchId || null;
+    var m = calc(D, { from: from, to: to, branchId: branchId });
+    var names = Object.keys(m);
+    var bf = function (o) { return !branchId || branchOf(o) === branchId; };
+    var sales = arr(D, "s").filter(function (s) { return inRange(s.d, from, to) && bf(s); });
+    var purs = arr(D, "p").filter(function (p) { return inRange(p.d, from, to) && bf(p); });
+    var ex = arr(D, "e").filter(function (e) { return inRange(e.d, from, to) && bf(e); });
+    var sdc = sales.reduce(function (a, s) { return a + tdc(s); }, 0);
+    var rev = sales.reduce(function (a, s) { return a + st(s); }, 0);
+    var dlvIncome = sales.reduce(function (a, s) { return a + dlv(s); }, 0);
+    var revN = names.reduce(function (a, n) { return a + m[n].rv; }, 0);
+    var cogsN = names.reduce(function (a, n) { return a + m[n].cogs; }, 0);
+    function rsum(k) { return arr(D, "r").filter(function (r) { return r.k === k && inRange(r.d, from, to) && bf(r); }).reduce(function (a, r) { return a + (r.items || []).reduce(function (b, x) { return b + num(x.v); }, 0); }, 0); }
+    var srv = rsum("s"), prv = rsum("p");
+    var loss = arr(D, "a").filter(function (a) { return inRange(a.d, from, to) && bf(a); }).reduce(function (s, a) { return s + num(a.q) * (m[a.i] ? m[a.i].avg : 0); }, 0);
+    var rf = from || "1900-01-01", rt = to && to < today ? to : today;
+    var dep = depRange(D, rf, rt, branchId), dg = dispRange(D, rf, to || "2999-12-31", branchId);
+    var gp = revN - cogsN;
+    var sc = sales.reduce(function (a, s) { return a + tc(s); }, 0);
+    var exTot = ex.reduce(function (a, e) { return a + num(e.a); }, 0);
+    var byCat = {}; ex.forEach(function (e) { byCat[e.c] = (byCat[e.c] || 0) + num(e.a); });
+    var net = gp + dlvIncome - loss - sc - exTot - dep + dg;
+    var pItems = purs.reduce(function (a, p) { return a + st(p); }, 0) - prv;
+    var pCosts = purs.reduce(function (a, p) { return a + tc(p); }, 0);
+    var stockVal = names.reduce(function (a, n) { return a + m[n].val; }, 0);
+    var sr = saleReport(D, from, to, { branchId: branchId });
+    return {
+      from: from, to: to, branchId: branchId,
+      rev: rev, sdc: sdc, revN: revN, cogsN: cogsN, srv: srv, prv: prv,
+      gp: gp, dlvIncome: dlvIncome, loss: loss, sc: sc, exTot: exTot, byCat: byCat,
+      dep: dep, dg: dg, net: net,
+      pItems: pItems, pCosts: pCosts, purchasesTotal: pItems + pCosts, stockVal: stockVal,
+      saleRep: sr, products: productProfit(D, from, to, { branchId: branchId }),
+      purchases: purs.slice().sort(function (a, b) { return b.d.localeCompare(a.d); }).map(function (p) {
+        return { id: p.id, no: p.no, d: p.d, who: p.who || "", items: st(p), costs: tc(p), total: st(p) + tc(p) };
+      }),
+      returns: arr(D, "r").filter(function (r) { return inRange(r.d, from, to) && bf(r); })
+        .slice().sort(function (a, b) { return b.d.localeCompare(a.d) || String(b.no).localeCompare(String(a.no)); })
+        .map(function (r) { return { id: r.id, no: r.no, d: r.d, k: r.k, refno: r.refno, who: r.who || "", value: (r.items || []).reduce(function (a, x) { return a + num(x.v); }, 0) }; })
+    };
+  }
+  /* মাসভিত্তিক তুলনা — পুরনো renderMore-এর monthly হুবহু */
+  function monthlyComparison(D, from, to, opts) {
+    opts = opts || {};
+    var today = opts.today || todayStr(), branchId = opts.branchId || null;
+    var m = calc(D, { branchId: branchId }), bf = function (o) { return !branchId || branchOf(o) === branchId; };
+    var mm = {};
+    function gm(d) { var k = monthOf(d); if (!mm[k]) mm[k] = { month: k, rev: 0, cg: 0, loss: 0, sc: 0, ex: 0, dep: 0, dg: 0, dlv: 0 }; return mm[k]; }
+    arr(D, "s").filter(bf).forEach(function (s) { var e = gm(s.d); e.rev += st(s); e.cg += saleCogs(s, m); e.sc += tc(s); e.dlv += dlv(s); });
+    arr(D, "r").filter(function (r) { return r.k === "s" && bf(r); }).forEach(function (r) {
+      var e = gm(r.d);
+      e.rev -= (r.items || []).reduce(function (x, y) { return x + num(y.v); }, 0);
+      e.cg -= (r.items || []).reduce(function (x, y) { return x + num(y.q) * (m[y.i] ? m[y.i].avg : 0); }, 0);
+    });
+    arr(D, "a").filter(bf).forEach(function (x) { gm(x.d).loss += num(x.q) * (m[x.i] ? m[x.i].avg : 0); });
+    arr(D, "e").filter(bf).forEach(function (x) { gm(x.d).ex += num(x.a); });
+    arr(D, "x").filter(bf).forEach(function (a) {
+      for (var mo = monthOf(a.d), g = 0; mo <= monthOf(today) && g < 600; mo = nextM(mo), g++) {
+        var ms = mo + "-01", me = monthEnd(mo);
+        gm(ms).dep += aDep(a, ms, me > today ? today : me);
+      }
+      if (a.st !== "on" && a.ed) gm(a.ed).dg += dispGL(a);
+    });
+    var prev = null;
+    return Object.keys(mm).sort().filter(function (k) { return (!from || k >= monthOf(from)) && (!to || k <= monthOf(to)); }).map(function (k) {
+      var e = mm[k], net = e.rev + e.dlv - e.cg - e.loss - e.sc - e.ex - e.dep + e.dg, gp = e.rev - e.cg;
+      var delta = prev === null ? null : net - prev; prev = net;
+      return { month: k, rev: e.rev, dlv: e.dlv, cg: e.cg, gp: gp, loss: e.loss, sc: e.sc, ex: e.ex, dep: e.dep, dg: e.dg, depNet: e.dep - e.dg, net: net, delta: delta };
+    });
+  }
+
+  /* ======================================================================
+   * ব্যবসার অবস্থা (পুরনো renderMoney 1202 হুবহু)
+   * date না দিলে আজকের অবস্থা (পুরনো আচরণ: সব ব্যালেন্স/বকেয়া সর্বকালীন,
+   * সম্পদের মূল্য আজকে)। date অতীতের হলে ওই তারিখ পর্যন্ত হিসাব
+   * (ঐতিহাসিক অবস্থা — বছর-শেষের জন্য)।
+   * ==================================================================== */
+  function businessPosition(D, date, opts) {
+    opts = opts || {};
+    var today = opts.today || todayStr(), branchId = opts.branchId || null;
+    var historical = date && date < today;
+    var asOf = date || today;
+    var m, balances, tot, rc, py, stockV, assetV, inv, dr, ln, lr;
+    if (!historical) {
+      m = calc(D, branchId ? { branchId: branchId } : {});
+      var bs = allBalances(D, branchId); tot = bs._total; balances = bs;
+      var dl = duesList(D, branchId); rc = dl.rc; py = dl.py;
+      stockV = Object.keys(m).reduce(function (a, n) { return a + m[n].val; }, 0);
+      assetV = arr(D, "x").filter(function (a) { return a.st === "on" && (!branchId || branchOf(a) === branchId); })
+        .reduce(function (s, a) { return s + num(a.cost) - aAcc(a, asOf); }, 0);
+      function S(rk) { return arr(D, "t").filter(function (t) { return t.rk === rk && (!branchId || branchOf(t) === branchId); }).reduce(function (a, t) { return a + num(t.a); }, 0); }
+      inv = S("inv"); dr = S("dr"); ln = S("loan"); lr = S("lr");
+    } else {
+      /* ঐতিহাসিক: asOf পর্যন্ত এন্ট্রি দিয়ে স্ন্যাপশট হিসাব */
+      var sub = snapshotData(D, asOf);
+      var pos = businessPosition(sub, asOf, { today: asOf, branchId: branchId });
+      pos.asOf = asOf; pos.historical = true;
+      return pos;
+    }
+    var na = tot + stockV + assetV + rc - py - (ln - lr), ni = inv - dr, res = na - ni;
+    return {
+      asOf: asOf, historical: false, branchId: branchId,
+      balances: balances, cashTotal: tot, stockVal: stockV, assetVal: assetV,
+      receivable: rc, payable: py,
+      investmentIn: inv, investmentOut: dr, netInvestment: ni,
+      loanIn: ln, loanOut: lr, loanOutstanding: ln - lr,
+      netAssets: na, result: res
+    };
+  }
+  /* নির্দিষ্ট তারিখ পর্যন্ত ডাটার স্ন্যাপশট (ঐতিহাসিক অবস্থা/বছর-শেষের জন্য) */
+  function snapshotData(D, asOf) {
+    var sub = emptyData();
+    ["p", "s", "e", "r", "a", "n", "x"].forEach(function (k) { sub[k] = arr(D, k).filter(function (o) { return !o.d || o.d <= asOf; }); });
+    sub.t = arr(D, "t").filter(function (t) { return t.d <= asOf; });
+    sub.x = sub.x.map(function (a) {
+      var c = clone(a);
+      if (c.st !== "on" && c.ed && c.ed > asOf) { c.st = "on"; delete c.ed; delete c.sp; delete c.sm; }
+      return c;
+    });
+    sub.h = arr(D, "h"); sub.k = arr(D, "k"); sub.f = arr(D, "f"); sub.g = arr(D, "g"); sub.u = arr(D, "u"); sub.l = arr(D, "l");
+    sub.branches = arr(D, "branches"); sub.transfers = arr(D, "transfers").filter(function (t) { return !t.d || t.d <= asOf; });
+    sub.khata = arr(D, "khata").filter(function (e) { return !e.d || e.d <= asOf; });
+    sub.notes = arr(D, "notes");
+    sub.settings = D.settings; sub.c = D.c;
+    return sub;
+  }
+
+  /* ======================================================================
+   * ক্যাশ ফ্লো (নতুন): D.t থেকে পরিসরের জমা/খরচ, ধরন ও মাধ্যম অনুযায়ী
+   * ==================================================================== */
+  var RK_LABEL = { s: "বিক্রয় প্রাপ্তি", sr: "বিক্রয় রিটার্ন ফেরত", p: "ক্রয় পরিশোধ", pr: "ক্রয় রিটার্ন ফেরত প্রাপ্তি", c: "বিক্রির খরচ", e: "খরচ পরিশোধ", o: "অন্য জমা/উত্তোলন/ট্রান্সফার", inv: "বিনিয়োগ গ্রহণ", dr: "বিনিয়োগ ফেরত/উত্তোলন", loan: "ঋণ গ্রহণ", lr: "ঋণ ফেরত", fa: "সম্পদ ক্রয়", fas: "সম্পদ বিক্রি", kh: "খাতা এন্ট্রি" };
+  function cashFlow(D, from, to, opts) {
+    opts = opts || {};
+    var branchId = opts.branchId || null, medium = opts.medium || null;
+    var mk = medium ? mediumKey(D, medium) : null;
+    function sel(t) { return (!branchId || branchOf(t) === branchId) && (!mk || t.m === mk); }
+    function sg(t) { return t.k === "in" ? num(t.a) : -num(t.a); }
+    var opening = from ? arr(D, "t").filter(function (t) { return sel(t) && t.d < from; }).reduce(function (a, t) { return a + sg(t); }, 0) : 0;
+    var rows = arr(D, "t").filter(function (t) { return sel(t) && inRange(t.d, from, to); });
+    var totalIn = 0, totalOut = 0, byKind = {}, byMedium = {};
+    rows.forEach(function (t) {
+      var a = num(t.a);
+      if (t.k === "in") totalIn += a; else totalOut += a;
+      var bk = byKind[t.rk] || (byKind[t.rk] = { rk: t.rk, label: RK_LABEL[t.rk] || t.rk, in: 0, out: 0, net: 0, count: 0 });
+      if (t.k === "in") bk.in += a; else bk.out += a; bk.net += sg(t); bk.count++;
+      var bm = byMedium[t.m] || (byMedium[t.m] = { medium: t.m, in: 0, out: 0, net: 0, opening: 0, closing: 0 });
+      if (t.k === "in") bm.in += a; else bm.out += a; bm.net += sg(t);
+    });
+    Object.keys(byMedium).forEach(function (md) {
+      byMedium[md].opening = from ? arr(D, "t").filter(function (t) { return sel(t) && t.m === md && t.d < from; }).reduce(function (a, t) { return a + sg(t); }, 0) : 0;
+      byMedium[md].closing = byMedium[md].opening + byMedium[md].net;
+    });
+    var operatingIn = 0, operatingOut = 0, investingIn = 0, investingOut = 0, financingIn = 0, financingOut = 0;
+    rows.forEach(function (t) {
+      var a = num(t.a), inn = t.k === "in";
+      if (["s", "pr"].indexOf(t.rk) >= 0) { if (inn) operatingIn += a; }
+      else if (["p", "sr", "c", "e"].indexOf(t.rk) >= 0) { if (!inn) operatingOut += a; }
+      else if (t.rk === "fas") investingIn += a;
+      else if (t.rk === "fa") investingOut += a;
+      else if (["inv", "loan"].indexOf(t.rk) >= 0) financingIn += a;
+      else if (["dr", "lr"].indexOf(t.rk) >= 0) financingOut += a;
+    });
+    return {
+      from: from || "", to: to || "", branchId: branchId, medium: medium,
+      opening: opening, totalIn: totalIn, totalOut: totalOut, net: totalIn - totalOut, closing: opening + totalIn - totalOut,
+      byKind: Object.keys(byKind).sort().map(function (k) { return byKind[k]; }),
+      byMedium: Object.keys(byMedium).sort().map(function (k) { return byMedium[k]; }),
+      operating: { in: operatingIn, out: operatingOut, net: operatingIn - operatingOut },
+      investing: { in: investingIn, out: investingOut, net: investingIn - investingOut },
+      financing: { in: financingIn, out: financingOut, net: financingIn - financingOut },
+      other: { net: (totalIn - totalOut) - (operatingIn - operatingOut) - (investingIn - investingOut) - (financingIn - financingOut) },
+      rows: rows.map(function (t) { return { id: t.id, d: t.d, k: t.k, m: t.m, a: num(t.a), rk: t.rk, ref: t.ref || "", n: t.n || "", branchId: branchOf(t) }; })
+    };
+  }
+
+  /* ======================================================================
+   * ঋণ ও বিনিয়োগ (পুরনো fundBal/fundApply হুবহু)
+   * ==================================================================== */
+  function fundBalance(D, pt, kind) {
+    function S(rk) { return arr(D, "t").filter(function (t) { return t.rk === rk && (t.pt || "") === (pt || ""); }).reduce(function (a, t) { return a + num(t.a); }, 0); }
+    return kind === "inv" ? S("inv") - S("dr") : S("loan") - S("lr");
+  }
+  function fundSummary(D) {
+    function S(pt, rk) { return arr(D, "t").filter(function (t) { return t.rk === rk && (t.pt || "") === pt; }).reduce(function (a, t) { return a + num(t.a); }, 0); }
+    function I(pt) { return arr(D, "n").filter(function (f) { return (f.pt || "") === pt; }).reduce(function (a, f) { return a + (num(f.int) || 0); }, 0); }
+    var pts = [""].concat(arr(D, "u").map(function (u) { return u.id; }));
+    var rows = pts.map(function (pt) {
+      var u = arr(D, "u").find(function (x) { return x.id === pt; });
+      var v = { pt: pt, name: u ? u.n : "মালিক (নিজে)", ph: u ? (u.ph || "") : "", invIn: S(pt, "inv"), invOut: S(pt, "dr"), loanIn: S(pt, "loan"), loanOut: S(pt, "lr"), interest: I(pt) };
+      v.invBalance = v.invIn - v.invOut; v.loanBalance = v.loanIn - v.loanOut;
+      return v;
+    }).filter(function (v) { return v.pt || v.invIn || v.invOut || v.loanIn || v.loanOut || v.interest; });
+    var tot = rows.reduce(function (a, v) {
+      a.invIn += v.invIn; a.invOut += v.invOut; a.invBalance += v.invBalance; a.loanIn += v.loanIn; a.loanOut += v.loanOut; a.loanBalance += v.loanBalance; a.interest += v.interest; return a;
+    }, { invIn: 0, invOut: 0, invBalance: 0, loanIn: 0, loanOut: 0, loanBalance: 0, interest: 0 });
+    return { rows: rows, total: tot };
+  }
+  function fundLedger(D, pt, from, to) {
+    pt = pt || "";
+    var u = arr(D, "u").find(function (x) { return x.id === pt; });
+    var LB = { inv: "বিনিয়োগ নিলাম", dr: "বিনিয়োগ ফেরত", loan: "ঋণ নিলাম", lr: "ঋণ ফেরত" }, ev = [];
+    arr(D, "t").filter(function (t) { return LB[t.rk] && (t.pt || "") === pt; }).forEach(function (t) { ev.push({ d: t.d, t: LB[t.rk], m: t.m, a: num(t.a), rk: t.rk, n: t.n || "" }); });
+    arr(D, "n").filter(function (f) { return (f.pt || "") === pt && num(f.int) > 0; }).forEach(function (f) { ev.push({ d: f.d, t: "সুদ/অতিরিক্ত দিলাম", m: f.m, a: num(f.int), rk: "i", n: "" }); });
+    ev.sort(function (a, b) { return a.d.localeCompare(b.d); });
+    var ib = 0, lb = 0;
+    function step(e) { if (e.rk === "inv") ib += e.a; else if (e.rk === "dr") ib -= e.a; else if (e.rk === "loan") lb += e.a; else if (e.rk === "lr") lb -= e.a; }
+    ev.filter(function (e) { return from && e.d < from; }).forEach(step);
+    var opening = { invBalance: ib, loanBalance: lb }, rows = [];
+    ev.filter(function (e) { return inRange(e.d, from, to); }).forEach(function (e) { step(e); rows.push({ d: e.d, t: e.t, m: e.m, a: e.a, rk: e.rk, invBalance: ib, loanBalance: lb }); });
+    return { pt: pt, name: u ? u.n : "মালিক (নিজে)", ph: u ? (u.ph || "") : "", ad: u ? (u.ad || "") : "", opening: opening, rows: rows, invBalance: ib, loanBalance: lb };
+  }
+
+  /* ======================================================================
+   * স্থায়ী খরচ (পুরনো fxPay/runAuto/fxOverdue হুবহু)
+   * ==================================================================== */
+  function fxPaidEntry(D, fxId, mon) { return arr(D, "e").find(function (x) { return x.fx === fxId && x.fm === mon; }) || null; }
+  function fxMonthStatus(D, mon, today) {
+    today = today || todayStr();
+    var pend = 0;
+    var rows = arr(D, "f").filter(function (t) { return t.on !== false && (t.from || mon) <= mon; }).map(function (t) {
+      var due = dueDate(t, mon), e = fxPaidEntry(D, t.id, mon), late = !e && due < today;
+      if (!e) pend += num(t.a);
+      return { id: t.id, c: t.c, n: t.n || "", amount: e ? num(e.a) : num(t.a), dueDate: due, paid: !!e, late: late, status: e ? "paid" : (late ? "overdue" : "pending"), medium: t.m, auto: !!t.auto, branchId: branchOf(t) };
+    });
+    return { month: mon, rows: rows, pendingTotal: pend };
+  }
+  function fxOverdue(D, today) {
+    today = today || todayStr();
+    var out = [], cm = monthOf(today);
+    arr(D, "f").filter(function (t) { return t.on !== false; }).forEach(function (t) {
+      for (var m = t.from || cm, g = 0; m <= cm && g < 60; m = nextM(m), g++) {
+        if (!fxPaidEntry(D, t.id, m) && dueDate(t, m) < today) out.push({ t: t, mon: m, dueDate: dueDate(t, m) });
+      }
+    });
+    return out;
+  }
+  /* runAuto-তে কোন কোন মাস তৈরি হবে (pure তালিকা; store প্রয়োগ করে) */
+  function runAutoList(D, today) {
+    today = today || todayStr();
+    var out = [], cm = monthOf(today);
+    arr(D, "f").filter(function (t) { return t.auto && t.on !== false; }).forEach(function (t) {
+      for (var m = t.from || cm, g = 0; m <= cm && g < 60; m = nextM(m), g++) {
+        var due = dueDate(t, m); if (due > today) break;
+        if (!arr(D, "e").some(function (x) { return x.id === IDS.fxExpense(t.id, m); })) out.push({ fx: t, mon: m, amount: num(t.a), medium: t.m, date: due });
+      }
+    });
+    return out;
+  }
+
+  /* ======================================================================
+   * ক্যাশ বুক (পুরনো renderMore হুবহু)
+   * ==================================================================== */
+  function cashBook(D, from, to, medium, opts) {
+    opts = opts || {};
+    var today = opts.today || todayStr();
+    from = from || today; to = to || from;
+    var branchId = opts.branchId || null;
+    var mk = medium && medium !== "সব" ? mediumKey(D, medium) : null;
+    function sel(x) { return (!mk || x.m === mk) && (!branchId || branchOf(x) === branchId); }
+    function sg(x) { return x.k === "in" ? num(x.a) : -num(x.a); }
+    var opening = arr(D, "t").filter(function (x) { return sel(x) && x.d < from; }).reduce(function (s, x) { return s + sg(x); }, 0);
+    var tr = arr(D, "t").filter(function (x) { return sel(x) && x.d >= from && x.d <= to; }).sort(function (x, y) { return x.d.localeCompare(y.d); });
+    var bl = opening, ti = 0, to2 = 0;
+    var rows = tr.map(function (x) {
+      bl += sg(x); if (x.k === "in") ti += num(x.a); else to2 += num(x.a);
+      return { id: x.id, d: x.d, m: x.m, n: x.n || "", rk: x.rk, in: x.k === "in" ? num(x.a) : 0, out: x.k === "out" ? num(x.a) : 0, balance: bl, branchId: branchOf(x) };
+    });
+    var byMedium = null;
+    if (!mk) {
+      byMedium = mediums(D).map(function (md) {
+        return { medium: md.label, closing: arr(D, "t").filter(function (x) { return x.m === md.label && x.d <= to && (!branchId || branchOf(x) === branchId); }).reduce(function (s, x) { return s + sg(x); }, 0) };
+      });
+    }
+    return { from: from, to: to, medium: medium || "সব", opening: opening, rows: rows, totalIn: ti, totalOut: to2, closing: bl, byMedium: byMedium };
+  }
+
+  /* ======================================================================
+   * ক্রেতা/সরবরাহকারী লেজার (পুরনো ledgerHTML হুবহু, নাম-ভিত্তিক)
+   * ==================================================================== */
+  function dueLabel(k, d, settings) {
+    return d >= 0 ? (k === "s" ? "পাওনা " : "দেনা ") + fmtMoney(d, settings) : (k === "s" ? "ফেরত দিতে হবে " : "ফেরত পাবেন ") + fmtMoney(-d, settings);
+  }
+  function partyLedger(D, k, name, from, to) {
+    var list = (k === "s" ? arr(D, "s") : arr(D, "p")).filter(function (o) { return nk(o.who || "") === nk(name); });
+    var khataList = khataEntries(D, k, name);
+    if (!list.length && !khataList.length) return null;
+    var ev = [];
+    list.forEach(function (o) {
+      var tot = k === "s" ? st(o) + dlv(o) : st(o) + tc(o);
+      ev.push({ d: o.d, o: 0, no: o.no, id: o.id, kind: "invoice", t: (k === "s" ? "বিক্রয়" : "ক্রয়") + " ইনভয়েজ", dr: tot, cr: 0 });
+      if (o.pm === undefined) ev.push({ d: o.d, o: 1, no: o.no, id: o.id, kind: "legacy", t: "আগের হিসাব (পরিশোধিত ধরা)", dr: 0, cr: tot });
+      arr(D, "r").filter(function (r) { return r.ref === o.id; }).forEach(function (r) { ev.push({ d: r.d, o: 2, no: r.no, id: o.id, kind: "return", t: "রিটার্ন", dr: 0, cr: (r.items || []).reduce(function (a, x) { return a + num(x.v); }, 0) }); });
+      arr(D, "t").filter(function (t) { return t.ref === o.id && (t.rk === k || t.rk === k + "r"); }).forEach(function (t) {
+        var nr = t.rk === k;
+        ev.push({ d: t.d, o: 3, no: o.no, id: o.id, kind: nr ? "pay" : "refund", t: (nr ? (k === "s" ? "টাকা প্রাপ্তি" : "পরিশোধ") : "ফেরত") + " (" + t.m + ")", dr: nr ? 0 : num(t.a), cr: nr ? num(t.a) : 0 });
+      });
+    });
+    khataList.forEach(function (e) {
+      var inc = khataSign(k, e.dir) > 0;
+      ev.push({ d: e.d, o: 4, no: "খাতা", id: e.id, kind: "khata", t: khataLabel(e), dr: inc ? num(e.a) : 0, cr: inc ? 0 : num(e.a) });
+    });
+    ev.sort(function (a, b) { return a.d.localeCompare(b.d) || a.o - b.o || String(a.no).localeCompare(String(b.no)); });
+    var bl = 0;
+    ev.filter(function (e) { return from && e.d < from; }).forEach(function (e) { bl += e.dr - e.cr; });
+    var opening = bl, rows = [];
+    ev.filter(function (e) { return inRange(e.d, from, to); }).forEach(function (e) { bl += e.dr - e.cr; rows.push({ d: e.d, no: e.no, id: e.id, kind: e.kind, t: e.t, dr: e.dr, cr: e.cr, balance: bl }); });
+    var ph = list.slice().reverse().find(function (o) { return o.ph; }), ad = list.slice().reverse().find(function (o) { return o.ad; });
+    if (!ph) ph = khataList.slice().reverse().find(function (e) { return e.ph; });
+    var dispName = list.length ? list[0].who : khataList[0].who;
+    return {
+      k: k, name: dispName, ph: ph ? ph.ph : "", ad: ad ? ad.ad : "",
+      opening: from ? opening : 0, hasOpening: !!from, rows: rows, balance: bl,
+      label: dueLabel(k, bl, settingsOf(D))
+    };
+  }
+  /* সবার বাকির সারাংশ (পুরনো lsum হুবহু) */
+  function partySummary(D, kind) {
+    var g = {};
+    [["s", arr(D, "s")], ["p", arr(D, "p")]].forEach(function (pair) {
+      var k = pair[0];
+      pair[1].forEach(function (o) {
+        if (!o.who) return;
+        var key = k + "|" + nk(o.who);
+        var e = g[key] || (g[key] = { k: k, n: o.who, ph: "", ad: "", due: 0, tot: 0, count: 0, lastDate: "" });
+        e.due += dueOfInvoice(D, k, o);
+        e.tot += (k === "s" ? st(o) + dlv(o) : st(o) + tc(o)) - retV(D, o);
+        if (o.ph) e.ph = o.ph;
+        if (o.ad) e.ad = o.ad;
+        e.count++; if (o.d > e.lastDate) e.lastDate = o.d;
+      });
+    });
+    khataPartyNets(D).forEach(function (pn) {
+      var key = pn.k + "|" + nk(pn.name);
+      var e = g[key] || (g[key] = { k: pn.k, n: pn.name, ph: "", ad: "", due: 0, tot: 0, count: 0, lastDate: "" });
+      e.due += pn.net;
+      e.tot += pn.gross;
+      if (pn.ph && !e.ph) e.ph = pn.ph;
+      e.count += pn.count;
+      if (pn.lastDate > e.lastDate) e.lastDate = pn.lastDate;
+    });
+    var rows = Object.keys(g).map(function (key) { return g[key]; });
+    if (kind) rows = rows.filter(function (e) { return e.k === kind; });
+    rows.sort(function (x, y) { return Math.abs(y.due) - Math.abs(x.due); });
+    return rows;
+  }
+
+  /* ======================================================================
+   * খরচের লেজার (পুরনো exEntries হুবহু)
+   * ==================================================================== */
+  function exEntries(D, f, t, opts) {
+    opts = opts || {};
+    var today = opts.today || todayStr(), branchId = opts.branchId || null;
+    var out = [];
+    function inr(d) { return d >= f && d <= t; }
+    function bf(o) { return !branchId || branchOf(o) === branchId; }
+    arr(D, "e").forEach(function (e) { if (inr(e.d) && bf(e)) out.push({ d: e.d, h: e.c || "(নাম নেই)", src: "সাধারণ খরচ", ref: "", det: e.n || "", a: num(e.a), kd: "g" }); });
+    arr(D, "p").forEach(function (p) { if (inr(p.d) && bf(p)) (p.costs || []).forEach(function (x) { out.push({ d: p.d, h: x.n || "(নাম নেই)", src: "ক্রয় ইনভয়েজ", ref: p.no, det: p.who || "", a: num(x.a), kd: "p" }); }); });
+    arr(D, "s").forEach(function (s) { if (inr(s.d) && bf(s)) (s.costs || []).forEach(function (x) { out.push({ d: s.d, h: x.n || "(নাম নেই)", src: "বিক্রয় ইনভয়েজ", ref: s.no, det: s.who || "", a: num(x.a), kd: "s" }); }); });
+    arr(D, "x").filter(bf).forEach(function (a) {
+      for (var m = f.slice(0, 7), g = 0; m <= t.slice(0, 7) && g < 600; m = nextM(m), g++) {
+        var ms = m + "-01", me = monthEnd(m), lo = ms > f ? ms : f, hi = me < t ? me : t;
+        var v = aDep(a, lo, hi > today ? today : hi);
+        if (v > EPS.due) out.push({ d: lo > a.d ? lo : a.d, h: DEPHEAD, src: "অবচয়", ref: "", det: a.n, a: v, kd: "d" });
+      }
+    });
+    return out.sort(function (x, y) { return x.d.localeCompare(y.d); });
+  }
+  function expenseLedger(D, f, t, opts) {
+    opts = opts || {};
+    var all = exEntries(D, f, t, opts);
+    var head = opts.head || "সব";
+    var L = head === "সব" ? all : all.filter(function (x) { return x.h === head; });
+    function sum(kds) { return L.filter(function (x) { return kds.indexOf(x.kd) >= 0; }).reduce(function (s, x) { return s + x.a; }, 0); }
+    var byHead = {};
+    L.forEach(function (x) { byHead[x.h] = (byHead[x.h] || 0) + x.a; });
+    var grp = opts.group || "none", groups = [];
+    if (grp !== "none") {
+      var G = {};
+      L.forEach(function (x) { var key = grp === "day" ? x.d : grp === "week" ? wkStart(x.d) : monthOf(x.d); G[key] = (G[key] || 0) + x.a; });
+      groups = Object.keys(G).sort().map(function (k) { return { key: k, label: grp === "week" ? k + " থেকে " + fmtD(dn(k) + 6) : k, total: G[k] }; });
+    }
+    return {
+      from: f, to: t, head: head, entries: L,
+      byKind: { g: sum("g"), s: sum("s"), p: sum("p"), d: sum("d") },
+      plTotal: sum("gsd"), total: sum("gspd"),
+      byHead: Object.keys(byHead).sort(function (a, b) { return byHead[b] - byHead[a]; }).map(function (k) { return { head: k, total: byHead[k] }; }),
+      groups: groups,
+      heads: Array.from(new Set(heads(D).concat(all.map(function (x) { return x.h; })))).sort()
+    };
+  }
+
+  /* ======================================================================
+   * স্টক রিপোর্ট ও চলাচল বিবরণী (পুরনো stockrep/stockDetail হুবহু)
+   * ==================================================================== */
+  function stockReport(D, branchId) {
+    var m = calc(D, branchId ? { branchId: branchId } : {});
+    var rows = Object.keys(m).sort().map(function (n) {
+      var o = m[n], pr = prod(D, n) || arr(D, "k").find(function (x) { return nk(x.n) === nk(n); }) || null;
+      return {
+        name: n, unit: pr ? (pr.unit || "") : "", bq: o.bq, sq: o.sq, xq: o.xq || 0,
+        left: o.left, avg: o.avg, val: o.val, inTransit: o.inTransit || 0,
+        min: pr ? num(pr.min) : 0, sp: pr ? num(pr.sp) : 0,
+        low: o.left <= 0 || !!(pr && num(pr.min) > 0 && o.left <= num(pr.min)),
+        byBranch: o.byBranch
+      };
+    });
+    return { rows: rows, totalVal: rows.reduce(function (a, r) { return a + r.val; }, 0) };
+  }
+  /* পণ্যের চলাচল বিবরণী — পুরনো stockDetail হুবহু (তারিখ, ইনভয়েজ নম্বর,
+   * পক্ষ, এসেছে/গেছে, একক দাম, চলমান স্টক) + সারিতে উৎস ইনভয়েজের id
+   * (চাপ দিলে ইনভয়েজ খোলার জন্য)। branchId অবজেক্ট আকারে এলেও চলবে
+   * ({branchId: x}) এবং পণ্যের নাম nk-মিলে খোঁজা হয় যাতে পুরনো ডাটায়
+   * নামের সামান্য ফারাক থাকলেও চলাচল দেখা যায়। হিসাবের সূত্র অপরিবর্তিত। */
+  function stockDetail(D, n, branchId) {
+    if (branchId && typeof branchId === "object") branchId = branchId.branchId || null;
+    var ev = [];
+    var key = nk(n);
+    function bf(o) { return !branchId || branchOf(o) === branchId; }
+    function isN(x) { return nk(x && x.i) === key; }
+    arr(D, "p").filter(bf).forEach(function (p) { (p.items || []).filter(isN).forEach(function (x) { ev.push({ d: p.d, t: 0, no: p.no, w: p.who || "", q: num(x.q), u: num(x.u), kind: "purchase", id: p.id, refKind: "p" }); }); });
+    arr(D, "s").filter(bf).forEach(function (s) { (s.items || []).filter(isN).forEach(function (x) { ev.push({ d: s.d, t: 1, no: s.no, w: s.who || "", q: num(x.q), u: num(x.u), kind: "sale", id: s.id, refKind: "s" }); }); });
+    arr(D, "r").filter(bf).forEach(function (r) { (r.items || []).filter(isN).forEach(function (x) { ev.push({ d: r.d, t: r.k === "s" ? 0 : 1, no: r.no, w: r.who || "", q: num(x.q), u: num(x.q) ? num(x.v) / num(x.q) : 0, kind: r.k === "s" ? "saleReturn" : "purchaseReturn", id: r.id, refKind: r.k === "s" ? "s" : "p", ref: r.ref || "", refno: r.refno || "" }); }); });
+    arr(D, "a").filter(function (a) { return nk(a.i) === key && bf(a); }).forEach(function (a) { ev.push({ d: a.d, t: 1, no: "সমন্বয়", w: a.n || "নষ্ট/হারানো", q: num(a.q), u: 0, kind: "adjustment", id: a.id, refKind: "a" }); });
+    arr(D, "transfers").forEach(function (tr) {
+      if (tr.kind !== "product" || tr.status === "cancelled") return;
+      (tr.items || []).filter(isN).forEach(function (x) {
+        if (!branchId || tr.fromBranch === branchId) ev.push({ d: tr.d, t: 1, no: tr.no || "পাঠানো", w: branchName(D, tr.toBranch) + "-এ পাঠানো", q: num(x.q), u: 0, kind: "transferOut", id: tr.id, refKind: "tr" });
+        if ((tr.status === "received" || !tr.status) && (!branchId || tr.toBranch === branchId)) ev.push({ d: tr.receivedDate || tr.d, t: 0, no: tr.no || "পাঠানো", w: branchName(D, tr.fromBranch) + " থেকে পাওয়া", q: num(x.q), u: 0, kind: "transferIn", id: tr.id, refKind: "tr" });
+      });
+    });
+    ev.sort(function (a, b) { return String(a.d || "").localeCompare(String(b.d || "")) || a.t - b.t || String(a.no).localeCompare(String(b.no)); });
+    var bal = 0, ti = 0, to2 = 0;
+    var rows = ev.map(function (e) {
+      if (e.t) { bal -= e.q; to2 += e.q; } else { bal += e.q; ti += e.q; }
+      return { d: e.d, no: e.no, w: e.w, kind: e.kind, inQ: e.t ? 0 : e.q, outQ: e.t ? e.q : 0, u: e.u, value: e.q * e.u, balance: bal, id: e.id || "", refKind: e.refKind || "", ref: e.ref || "", refno: e.refno || "" };
+    });
+    var pr = prod(D, n) || arr(D, "k").find(function (x) { return nk(x.n) === key; }) || null;
+    return { name: n, unit: pr ? (pr.unit || "") : "", rows: rows, totalIn: ti, totalOut: to2, left: ti - to2 };
+  }
+
+  /* ======================================================================
+   * রেকর্ড তৈরি/প্রয়োগ (পুরনো save-পথগুলোর যুক্তি, DOM ছাড়া)
+   * builder ফাংশন রেকর্ড বানিয়ে ফেরত দেয়; apply ফাংশন মেমরিতে D বদলায়।
+   * সেভ/Firestore সিঙ্ক store.js করবে (put/del দিয়ে)।
+   * ==================================================================== */
+  function buildTx(k, m, a, d, rk, ref, n, x) {
+    if (!(num(a) > 0)) return null; // পুরনো addTx: a<=0 হলে লেনদেন হয় না
+    var t = { id: uid(), d: d, k: k, m: m, a: num(a), rk: rk, ref: ref || "", n: n || "" };
+    if (x) Object.assign(t, x);
+    return t;
+  }
+  function addTx(D, k, m, a, d, rk, ref, n, x) {
+    var t = buildTx(k, m, a, d, rk, ref, n, x);
+    if (t) { if (x && x.branchId) t.branchId = x.branchId; D.t.push(t); }
+    return t;
+  }
+  function ensureHead(D, v) {
+    v = nm(v || ""); if (!v) return "";
+    var ex = heads(D).find(function (x) { return nk(x) === nk(v); });
+    if (ex) return ex;
+    var o = { id: uid(), n: v }; D.h.push(o); return v;
+  }
+  function seedHeads(D) {
+    var g0 = arr(D, "g")[0] || { id: "main" };
+    if (g0.seeded) return [];
+    var added = [];
+    EH.forEach(function (n, i) {
+      if (!arr(D, "h").some(function (x) { return nk(x.n) === nk(n); })) { var o = { id: IDS.headSeed(i), n: n }; D.h.push(o); added.push(o); }
+    });
+    if (!D.g.length) D.g = [{ id: "main" }];
+    D.g[0].seeded = 1;
+    return added;
+  }
+
+  /* ক্রয় ইনভয়েজ তৈরি (পুরনো savePurchase-এর নতুন-পথ) */
+  function buildPurchase(D, input, opts) {
+    opts = opts || {};
+    var items = cleanItems(input.items, D), costs = cleanCosts(input.costs);
+    var draft = { items: items, costs: costs };
+    var dcv = input.dc != null ? num(input.dc) : invoiceDiscount(input.dv, input.du === "%", tv(draft));
+    var po = {
+      id: input.id || uid(), no: input.no || nextNo(D, "p", opts.code || ""),
+      d: input.d || todayStr(), who: canon(input.who || "", partyNames(arr(D, "p"))),
+      ph: nm(input.ph || ""), ad: nm(input.ad || ""), items: items, costs: costs, pm: 1, dc: dcv,
+      branchId: input.branchId || MAIN_BRANCH
+    };
+    if (input.dueDate) po.dueDate = input.dueDate;
+    var txs = [];
+    var pay = Math.min(num(input.paid), st(po) + tc(po));
+    var tx = buildTx("out", mediumKey(D, input.pm || "নগদ"), pay, po.d, "p", po.id, po.no + " এর পরিশোধ", { branchId: po.branchId });
+    if (tx) txs.push(tx);
+    return { invoice: po, txs: txs };
+  }
+  /* বিক্রয় ইনভয়েজ তৈরি (পুরনো saveSale-এর নতুন-পথ; স্টক-গার্ড validateEntry-তে) */
+  function buildSale(D, input, opts) {
+    opts = opts || {};
+    var items = cleanItems(input.items, D), costs = cleanCosts(input.costs);
+    var draft = { items: items, costs: costs };
+    var dcv = input.dc != null ? num(input.dc) : invoiceDiscount(input.dv, input.du === "%", tv(draft));
+    var so = {
+      id: input.id || uid(), no: input.no || nextNo(D, "s", opts.code || ""),
+      d: input.d || todayStr(), who: canon(input.who || "", partyNames(arr(D, "s"))),
+      ph: nm(input.ph || ""), ad: nm(input.ad || ""), items: items, costs: costs, pm: 1, dc: dcv,
+      branchId: input.branchId || MAIN_BRANCH
+    };
+    if (num(input.dlv) > 0) so.dlv = num(input.dlv);
+    if (input.dueDate) so.dueDate = input.dueDate;
+    if (input.src) so.src = input.src;
+    if (input.webOrderId) so.webOrderId = input.webOrderId;
+    var txs = [];
+    var t1 = buildTx("in", mediumKey(D, input.spm || input.pm || "নগদ"), Math.min(num(input.paid), st(so) + dlv(so)), so.d, "s", so.id, so.no + " এর প্রাপ্তি", { branchId: so.branchId });
+    if (t1) txs.push(t1);
+    var t2 = buildTx("out", mediumKey(D, input.scm || "নগদ"), tc(so), so.d, "c", so.id, so.no + " এর বিক্রির খরচ", { branchId: so.branchId });
+    if (t2) txs.push(t2);
+    return { invoice: so, txs: txs };
+  }
+  /* বিক্রয় এডিটে বিক্রির-খরচ লেনদেন পুনঃতৈরি (পুরনো আচরণ) */
+  function rebuildSaleCostTx(D, o, medium) {
+    var removed = arr(D, "t").filter(function (t) { return t.ref === o.id && t.rk === "c"; });
+    D.t = D.t.filter(function (t) { return !(t.ref === o.id && t.rk === "c"); });
+    var tx = addTx(D, "out", mediumKey(D, medium || (removed[0] && removed[0].m) || "নগদ"), tc(o), o.d, "c", o.id, o.no + " এর বিক্রির খরচ", { branchId: branchOf(o) });
+    return { removed: removed, tx: tx };
+  }
+  /* পরবর্তী পেমেন্ট (পুরনো payDlg হুবহু) */
+  function buildPayment(D, k, o, input) {
+    input = input || {};
+    var due = dueOfInvoice(D, k, o), ad = Math.abs(due);
+    var inn = (k === "s") === (due > 0), rk = due > 0 ? k : k + "r";
+    var ttl = k === "s" ? (due > 0 ? "টাকা গ্রহণ" : "ক্রেতাকে ফেরত") : (due > 0 ? "টাকা পরিশোধ" : "সরবরাহকারীর কাছ থেকে ফেরত");
+    var a = Math.min(num(input.amount), ad);
+    var tx = buildTx(inn ? "in" : "out", mediumKey(D, input.medium || "নগদ"), a, input.d || todayStr(), rk, o.id, o.no + " — " + ttl, { branchId: branchOf(o) });
+    return { tx: tx, due: due, title: ttl, amount: a };
+  }
+  /* সাধারণ খরচ তৈরি (পুরনো esave হুবহু) */
+  function buildExpense(D, input) {
+    var eo = { id: input.id || uid(), d: input.d || todayStr(), c: input.c, n: nm(input.n || ""), a: num(input.a), branchId: input.branchId || MAIN_BRANCH };
+    var tx = buildTx("out", mediumKey(D, input.medium || "নগদ"), eo.a, eo.d, "e", eo.id, "খরচ: " + eo.c, { branchId: eo.branchId });
+    return { expense: eo, tx: tx };
+  }
+  /* খরচ এডিট (পুরনো editExp: e ও তার লেনদেন একসঙ্গে বদলায়) */
+  function editExpense(D, e, input) {
+    if (e.fn) return { ok: false, error: "এটি ঋণ-বিনিয়োগের সুদ। ঋণ-বিনিয়োগ ট্যাব থেকে বদলান।" };
+    var a = num(input.a); if (!(a > 0)) return { ok: false, error: "টাকার অঙ্ক দিন।" };
+    var before = clone(e);
+    e.d = input.d || e.d; e.c = input.c || e.c; e.a = a; e.n = nm(input.n || "");
+    var t = arr(D, "t").find(function (x) { return x.ref === e.id && x.rk === "e"; });
+    if (t) { t.a = a; t.d = e.d; if (input.medium) t.m = mediumKey(D, input.medium); t.n = "খরচ: " + e.c; }
+    return { ok: true, before: before, expense: e, tx: t || null };
+  }
+  /* লেনদেন এডিট (পুরনো editTx: শুধু তারিখ/টাকা/মাধ্যম/বিবরণ) */
+  function editTx(D, t, input) {
+    var a = num(input.a); if (!(a > 0)) return { ok: false, error: "টাকার অঙ্ক দিন।" };
+    var before = clone(t);
+    t.d = input.d || t.d; t.a = a; if (input.medium) t.m = mediumKey(D, input.medium); t.n = nm(input.n || "");
+    return { ok: true, before: before, tx: t };
+  }
+  function txEditable(t) {
+    return ((["inv", "dr", "o"].indexOf(t.rk) >= 0 && !t.ref) || ["s", "sr", "p", "pr"].indexOf(t.rk) >= 0);
+  }
+  /* ম্যানুয়াল লেনদেন (পুরনো tsave হুবহু) */
+  function buildManualTx(D, input) {
+    var a = num(input.amount), kind = input.kind, m = mediumKey(D, input.medium || "নগদ"), d = input.d || todayStr(), n = nm(input.n || "");
+    var branchId = input.branchId || MAIN_BRANCH;
+    if (!(a > 0)) return { txs: [], error: "টাকার অঙ্ক দিন।" };
+    if (kind === "tr") {
+      var to = mediumKey(D, input.to || "ব্যাংক");
+      if (to === m) return { txs: [], error: "দুটি আলাদা মাধ্যম বাছুন।" };
+      return { txs: [
+        buildTx("out", m, a, d, "o", "", "ট্রান্সফার → " + to + (n ? ": " + n : ""), { branchId: branchId }),
+        buildTx("in", to, a, d, "o", "", "ট্রান্সফার ← " + m + (n ? ": " + n : ""), { branchId: branchId })
+      ], warning: null };
+    }
+    var mp = { inv: ["in", "inv", "মালিকের বিনিয়োগ"], draw: ["out", "dr", "মালিকের উত্তোলন"], in: ["in", "o", "জমা"], out: ["out", "o", "উত্তোলন"] }[kind];
+    if (!mp) return { txs: [], error: "ধরন সঠিক নয়।" };
+    var warning = mp[0] === "out" && mediumBalance(D, m, branchId) < a ? "এই মাধ্যমে এখন " + fmtMoney(mediumBalance(D, m, branchId), settingsOf(D)) + " আছে।" : null;
+    return { txs: [buildTx(mp[0], m, a, d, mp[1], "", n || mp[2], { branchId: branchId })], warning: warning };
+  }
+  /* স্টক সমন্বয় তৈরি/এডিট গার্ড (পুরনো asave/editAdj) */
+  function buildAdjustment(D, input) {
+    var o = { id: input.id || uid(), d: input.d || todayStr(), i: input.i, q: num(input.q), n: nm(input.n || ""), branchId: input.branchId || MAIN_BRANCH };
+    if (input.sc) o.sc = input.sc;
+    return o;
+  }
+  function adjustmentGuard(D, i, q, editing) {
+    var m = calc(D), left = m[i] ? m[i].left : 0;
+    if (editing && editing.i === i) left += num(editing.q);
+    if (num(q) > left) return "স্টকে মাত্র " + fmtNum(left, settingsOf(D)) + " আছে।";
+    return "";
+  }
+  /* ইনভয়েজ এডিটের স্টক-গার্ড (পুরনো stockCheckEdit হুবহু) */
+  function stockCheckEdit(D, k, o, items) {
+    var m = calc(D), oldQ = {}, newQ = {}, bad = [];
+    (o.items || []).forEach(function (x) { oldQ[x.i] = (oldQ[x.i] || 0) + num(x.q); });
+    (items || []).forEach(function (x) { newQ[x.i] = (newQ[x.i] || 0) + num(x.q); });
+    var keys = {};
+    Object.keys(oldQ).forEach(function (i) { keys[i] = 1; }); Object.keys(newQ).forEach(function (i) { keys[i] = 1; });
+    Object.keys(keys).forEach(function (i) {
+      var oq = oldQ[i] || 0, nq = newQ[i] || 0, rq = retQ(D, o, i), left = m[i] ? m[i].left : 0;
+      if (nq < rq) bad.push(i + ": " + fmtNum(rq, settingsOf(D)) + " ফেরত দেওয়া আছে, তাই এর কম করা যাবে না");
+      var delta = k === "p" ? nq - oq : oq - nq;
+      if (left + delta < -EPS.stock) bad.push(i + ": স্টক ঋণাত্মক হয়ে যাবে (এখন " + fmtNum(left, settingsOf(D)) + ")");
+    });
+    return bad.join("; ");
+  }
+  function saleStockGuard(D, items, branchId) {
+    var m = calc(D, branchId ? { branchId: branchId } : {}), need = {};
+    (items || []).forEach(function (x) { need[x.i] = (need[x.i] || 0) + num(x.q); });
+    var bad = Object.keys(need).filter(function (i) { return !m[i] || need[i] > m[i].left; });
+    if (!bad.length) return "";
+    return "স্টক কম: " + bad.map(function (i) { return i + " (আছে " + fmtNum(m[i] ? m[i].left : 0, settingsOf(D)) + ")"; }).join(", ");
+  }
+
+  /* ---------------- রিটার্ন (পুরনো retDlg হুবহু) ---------------- */
+  function returnUnitValues(o) {
+    var t = tv(o), g = {};
+    (o.items || []).forEach(function (x) {
+      var e = g[x.i] || (g[x.i] = { q: 0, v: 0 });
+      e.q += num(x.q); e.v += lv(x) * (t ? 1 - dc(o) / t : 1);
+    });
+    Object.keys(g).forEach(function (i) { g[i].u = g[i].q ? g[i].v / g[i].q : 0; });
+    return g;
+  }
+  function returnRows(D, k, o, editingReturn) {
+    var m = calc(D), g = returnUnitValues(o);
+    function eq(i) { return editingReturn ? (editingReturn.items || []).filter(function (x) { return x.i === i; }).reduce(function (a, x) { return a + num(x.q); }, 0) : 0; }
+    return Object.keys(g).map(function (i) {
+      var e = g[i], done = retQ(D, o, i) - eq(i);
+      var mx = Math.max(0, Math.min(e.q - done, k === "p" ? (m[i] ? m[i].left : 0) + eq(i) : 1e12));
+      return { i: i, tot: e.q, done: done, mx: mx, u: e.u, q0: eq(i) };
+    });
+  }
+  function returnCash(D, k, o, V) {
+    var db = dueOfInvoice(D, k, o);
+    var credit = Math.min(V, Math.max(db, 0));
+    var need = round2(V - credit);
+    return { dueBefore: db, credit: credit, need: need };
+  }
+  function buildReturn(D, k, o, input, opts) {
+    opts = opts || {};
+    var rows = returnRows(D, k, o, input.editingReturn || null);
+    var byI = {}; rows.forEach(function (r) { byI[r.i] = r; });
+    var items = [];
+    (input.items || []).forEach(function (x) {
+      var r = byI[x.i]; if (!r) return;
+      var q = Math.min(r.mx, Math.max(0, num(x.q)));
+      if (q > 0) items.push({ i: x.i, q: q, v: round2(q * r.u) });
+    });
+    if (!items.length) return { ok: false, error: "কমপক্ষে একটি পণ্যের ফেরত পরিমাণ দিন।" };
+    var V = round2(items.reduce(function (a, x) { return a + x.q * byI[x.i].u; }, 0));
+    if (input.editingReturn) {
+      var er = input.editingReturn, before = clone(er);
+      er.items = items; er.d = input.d || er.d; er.note = nm(input.note || "");
+      return { ok: true, ret: er, before: before, tx: null, V: V, edited: true };
+    }
+    var cash = returnCash(D, k, o, V);
+    var ret = {
+      id: uid(), no: nextNo(D, k === "s" ? "sr" : "pr", opts.code || ""), k: k,
+      ref: o.id, refno: o.no, who: o.who || "", ph: o.ph || "", ad: o.ad || "",
+      d: input.d || todayStr(), note: nm(input.note || ""), items: items, branchId: branchOf(o)
+    };
+    var tx = buildTx(k === "s" ? "out" : "in", mediumKey(D, input.medium || "নগদ"),
+      Math.min(num(input.cash), cash.need), ret.d, k === "s" ? "sr" : "pr", o.id,
+      ret.no + (k === "s" ? " এর ফেরত টাকা" : " এর ফেরত প্রাপ্তি"), { rr: ret.id, branchId: ret.branchId });
+    return { ok: true, ret: ret, tx: tx, V: V, credit: cash.credit, need: cash.need, dueBefore: cash.dueBefore };
+  }
+
+  /* ---------------- fund প্রয়োগ (পুরনো fundApply: মুছে পুনরায় তৈরি) ---------------- */
+  function fundTxSet(D, f) {
+    var rk = { inv: "inv", loan: "loan", invr: "dr", loanr: "lr" }[f.ty];
+    var inn = f.ty === "inv" || f.ty === "loan";
+    var p = arr(D, "u").find(function (x) { return x.id === f.pt; }), pn = p ? p.n : "মালিক";
+    var txs = [], expense = null;
+    var t1 = buildTx(inn ? "in" : "out", mediumKey(D, f.m), num(f.a), f.d, rk, f.id, TYN[f.ty] + ": " + pn, { id: IDS.fundTx(f.id), pt: f.pt || "", branchId: branchOf(f) });
+    if (t1) txs.push(t1);
+    if (num(f.int) > 0) {
+      expense = { id: IDS.fundIntExpense(f.id), d: f.d, c: INTHEAD, n: "সুদ/অতিরিক্ত: " + pn, a: num(f.int), fn: f.id, branchId: branchOf(f) };
+      var t2 = buildTx("out", mediumKey(D, f.m), num(f.int), f.d, "e", expense.id, "সুদ/অতিরিক্ত: " + pn, { id: IDS.fundIntTx(f.id), branchId: branchOf(f) });
+      if (t2) txs.push(t2);
+    }
+    return { txs: txs, expense: expense, removeTxRefs: [f.id, IDS.fundIntExpense(f.id)], removeExpenseId: IDS.fundIntExpense(f.id) };
+  }
+  function applyFund(D, f) {
+    var set = fundTxSet(D, f);
+    var removedTx = arr(D, "t").filter(function (t) { return set.removeTxRefs.indexOf(t.ref) >= 0; });
+    D.t = D.t.filter(function (t) { return set.removeTxRefs.indexOf(t.ref) < 0; });
+    var removedExpense = null;
+    if (arr(D, "e").some(function (x) { return x.id === set.removeExpenseId; })) {
+      removedExpense = D.e.find(function (x) { return x.id === set.removeExpenseId; });
+      D.e = D.e.filter(function (x) { return x.id !== set.removeExpenseId; });
+    }
+    if (set.expense) { ensureHead(D, INTHEAD); D.e.push(set.expense); }
+    set.txs.forEach(function (t) { D.t.push(t); });
+    return { removedTx: removedTx, removedExpense: removedExpense, txs: set.txs, expense: set.expense };
+  }
+  /* সম্পদের লেনদেন (পুরনো assetTx: মুছে পুনরায় তৈরি) */
+  function assetTxSet(D, a) {
+    var txs = [];
+    var t1 = buildTx("out", mediumKey(D, a.m), num(a.cost), a.d, "fa", a.id, "স্থায়ী সম্পদ ক্রয়: " + a.n, { id: IDS.assetTx(a.id), branchId: branchOf(a) });
+    if (t1) txs.push(t1);
+    if (a.st === "sold" && num(a.sp) > 0) {
+      var t2 = buildTx("in", mediumKey(D, a.sm || a.m), num(a.sp), a.ed, "fas", a.id, "স্থায়ী সম্পদ বিক্রি: " + a.n, { id: IDS.assetSaleTx(a.id), branchId: branchOf(a) });
+      if (t2) txs.push(t2);
+    }
+    return txs;
+  }
+  function applyAssetTx(D, a) {
+    var removed = arr(D, "t").filter(function (t) { return t.ref === a.id; });
+    D.t = D.t.filter(function (t) { return t.ref !== a.id; });
+    var txs = assetTxSet(D, a);
+    txs.forEach(function (t) { D.t.push(t); });
+    return { removed: removed, txs: txs };
+  }
+  /* স্থায়ী খরচ পরিশোধ (পুরনো fxPay হুবহু) */
+  function fxPay(D, fx, mon, a, m, date) {
+    var id = IDS.fxExpense(fx.id, mon);
+    if (arr(D, "e").some(function (x) { return x.id === id; }) || !(num(a) > 0)) return null;
+    var e = { id: id, d: date, c: fx.c, n: fx.n || "স্থায়ী খরচ", a: num(a), fx: fx.id, fm: mon, branchId: branchOf(fx) };
+    D.e.push(e);
+    var tx = addTx(D, "out", mediumKey(D, m), num(a), date, "e", id, "খরচ: " + fx.c + " (" + mon + ")", { id: IDS.fxTx(fx.id, mon), branchId: e.branchId });
+    return { expense: e, tx: tx };
+  }
+  function runAuto(D, today) {
+    var created = [];
+    runAutoList(D, today).forEach(function (it) {
+      var r = fxPay(D, it.fx, it.mon, it.amount, it.medium, it.date);
+      if (r) created.push(r);
+    });
+    return created;
+  }
+
+  /* ======================================================================
+   * মোছার cascade (পুরনো delRec 1046 হুবহু + নতুন কালেকশন)
+   * ফেরত: {ok, error?, removed:[{k,id}], records:[{k,record}]}
+   * ==================================================================== */
+  function deleteRecord(D, k, id) {
+    var o = arr(D, k).find(function (x) { return x.id === id; });
+    if (k === "e" && o && o.fn) return { ok: false, error: "এটি ঋণ-বিনিয়োগের সুদ। ঋণ-বিনিয়োগ ট্যাব থেকে বদলান বা মুছুন।" };
+    if (k === "u" && arr(D, "n").some(function (f) { return f.pt === id; })) return { ok: false, error: "এই পক্ষের লেনদেন আছে, তাই মুছা যাবে না।" };
+    var removed = [], records = [];
+    function rm(kk, rec) { if (!rec) return; removed.push({ k: kk, id: rec.id }); records.push({ k: kk, record: rec }); }
+    /* নতুন কালেকশনের cascade */
+    if (k === "payroll" && o) {
+      var pe = arr(D, "e").find(function (x) { return x.id === IDS.payrollExpense(id); });
+      if (pe) { rm("e", pe); D.e = D.e.filter(function (x) { return x.id !== pe.id; }); }
+    }
+    if (k === "cheques" && o && o.txId) {
+      var ct = arr(D, "t").find(function (x) { return x.id === o.txId; });
+      if (ct) { rm("t", ct); D.t = D.t.filter(function (x) { return x.id !== ct.id; }); }
+    }
+    if (k === "transfers" && o) {
+      arr(D, "t").filter(function (t) { return t.tr === id; }).forEach(function (t) { rm("t", t); });
+      D.t = D.t.filter(function (t) { return t.tr !== id; });
+    }
+    if (k === "stockCounts" && o) {
+      arr(D, "a").filter(function (a) { return a.sc === id; }).forEach(function (a) { rm("a", a); });
+      D.a = D.a.filter(function (a) { return a.sc !== id; });
+    }
+    if (k === "employees" && o && arr(D, "payroll").some(function (p) { return p.employeeId === id; })) {
+      return { ok: false, error: "এই কর্মচারীর বেতনের রেকর্ড আছে, তাই মুছা যাবে না।" };
+    }
+    /* পুরনো cascade */
+    var rs = k === "r" ? [id] : arr(D, "r").filter(function (r) { return r.ref === id; }).map(function (r) { return r.id; });
+    rs.forEach(function (x) { var rec = arr(D, "r").find(function (r) { return r.id === x; }); if (rec) rm("r", rec); });
+    D.r = arr(D, "r").filter(function (r) { return rs.indexOf(r.id) < 0; });
+    var fi = IDS.fundIntExpense(id);
+    var tx = arr(D, "t").filter(function (t) { return t.ref === id || t.ref === fi || rs.indexOf(t.rr) >= 0; });
+    tx.forEach(function (t) { rm("t", t); });
+    D.t = arr(D, "t").filter(function (t) { return tx.indexOf(t) < 0; });
+    if (k === "n" && arr(D, "e").some(function (x) { return x.id === fi; })) {
+      rm("e", D.e.find(function (x) { return x.id === fi; }));
+      D.e = D.e.filter(function (x) { return x.id !== fi; });
+    }
+    if (k === "payroll") { /* বেতনের লেনদেন ref=pr_<id> উপরের fi-প্যাটার্নে পড়ে না; আলাদা করে */
+      var ptx = arr(D, "t").filter(function (t) { return t.id === IDS.payrollTx(id); });
+      ptx.forEach(function (t) { rm("t", t); });
+      D.t = D.t.filter(function (t) { return t.id !== IDS.payrollTx(id); });
+    }
+    if (k !== "r" && Array.isArray(D[k])) {
+      if (o) rm(k, o);
+      D[k] = D[k].filter(function (x) { return x.id !== id; });
+    }
+    return { ok: true, removed: removed, records: records, record: o || null };
+  }
+
+  /* ======================================================================
+   * নাম বদল (পুরনো renameProduct/renameHead + নতুন কালেকশনে cascade)
+   * ==================================================================== */
+  function renameProduct(D, old, nw, opts) {
+    opts = opts || {};
+    var ex = prodNames(D).find(function (x) { return nk(x) === nk(nw) && x !== old; });
+    var tgt = ex || nm(nw);
+    if (ex && !opts.confirmMerge) return { ok: false, needsConfirm: true, target: ex, error: "\"" + ex + "\" নামে পণ্য আছে। দুটি এক হয়ে যাবে (স্টক ও ইনভয়েজ মিলে যাবে)।" };
+    var changed = [];
+    function touch(kk, rec) { changed.push({ k: kk, record: rec }); }
+    [["p", arr(D, "p")], ["s", arr(D, "s")], ["r", arr(D, "r")], ["quotations", arr(D, "quotations")], ["challans", arr(D, "challans")], ["purchaseOrders", arr(D, "purchaseOrders")], ["transfers", arr(D, "transfers")], ["webOrders", arr(D, "webOrders")]].forEach(function (pair) {
+      pair[1].forEach(function (o) {
+        var c = 0;
+        (o.items || []).forEach(function (x) { if (x.i === old) { x.i = tgt; c = 1; } });
+        if (c) touch(pair[0], o);
+      });
+    });
+    arr(D, "a").forEach(function (a) { if (a.i === old) { a.i = tgt; touch("a", a); } });
+    arr(D, "stockCounts").forEach(function (sc) {
+      var c = 0;
+      (sc.lines || []).forEach(function (l) { if (l.i === old) { l.i = tgt; c = 1; } });
+      if (c) touch("stockCounts", sc);
+    });
+    return { ok: true, target: tgt, merged: !!ex, changed: changed };
+  }
+  function renameHead(D, old, nw, opts) {
+    opts = opts || {};
+    var ex = heads(D).find(function (x) { return nk(x) === nk(nw) && x !== old; });
+    var tgt = ex || nm(nw);
+    if (ex && !opts.confirmMerge) return { ok: false, needsConfirm: true, target: ex, error: "\"" + ex + "\" নামে খাত আছে। দুটি এক হয়ে যাবে।" };
+    var changed = [], removedHeads = [];
+    arr(D, "e").forEach(function (e) { if (e.c === old) { e.c = tgt; changed.push({ k: "e", record: e }); } });
+    ["p", "s"].forEach(function (kk) {
+      arr(D, kk).forEach(function (o) { var c = 0; (o.costs || []).forEach(function (x) { if (x.n === old) { x.n = tgt; c = 1; } }); if (c) changed.push({ k: kk, record: o }); });
+    });
+    arr(D, "f").forEach(function (f) { if (f.c === old) { f.c = tgt; changed.push({ k: "f", record: f }); } });
+    var rec = arr(D, "h").find(function (x) { return x.n === old; });
+    if (rec) {
+      if (ex) { D.h = D.h.filter(function (x) { return x !== rec; }); removedHeads.push(rec); }
+      else { rec.n = tgt; changed.push({ k: "h", record: rec }); }
+    } else if (!ex) {
+      var nh = { id: uid(), n: tgt }; D.h.push(nh); changed.push({ k: "h", record: nh });
+    }
+    return { ok: true, target: tgt, merged: !!ex, changed: changed, removedHeads: removedHeads };
+  }
+  function headUsed(D, n) {
+    return arr(D, "e").some(function (e) { return e.c === n; }) ||
+      ["p", "s"].some(function (k) { return arr(D, k).some(function (o) { return (o.costs || []).some(function (x) { return x.n === n; }); }); }) ||
+      arr(D, "f").some(function (f) { return f.c === n; });
+  }
+  function productUsed(D, n) {
+    return arr(D, "p").some(function (p) { return (p.items || []).some(function (x) { return x.i === n; }); }) ||
+      arr(D, "s").some(function (s) { return (s.items || []).some(function (x) { return x.i === n; }); });
+  }
+
+  /* ---------------- ইতিহাসের snapshot (পুরনো snapOf হুবহু) ---------------- */
+  function snapOf(D, k, o) {
+    var S = settingsOf(D);
+    function N(n) { return fmtNum(n, S); }
+    function it(a) { return (a || []).map(function (x) { return x.i + "×" + N(x.q) + "@" + N(x.u) + (x.d ? "(−" + N(x.d) + ")" : ""); }).join("; "); }
+    function cs(a) { return (a || []).map(function (x) { return (x.n || "?") + ":" + N(x.a); }).join("; "); }
+    if (k === "p" || k === "s") return { "তারিখ": o.d, "পক্ষ": o.who || "", "মোবাইল": o.ph || "", "ঠিকানা": o.ad || "", "পণ্য": it(o.items), "খরচ": cs(o.costs), "ইনভয়েজ ডিসকাউন্ট": N(o.dc || 0) };
+    if (k === "e") return { "তারিখ": o.d, "খাত": o.c, "বিবরণ": o.n || "", "টাকা": N(o.a) };
+    if (k === "t") return { "তারিখ": o.d, "মাধ্যম": o.m, "টাকা": N(o.a), "বিবরণ": o.n || "" };
+    if (k === "r") return { "তারিখ": o.d, "পণ্য": (o.items || []).map(function (x) { return x.i + "×" + N(x.q); }).join("; "), "কারণ": o.note || "" };
+    if (k === "a") return { "তারিখ": o.d, "পণ্য": o.i, "পরিমাণ": N(o.q), "বিবরণ": o.n || "" };
+    if (k === "f") return { "খাত": o.c, "টাকা": N(o.a), "প্রতি মাসের": String(o.day), "মাধ্যম": o.m, "বিবরণ": o.n || "", "অটো": o.auto ? "হ্যাঁ" : "না" };
+    if (k === "k") return { "নাম": o.n, "একক": o.unit || "", "বিক্রয় মূল্য": N(o.sp || 0), "কম স্টকের সীমা": N(o.min || 0) };
+    if (k === "n") return { "তারিখ": o.d, "ধরন": TYN[o.ty], "টাকা": N(o.a), "সুদ/অতিরিক্ত": N(o.int || 0), "মাধ্যম": o.m, "বিবরণ": o.n || "" };
+    if (k === "u") return { "নাম": o.n, "মোবাইল": o.ph || "", "ঠিকানা": o.ad || "" };
+    if (k === "x") return { "নাম": o.n, "কেনার তারিখ": o.d, "দাম": N(o.cost), "আয়ুষ্কাল (বছর)": String(o.life), "অবশিষ্ট মূল্য": N(o.salv || 0), "অবস্থা": o.st === "on" ? "চালু" : o.st === "sold" ? "বিক্রি" : "বাতিল" };
+    if (k === "khata") return { "তারিখ": o.d, "পক্ষ": o.who || "", "ধরন": o.k === "s" ? (o.dir === "give" ? "দিলাম/বেচা" : "পেলাম") : (o.dir === "receive" ? "পেলাম" : "দিলাম/পরিশোধ"), "টাকা": N(o.a), "মাধ্যম": o.m || "", "বিবরণ": o.n || "", "ছবি": o.photo ? "আছে" : "নেই" };
+    if (k === "notes") return { "তারিখ": o.d, "শিরোনাম": o.title || "", "নোট": o.text || "" };
+    return { "তথ্য": JSON.stringify(o) };
+  }
+  function refOf(k, o) { if (k === "khata") return (o && o.who) || ""; if (k === "notes") return (o && (o.title || o.d)) || ""; return (o && (o.no || o.n || o.c || o.i || o.d)) || ""; }
+  function diffSnap(D, k, before, after) {
+    var sb = snapOf(D, k, before), sa = snapOf(D, k, after), ch = [];
+    Object.keys(sa).forEach(function (f) { if (sb[f] !== sa[f]) ch.push([f, sb[f], sa[f]]); });
+    return ch;
+  }
+
+  /* ======================================================================
+   * সার্চ: পক্ষ (মোবাইল + নাম), বিল নম্বর, গ্লোবাল (পুরনো gSearch ভিত্তি)
+   * লেজার-গ্রুপিং নাম-ভিত্তিকই থাকে; মোবাইল শুধু খোঁজার জন্য।
+   * ==================================================================== */
+  function searchParties(D, query, opts) {
+    opts = opts || {};
+    var q = nz(query).trim();
+    var qPhone = normPhone(query);
+    var qWords = q.split(/\s+/).filter(Boolean);
+    var rows = partySummary(D, opts.kind || null).map(function (e) {
+      return { k: e.k, kind: e.k === "s" ? "customer" : "supplier", name: e.n, ph: e.ph, ad: e.ad, due: e.due, total: e.tot, count: e.count, lastDate: e.lastDate, source: "invoice" };
+    });
+    arr(D, "u").forEach(function (u) {
+      rows.push({ k: "u", kind: "fund", id: u.id, name: u.n, ph: u.ph || "", ad: u.ad || "", due: fundBalance(D, u.id, "loan") - fundBalance(D, u.id, "inv"), total: 0, count: arr(D, "n").filter(function (f) { return f.pt === u.id; }).length, lastDate: "", source: "fund" });
+    });
+    arr(D, "parties").forEach(function (p) {
+      var ex = rows.find(function (r) { return nk(r.name) === nk(p.name) && (p.kind === "both" || r.kind === p.kind); });
+      if (ex) { ex.partyId = p.id; if (!ex.ph && p.ph) ex.ph = p.ph; if (p.dueDate) ex.dueDate = p.dueDate; }
+      else rows.push({ k: p.kind === "supplier" ? "p" : "s", kind: p.kind || "customer", partyId: p.id, name: p.name, ph: p.ph || "", ad: p.ad || "", due: 0, total: 0, count: 0, lastDate: "", dueDate: p.dueDate || "", source: "registry" });
+    });
+    if (!q && !qPhone) return rows;
+    var scored = [];
+    rows.forEach(function (r) {
+      var rp = normPhone(r.ph);
+      var phoneHit = qPhone && rp && (rp === qPhone || rp.indexOf(qPhone) === 0 || qPhone.indexOf(rp) === 0 || rp.indexOf(qPhone) >= 0);
+      var hay = nz(r.name + " " + (r.ph || "") + " " + (r.ad || ""));
+      var nameHit = qWords.length && qWords.every(function (w) { return hay.indexOf(w) >= 0; });
+      if (phoneHit || nameHit) scored.push({ r: r, score: (rp && qPhone && rp === qPhone ? 100 : 0) + (phoneHit ? 50 : 0) + (nameHit ? 10 : 0) });
+    });
+    scored.sort(function (a, b) { return b.score - a.score || Math.abs(b.r.due) - Math.abs(a.r.due); });
+    return scored.map(function (x) { return x.r; });
+  }
+  function sx(o) {
+    return [o.no, o.d, o.who, o.ph, o.ad].concat((o.items || []).map(function (x) { return x.i + " " + x.q + " " + x.u; }))
+      .concat((o.costs || []).map(function (x) { return (x.n || "") + " " + x.a; })).concat([st(o), tv(o)]).join(" ");
+  }
+  function searchBills(D, query, opts) {
+    opts = opts || {};
+    var q = nz(query).trim(), qPhone = normPhone(query);
+    var words = q.split(/\s+/).filter(Boolean);
+    var out = [];
+    function push(kind, o, total, due) {
+      out.push({ kind: kind, id: o.id, no: o.no || "", d: o.d || "", who: o.who || "", ph: o.ph || "", total: total, due: due, branchId: branchOf(o), refno: o.refno || "" });
+    }
+    arr(D, "p").forEach(function (o) { push("p", o, st(o) + tc(o), dueOfInvoice(D, "p", o)); });
+    arr(D, "s").forEach(function (o) { push("s", o, st(o) + dlv(o), dueOfInvoice(D, "s", o)); });
+    arr(D, "r").forEach(function (o) { push("r", o, (o.items || []).reduce(function (a, x) { return a + num(x.v); }, 0), null); });
+    arr(D, "quotations").forEach(function (o) { push("quotation", o, st(o), null); });
+    arr(D, "challans").forEach(function (o) { push("challan", o, num(o.total), null); });
+    arr(D, "purchaseOrders").forEach(function (o) { push("purchaseOrder", o, (o.items || []).reduce(function (a, x) { return a + num(x.q) * num(x.u); }, 0), null); });
+    arr(D, "transfers").forEach(function (o) { push("transfer", o, num(o.amount), null); });
+    arr(D, "webOrders").forEach(function (o) { push("webOrder", o, num(o.total), null); });
+    if (!words.length && !qPhone) return out.slice(0, opts.limit || 40);
+    var res = out.filter(function (r) {
+      var o = findBill(D, r.kind, r.id);
+      var hay = nz((o ? sx(o) : "") + " " + r.no + " " + r.who + " " + r.ph + " " + r.d + " " + (r.refno || ""));
+      var wordHit = words.every(function (w) { return hay.indexOf(w) >= 0; });
+      var rp = normPhone(r.ph);
+      var phoneHit = qPhone && rp && rp.indexOf(qPhone) >= 0;
+      return wordHit || phoneHit;
+    });
+    return res.slice(0, opts.limit || 40);
+  }
+  function findBill(D, kind, id) {
+    var map = { p: "p", s: "s", r: "r", quotation: "quotations", challan: "challans", purchaseOrder: "purchaseOrders", transfer: "transfers", webOrder: "webOrders" };
+    var k = map[kind]; if (!k) return null;
+    return arr(D, k).find(function (x) { return x.id === id; }) || null;
+  }
+  /* গ্লোবাল সার্চ — পুরনো gIndex/gSearch হুবহু (বহু-শব্দ AND, সর্বোচ্চ 40) */
+  function searchAll(D, query, opts) {
+    opts = opts || {};
+    var S = settingsOf(D);
+    function T(n) { return fmtMoney(n, S); }
+    var r = [];
+    arr(D, "p").forEach(function (o) { r.push({ k: "p", id: o.id, t: "ক্রয় ইনভয়েজ", l: o.no, s: o.d + " · " + (o.who || "—") + " · " + T(st(o) + tc(o)), x: sx(o) }); });
+    arr(D, "s").forEach(function (o) { r.push({ k: "s", id: o.id, t: "বিক্রয় ইনভয়েজ", l: o.no, s: o.d + " · " + (o.who || "—") + " · " + T(st(o) + dlv(o)), x: sx(o) }); });
+    arr(D, "r").forEach(function (o) { r.push({ k: "r", id: o.id, t: "রিটার্ন", l: o.no, s: o.d + " · " + (o.who || "—") + " · " + o.refno, x: [o.no, o.d, o.who, o.refno, o.note].concat((o.items || []).map(function (x) { return x.i + " " + x.q + " " + x.v; })).join(" ") }); });
+    arr(D, "k").forEach(function (o) { r.push({ k: "k", id: o.id, t: "পণ্য", l: o.n, s: (o.unit || "") + (o.sp ? " · " + T(o.sp) : ""), x: [o.n, o.unit, o.sp, o.barcode || ""].join(" ") }); });
+    arr(D, "e").forEach(function (o) { r.push({ k: "e", id: o.id, t: "খরচ", l: o.c, s: o.d + " · " + T(o.a) + (o.n ? " · " + o.n : ""), x: [o.c, o.n, o.d, o.a].join(" ") }); });
+    arr(D, "t").forEach(function (o) { r.push({ k: "t", id: o.id, t: "টাকার লেনদেন", l: o.m + " " + (o.k === "in" ? "+" : "−") + T(o.a), s: o.d + (o.n ? " · " + o.n : ""), x: [o.m, o.n, o.d, o.a].join(" ") }); });
+    arr(D, "a").forEach(function (o) { r.push({ k: "a", id: o.id, t: "স্টক সমন্বয়", l: o.i, s: o.d + " · " + fmtNum(o.q, S), x: [o.i, o.n, o.d, o.q].join(" ") }); });
+    arr(D, "x").forEach(function (o) { r.push({ k: "x", id: o.id, t: "স্থায়ী সম্পদ", l: o.n, s: o.d + " · " + T(o.cost), x: [o.n, o.note, o.d, o.cost].join(" ") }); });
+    arr(D, "n").forEach(function (o) { var p = arr(D, "u").find(function (u) { return u.id === o.pt; }); r.push({ k: "n", id: o.id, t: "ঋণ-বিনিয়োগ", l: (p ? p.n : "মালিক") + " — " + TYN[o.ty], s: o.d + " · " + T(o.a), x: [p ? p.n : "মালিক", p ? p.ph : "", TYN[o.ty], o.n, o.d, o.a].join(" ") }); });
+    arr(D, "u").forEach(function (o) { r.push({ k: "u", id: o.id, t: "পক্ষ", l: o.n, s: o.ph || "", x: [o.n, o.ph, o.ad].join(" ") }); });
+    arr(D, "f").forEach(function (o) { r.push({ k: "f", id: o.id, t: "স্থায়ী খরচ", l: o.c, s: T(o.a) + " · প্রতি মাসের " + o.day + " তারিখ", x: [o.c, o.n, o.a].join(" ") }); });
+    arr(D, "quotations").forEach(function (o) { r.push({ k: "quotations", id: o.id, t: "কোটেশন", l: o.no, s: o.d + " · " + (o.who || "—"), x: sx(o) }); });
+    arr(D, "challans").forEach(function (o) { r.push({ k: "challans", id: o.id, t: "চালান", l: o.no, s: o.d + " · " + (o.who || "—"), x: [o.no, o.d, o.who, o.ph, o.refNo].concat((o.items || []).map(function (x) { return x.i + " " + x.q; })).join(" ") }); });
+    arr(D, "purchaseOrders").forEach(function (o) { r.push({ k: "purchaseOrders", id: o.id, t: "ক্রয় অর্ডার", l: o.no, s: o.d + " · " + (o.who || "—"), x: sx(o) }); });
+    arr(D, "webOrders").forEach(function (o) { r.push({ k: "webOrders", id: o.id, t: "ওয়েবসাইট অর্ডার", l: String(o.extId || o.id), s: o.d + " · " + (o.who || "—"), x: [o.extId, o.d, o.who, o.ph].concat((o.items || []).map(function (x) { return x.i + " " + x.q; })).join(" ") }); });
+    var q = nz(query).trim().split(/\s+/).filter(Boolean);
+    if (!q.length) return [];
+    var hits = r.filter(function (x) { return q.every(function (w) { return nz(x.x + " " + x.t + " " + x.l).indexOf(w) >= 0; }); });
+    /* opts.user থাকলে শুধু ওই ব্যবহারকারীর দেখার অনুমতির kind (পুরনো kindV-এর মতো) */
+    if (opts.user) hits = hits.filter(function (x) { return kindCanView(opts.user, x.k); });
+    return hits.slice(0, opts.limit || 40);
+  }
+  function findProductByBarcode(D, code) {
+    var c = nz(code).trim(); if (!c) return null;
+    return arr(D, "k").find(function (p) { return p.barcode && nz(p.barcode).trim() === c; }) || null;
+  }
+
+  /* ======================================================================
+   * সতর্কতা: কম স্টক, মেয়াদ, বকেয়া রিমাইন্ডার, স্থায়ী খরচ বকেয়া
+   * ==================================================================== */
+  function lowStockAlerts(D, opts) {
+    opts = opts || {};
+    var m = calc(D, opts.branchId ? { branchId: opts.branchId } : {});
+    var out = [];
+    Object.keys(m).sort().forEach(function (n) {
+      var o = m[n], pr = prod(D, n), min = pr ? num(pr.min) : 0;
+      if (min > 0 && o.left <= min) out.push({ name: n, left: o.left, min: min, unit: pr ? (pr.unit || "") : "", avg: o.avg, val: o.val, reason: "min" });
+      else if (o.left <= 0 && o.bq > 0) out.push({ name: n, left: o.left, min: min, unit: pr ? (pr.unit || "") : "", avg: o.avg, val: o.val, reason: "out" });
+    });
+    return out;
+  }
+  function expiryAlerts(D, withinDays, opts) {
+    opts = opts || {};
+    var today = opts.today || todayStr();
+    var within = withinDays == null ? (num(settingsOf(D).expiryWarnDays) || 30) : num(withinDays);
+    var limit = addDays(today, within);
+    var m = calc(D);
+    var out = [];
+    arr(D, "k").forEach(function (p) {
+      var left = m[p.n] ? m[p.n].left : 0;
+      if (left <= 0) return;
+      var entries = [];
+      if (p.expiryDate) entries.push({ expiryDate: p.expiryDate, batch: p.batch || "" });
+      (p.batches || []).forEach(function (b) { if (b.expiryDate) entries.push({ expiryDate: b.expiryDate, batch: b.batch || "" }); });
+      entries.forEach(function (e) {
+        if (e.expiryDate <= limit) {
+          out.push({ name: p.n, productId: p.id, expiryDate: e.expiryDate, batch: e.batch, daysLeft: daysBetween(today, e.expiryDate), expired: e.expiryDate < today, left: left, unit: p.unit || "" });
+        }
+      });
+    });
+    out.sort(function (a, b) { return a.expiryDate.localeCompare(b.expiryDate); });
+    return out;
+  }
+  function dueReminders(D, opts) {
+    opts = opts || {};
+    var today = opts.today || todayStr();
+    var within = opts.withinDays == null ? (num(settingsOf(D).dueWarnDays) || 0) : num(opts.withinDays);
+    var limit = addDays(today, within);
+    var parties = {};
+    arr(D, "parties").forEach(function (p) { parties[nk(p.name) + "|" + (p.kind || "")] = p; parties[nk(p.name) + "|"] = p; });
+    var out = [];
+    [["s", arr(D, "s")], ["p", arr(D, "p")]].forEach(function (pair) {
+      var k = pair[0];
+      pair[1].forEach(function (o) {
+        var due = dueOfInvoice(D, k, o);
+        if (Math.abs(due) <= EPS.due) return;
+        var party = parties[nk(o.who || "") + "|" + (k === "s" ? "customer" : "supplier")] || parties[nk(o.who || "") + "|"] || null;
+        var dueDate = o.dueDate || (party && party.dueDate) || "";
+        var reminderDate = o.reminderDate || "";
+        if (dueDate && dueDate > limit && (!reminderDate || reminderDate > limit)) return;
+        var refDate = dueDate || o.d;
+        out.push({
+          k: k, id: o.id, no: o.no, d: o.d, who: o.who || "", ph: o.ph || (party && party.ph) || "",
+          due: due, absDue: Math.abs(due), dueDate: dueDate || null, reminderDate: reminderDate || null,
+          daysOverdue: daysBetween(refDate, today), overdue: refDate < today,
+          direction: (k === "s") === (due > 0) ? "receive" : "pay",
+          label: dueLabel(k, due, settingsOf(D)), branchId: branchOf(o)
+        });
+      });
+    });
+    out.sort(function (a, b) { return (a.dueDate || a.d).localeCompare(b.dueDate || b.d) || b.absDue - a.absDue; });
+    return {
+      items: out,
+      totalReceive: out.filter(function (x) { return x.direction === "receive"; }).reduce(function (a, x) { return a + x.absDue; }, 0),
+      totalPay: out.filter(function (x) { return x.direction === "pay"; }).reduce(function (a, x) { return a + x.absDue; }, 0)
+    };
+  }
+  function alerts(D, opts) {
+    opts = opts || {};
+    var today = opts.today || todayStr();
+    return {
+      lowStock: lowStockAlerts(D, opts),
+      expiry: expiryAlerts(D, opts.expiryWithinDays, opts),
+      fxOverdue: fxOverdue(D, today).map(function (x) { return { id: x.t.id, c: x.t.c, mon: x.mon, dueDate: x.dueDate, amount: num(x.t.a) }; }),
+      dues: dueReminders(D, opts),
+      cheques: chequeSummary(D, opts)
+    };
+  }
+
+  /* ======================================================================
+   * কিস্তি (ঋণের সময়সূচি)
+   * loan: fund এন্ট্রি (n) বা {a|principal, d, inst:{count, amount?,
+   *       everyMonths?, start?, paid:[{d,a,m?}]}}
+   * ==================================================================== */
+  function installmentSchedule(loan, opts) {
+    opts = opts || {};
+    var today = opts.today || todayStr();
+    var inst = (loan && loan.inst) || {};
+    var principal = num(loan.principal != null ? loan.principal : loan.a);
+    var count = Math.max(0, Math.floor(num(inst.count)));
+    if (!count) return { rows: [], total: principal, paidTotal: 0, remaining: principal, nextDue: null };
+    var start = inst.start || loan.d || today;
+    var every = Math.max(1, Math.floor(num(inst.everyMonths) || 1));
+    var base = inst.amount != null ? num(inst.amount) : round2(principal / count);
+    var paidList = (inst.paid || []).slice().sort(function (a, b) { return String(a.d).localeCompare(String(b.d)); });
+    var paidTotal = paidList.reduce(function (a, x) { return a + num(x.a); }, 0);
+    if (opts.paidTotal != null) paidTotal = num(opts.paidTotal);
+    var rows = [], allocated = 0, total = 0;
+    for (var i = 0; i < count; i++) {
+      var amt = i === count - 1 && inst.amount == null ? round2(principal - base * (count - 1)) : base;
+      total += amt;
+      var mon = monthOf(start);
+      for (var j = 0; j < i * every; j++) mon = nextM(mon);
+      var dd = dueDate({ day: +String(start).slice(8, 10) || 1 }, mon);
+      var paidHere = Math.max(0, Math.min(amt, paidTotal - allocated));
+      allocated += paidHere;
+      var status = paidHere >= amt - EPS.money ? "paid" : (dd < today ? "overdue" : (dd === today ? "due" : "upcoming"));
+      if (paidHere > 0 && paidHere < amt - EPS.money) status = dd < today ? "overdue" : "partial";
+      rows.push({ n: i + 1, dueDate: dd, amount: amt, paid: round2(paidHere), remaining: round2(amt - paidHere), status: status });
+    }
+    var next = rows.find(function (r) { return r.status !== "paid"; }) || null;
+    return { rows: rows, total: round2(total), paidTotal: round2(Math.min(paidTotal, total)), remaining: round2(total - Math.min(paidTotal, total)), nextDue: next, principal: principal, count: count };
+  }
+  function installmentSummary(D, opts) {
+    opts = opts || {};
+    var today = opts.today || todayStr();
+    var rows = arr(D, "n").filter(function (f) { return f.inst && num(f.inst.count) > 0; }).map(function (f) {
+      var sch = installmentSchedule(f, opts);
+      var p = arr(D, "u").find(function (u) { return u.id === f.pt; });
+      return { id: f.id, pt: f.pt || "", party: p ? p.n : "মালিক", ty: f.ty, d: f.d, schedule: sch, overdue: sch.rows.filter(function (r) { return r.status === "overdue"; }).length };
+    });
+    return {
+      rows: rows,
+      totalRemaining: rows.reduce(function (a, r) { return a + r.schedule.remaining; }, 0),
+      overdueCount: rows.reduce(function (a, r) { return a + r.overdue; }, 0),
+      today: today
+    };
+  }
+
+  /* ======================================================================
+   * চেকের হিসাব
+   * cheques[]: {id, d, dueDate, amount, dir:'in'|'out', party, ph?, bank,
+   *   no, status:'pending'|'cleared'|'bounced'|'cancelled', clearedDate?,
+   *   medium?, refKind?, refId?, txId?, branchId, note}
+   * ==================================================================== */
+  function chequeSummary(D, opts) {
+    opts = opts || {};
+    var today = opts.today || todayStr(), within = opts.withinDays == null ? 7 : num(opts.withinDays);
+    var limit = addDays(today, within);
+    var list = arr(D, "cheques").filter(function (c) { return !opts.branchId || branchOf(c) === opts.branchId; });
+    function sum(f) { return list.filter(f).reduce(function (a, c) { return a + num(c.amount); }, 0); }
+    function isPending(c) { return !c.status || c.status === "pending"; }
+    var pending = list.filter(isPending);
+    return {
+      today: today,
+      pendingIn: sum(function (c) { return isPending(c) && c.dir === "in"; }),
+      pendingOut: sum(function (c) { return isPending(c) && c.dir === "out"; }),
+      clearedIn: sum(function (c) { return c.status === "cleared" && c.dir === "in"; }),
+      clearedOut: sum(function (c) { return c.status === "cleared" && c.dir === "out"; }),
+      bouncedIn: sum(function (c) { return c.status === "bounced" && c.dir === "in"; }),
+      bouncedOut: sum(function (c) { return c.status === "bounced" && c.dir === "out"; }),
+      overdue: pending.filter(function (c) { return c.dueDate && c.dueDate < today; }).sort(function (a, b) { return a.dueDate.localeCompare(b.dueDate); }),
+      dueSoon: pending.filter(function (c) { return c.dueDate && c.dueDate >= today && c.dueDate <= limit; }).sort(function (a, b) { return a.dueDate.localeCompare(b.dueDate); }),
+      pending: pending.slice().sort(function (a, b) { return String(a.dueDate || "").localeCompare(String(b.dueDate || "")); })
+    };
+  }
+  /* চেক ক্লিয়ার হলে লেনদেন: ইনভয়েজ-সংযুক্ত হলে rk s/p, নইলে o */
+  function buildChequeClearTx(D, cheque, input) {
+    input = input || {};
+    var date = input.d || cheque.dueDate || todayStr();
+    var medium = mediumKey(D, input.medium || cheque.medium || "ব্যাংক");
+    var inn = cheque.dir === "in";
+    var rk = "o", ref = "";
+    if (cheque.refId && (cheque.refKind === "s" || cheque.refKind === "p")) { rk = cheque.refKind; ref = cheque.refId; }
+    return buildTx(inn ? "in" : "out", medium, num(cheque.amount), date, rk, ref,
+      "চেক " + (inn ? "প্রাপ্তি" : "পরিশোধ") + (cheque.no ? " (" + cheque.no + ")" : "") + (cheque.party ? ": " + cheque.party : ""),
+      { branchId: branchOf(cheque), chequeId: cheque.id });
+  }
+
+  /* ======================================================================
+   * স্টক গণনা: হিসাবের স্টক বনাম আসল স্টক
+   * ==================================================================== */
+  function stockCountDiff(D, count) {
+    var branchId = (count && count.branchId) || MAIN_BRANCH;
+    var m = calc(D, { branchId: branchId });
+    var lines = ((count && count.lines) || []).map(function (l) {
+      var system = m[l.i] ? m[l.i].left : 0;
+      var actual = num(l.actual);
+      var diff = actual - system;
+      var avg = m[l.i] ? m[l.i].avg : 0;
+      return { i: l.i, system: system, actual: actual, diff: diff, avg: avg, value: diff * avg };
+    });
+    return {
+      lines: lines,
+      shortage: lines.filter(function (l) { return l.diff < 0; }),
+      surplus: lines.filter(function (l) { return l.diff > 0; }),
+      totalDiffValue: lines.reduce(function (a, l) { return a + l.value; }, 0)
+    };
+  }
+  /* গণনা প্রয়োগ: কম হলে সমন্বয় (ক্ষতি), বেশি হলে ঋণাত্মক সমন্বয় (স্টক বাড়ে;
+   * calc-এর xq যোগফলে ঋণাত্মক q স্টক বাড়ায় ও P&L-এ লাভ হিসেবে আসে) */
+  function applyStockCount(D, count) {
+    var diff = stockCountDiff(D, count);
+    var created = [];
+    diff.lines.forEach(function (l) {
+      if (l.diff === 0) return;
+      var a = buildAdjustment(D, {
+        d: count.d || todayStr(), i: l.i, q: -l.diff,
+        n: "স্টক গণনা: " + (l.diff < 0 ? "কম পাওয়া" : "বেশি পাওয়া") + (count.no ? " (" + count.no + ")" : ""),
+        branchId: count.branchId || MAIN_BRANCH, sc: count.id
+      });
+      D.a.push(a); created.push(a);
+    });
+    count.status = "applied";
+    return { adjustments: created, diff: diff };
+  }
+
+  /* ======================================================================
+   * শাখা-পাঠানো (পণ্য ও টাকা)
+   * ==================================================================== */
+  function buildTransfer(D, input, opts) {
+    opts = opts || {};
+    var tr = {
+      id: input.id || uid(), no: input.no || nextNo(D, "tr", opts.code || ""),
+      d: input.d || todayStr(), fromBranch: input.fromBranch || MAIN_BRANCH, toBranch: input.toBranch || MAIN_BRANCH,
+      kind: input.kind || "product", status: input.status || "received", note: nm(input.note || "")
+    };
+    var txs = [];
+    if (tr.kind === "product") {
+      tr.items = (input.items || []).map(function (x) { return { i: canon(x.i, prodNames(D)), q: num(x.q) }; }).filter(function (x) { return x.i && x.q > 0; });
+      if (tr.status === "received") tr.receivedDate = input.receivedDate || tr.d;
+    } else {
+      tr.amount = num(input.amount);
+      tr.fromMedium = mediumKey(D, input.fromMedium || "নগদ");
+      tr.toMedium = mediumKey(D, input.toMedium || input.fromMedium || "নগদ");
+      var t1 = buildTx("out", tr.fromMedium, tr.amount, tr.d, "o", "", "শাখা ট্রান্সফার → " + branchName(D, tr.toBranch) + (tr.note ? ": " + tr.note : ""), { branchId: tr.fromBranch, tr: tr.id });
+      var t2 = buildTx("in", tr.toMedium, tr.amount, tr.d, "o", "", "শাখা ট্রান্সফার ← " + branchName(D, tr.fromBranch) + (tr.note ? ": " + tr.note : ""), { branchId: tr.toBranch, tr: tr.id });
+      if (t1) txs.push(t1); if (t2) txs.push(t2);
+    }
+    return { transfer: tr, txs: txs };
+  }
+  function transferSummary(D, from, to) {
+    var list = arr(D, "transfers").filter(function (t) { return inRange(t.d, from, to); });
+    return {
+      list: list,
+      productCount: list.filter(function (t) { return t.kind === "product"; }).length,
+      moneyTotal: list.filter(function (t) { return t.kind === "money"; }).reduce(function (a, t) { return a + num(t.amount); }, 0),
+      inTransit: list.filter(function (t) { return t.kind === "product" && t.status === "sent"; })
+    };
+  }
+
+  /* ======================================================================
+   * কোটেশন / চালান / ক্রয় অর্ডার / ওয়েবসাইট অর্ডার / বেতন
+   * ==================================================================== */
+  function quotationTotals(q) { return invoiceTotals(q); }
+  function quotationStatus(q, today) {
+    today = today || todayStr();
+    if (q.status === "converted") return "converted";
+    if (q.status === "rejected") return "rejected";
+    if (q.validTill && q.validTill < today) return "expired";
+    return q.status || "open";
+  }
+  function buildQuotation(D, input, opts) {
+    opts = opts || {};
+    var items = cleanItems(input.items, D), costs = cleanCosts(input.costs);
+    var draft = { items: items, costs: costs };
+    return {
+      id: input.id || uid(), no: input.no || nextNo(D, "q", opts.code || ""),
+      d: input.d || todayStr(), who: canon(input.who || "", partyNames(arr(D, "s"))),
+      ph: nm(input.ph || ""), ad: nm(input.ad || ""), items: items, costs: costs,
+      dc: input.dc != null ? num(input.dc) : invoiceDiscount(input.dv, input.du === "%", tv(draft)),
+      dlv: num(input.dlv) || 0, validTill: input.validTill || "", status: "open",
+      note: nm(input.note || ""), branchId: input.branchId || MAIN_BRANCH
+    };
+  }
+  function quotationToSaleInput(q) {
+    return { who: q.who, ph: q.ph, ad: q.ad, items: clone(q.items || []), costs: clone(q.costs || []), dc: num(q.dc), dlv: num(q.dlv), branchId: branchOf(q) };
+  }
+  function buildChallan(D, input, opts) {
+    opts = opts || {};
+    var items = (input.items || []).map(function (x) { return { i: canon(x.i, prodNames(D)), q: num(x.q) }; }).filter(function (x) { return x.i && x.q > 0; });
+    return {
+      id: input.id || uid(), no: input.no || nextNo(D, "ch", opts.code || ""),
+      d: input.d || todayStr(), who: nm(input.who || ""), ph: nm(input.ph || ""), ad: nm(input.ad || ""),
+      items: items, refSaleId: input.refSaleId || "", refNo: input.refNo || "",
+      status: input.status || "delivered", note: nm(input.note || ""), branchId: input.branchId || MAIN_BRANCH
+    };
+  }
+  function poReceivedQty(po, i) {
+    return (po.received || []).reduce(function (a, r) { return a + (r.items || []).filter(function (x) { return x.i === i; }).reduce(function (b, x) { return b + num(x.q); }, 0); }, 0);
+  }
+  function poPending(po) {
+    return (po.items || []).map(function (x) {
+      var got = poReceivedQty(po, x.i);
+      return { i: x.i, ordered: num(x.q), received: got, pending: Math.max(0, num(x.q) - got) };
+    });
+  }
+  function poStatus(po) {
+    if (po.status === "cancelled") return "cancelled";
+    var pend = poPending(po);
+    if (pend.every(function (x) { return x.pending <= 0; })) return "received";
+    if (pend.some(function (x) { return x.received > 0; })) return "partial";
+    return "open";
+  }
+  function buildPurchaseOrder(D, input, opts) {
+    opts = opts || {};
+    var items = (input.items || []).map(function (x) { return { i: canon(x.i, prodNames(D)), q: num(x.q), u: num(x.u) }; }).filter(function (x) { return x.i && x.q > 0; });
+    return {
+      id: input.id || uid(), no: input.no || nextNo(D, "po", opts.code || ""),
+      d: input.d || todayStr(), who: canon(input.who || "", partyNames(arr(D, "p"))),
+      ph: nm(input.ph || ""), ad: nm(input.ad || ""), items: items,
+      expectedDate: input.expectedDate || "", status: "open", received: [],
+      note: nm(input.note || ""), branchId: input.branchId || MAIN_BRANCH
+    };
+  }
+  /* ওয়েবসাইট অর্ডার ম্যাপার: WooCommerce আকার ও সাধারণ আকার দুটোই */
+  function mapWebOrder(raw) {
+    raw = raw || {};
+    if (raw.line_items || raw.billing) {
+      var b = raw.billing || {};
+      return {
+        extId: String(raw.id != null ? raw.id : (raw.number || "")),
+        d: String(raw.date_created || raw.date || "").slice(0, 10) || todayStr(),
+        who: nm([b.first_name, b.last_name].filter(Boolean).join(" ")) || nm(raw.who || ""),
+        ph: nm(b.phone || raw.ph || ""), ad: nm([b.address_1, b.address_2, b.city].filter(Boolean).join(", ")),
+        items: (raw.line_items || []).map(function (x) {
+          var q = num(x.quantity) || 1;
+          var total = num(x.total != null ? x.total : x.subtotal);
+          return { i: nm(x.name), q: q, u: q ? total / q : 0, d: 0 };
+        }).filter(function (x) { return x.i && x.q > 0; }),
+        deliveryCharge: num(raw.shipping_total), total: num(raw.total),
+        status: "new", source: "website", rawStatus: raw.status || ""
+      };
+    }
+    return {
+      extId: String(raw.extId != null ? raw.extId : (raw.id != null ? raw.id : "")),
+      d: String(raw.d || raw.date || "").slice(0, 10) || todayStr(),
+      who: nm(raw.who || raw.name || ""), ph: nm(raw.ph || raw.phone || ""), ad: nm(raw.ad || raw.address || ""),
+      items: (raw.items || []).map(function (x) { return { i: nm(x.i || x.name), q: num(x.q || x.quantity), u: num(x.u || x.price), d: num(x.d) }; }).filter(function (x) { return x.i && x.q > 0; }),
+      deliveryCharge: num(raw.deliveryCharge), total: num(raw.total),
+      status: "new", source: raw.source || "website", rawStatus: raw.status || ""
+    };
+  }
+  function webOrderSaleInput(wo) {
+    return {
+      who: wo.who, ph: wo.ph, ad: wo.ad, items: clone(wo.items || []), costs: [],
+      dc: 0, dlv: num(wo.deliveryCharge), src: "web", webOrderId: wo.id, branchId: branchOf(wo)
+    };
+  }
+  /* বেতন: খরচ (কর্মচারীর বেতন) + লেনদেন, নির্ণেয় id-সহ */
+  function buildPayroll(D, input) {
+    var emp = arr(D, "employees").find(function (e) { return e.id === input.employeeId; });
+    var amount = num(input.amount != null ? input.amount : (emp ? emp.salary : 0)) + num(input.bonus) - num(input.deduction);
+    var pr = {
+      id: input.id || uid(), month: input.month || monthOf(input.d || todayStr()), d: input.d || todayStr(),
+      employeeId: input.employeeId || "", employeeName: emp ? emp.name : nm(input.employeeName || ""),
+      amount: amount, bonus: num(input.bonus), deduction: num(input.deduction),
+      medium: mediumKey(D, input.medium || "নগদ"), note: nm(input.note || ""), branchId: input.branchId || (emp ? branchOf(emp) : MAIN_BRANCH)
+    };
+    var expense = { id: IDS.payrollExpense(pr.id), d: pr.d, c: "কর্মচারীর বেতন", n: "বেতন: " + pr.employeeName + " (" + pr.month + ")", a: amount, pr: pr.id, branchId: pr.branchId };
+    var tx = buildTx("out", pr.medium, amount, pr.d, "e", expense.id, "খরচ: কর্মচারীর বেতন", { id: IDS.payrollTx(pr.id), branchId: pr.branchId });
+    return { payroll: pr, expense: expense, tx: tx };
+  }
+  function payrollSummary(D, month) {
+    var list = arr(D, "payroll").filter(function (p) { return !month || p.month === month; });
+    var byEmp = {};
+    list.forEach(function (p) { byEmp[p.employeeId || p.employeeName] = (byEmp[p.employeeId || p.employeeName] || 0) + num(p.amount); });
+    return {
+      month: month || "", total: list.reduce(function (a, p) { return a + num(p.amount); }, 0),
+      count: list.length, byEmployee: byEmp, rows: list,
+      unpaid: arr(D, "employees").filter(function (e) { return e.active !== false && month && !list.some(function (p) { return p.employeeId === e.id; }); })
+        .map(function (e) { return { id: e.id, name: e.name, salary: num(e.salary) }; })
+    };
+  }
+
+  /* ======================================================================
+   * একক রূপান্তর: পণ্যের unit (ভিত্তি) ও altUnit; 1 unit = conversion altUnit
+   * ইনভয়েজে সবসময় ভিত্তি-এককের পরিমাণ সংরক্ষিত হয় (পুরনো আচরণ)।
+   * ==================================================================== */
+  function toBaseQty(product, qty, unit) {
+    qty = num(qty);
+    if (!product || !unit || unit === product.unit) return qty;
+    if (unit === product.altUnit && num(product.conversion) > 0) return qty / num(product.conversion);
+    return qty;
+  }
+  function fromBaseQty(product, qty, unit) {
+    qty = num(qty);
+    if (!product || !unit || unit === product.unit) return qty;
+    if (unit === product.altUnit && num(product.conversion) > 0) return qty * num(product.conversion);
+    return qty;
+  }
+  function convertQty(product, qty, fromUnit, toUnit) {
+    return fromBaseQty(product, toBaseQty(product, qty, fromUnit), toUnit);
+  }
+
+  /* ======================================================================
+   * মাস লক / বছর শেষ
+   * ==================================================================== */
+  function lockedMonthSet(D) {
+    var s = {};
+    arr(D, "lockedMonths").forEach(function (x) { s[typeof x === "string" ? x : x.m] = 1; });
+    return s;
+  }
+  function isMonthLocked(D, dateStr) {
+    if (!dateStr) return false;
+    if (lockedMonthSet(D)[monthOf(dateStr)]) return true;
+    var y = +String(dateStr).slice(0, 4);
+    return arr(D, "yearClosings").some(function (c) { return +c.year === y; });
+  }
+  function isYearClosed(D, year) { return arr(D, "yearClosings").some(function (c) { return +c.year === +year; }); }
+  function yearEndSummary(D, year, opts) {
+    opts = opts || {};
+    var y = String(year);
+    return {
+      year: +year,
+      pl: profitLoss(D, y + "-01-01", y + "-12-31", { today: opts.today, branchId: opts.branchId }),
+      position: businessPosition(D, y + "-12-31", { today: opts.today, branchId: opts.branchId }),
+      monthly: monthlyComparison(D, y + "-01-01", y + "-12-31", { today: opts.today, branchId: opts.branchId })
+    };
+  }
+  function buildYearClosing(D, year, by, opts) {
+    opts = opts || {};
+    var sum = yearEndSummary(D, year, opts), pos = sum.position;
+    return {
+      id: uid(), year: +year, closedAt: new Date().toISOString(), by: by || "",
+      opening: {
+        balances: pos.balances, cashTotal: pos.cashTotal, stockVal: pos.stockVal, assetVal: pos.assetVal,
+        receivable: pos.receivable, payable: pos.payable, loanOutstanding: pos.loanOutstanding,
+        netAssets: pos.netAssets, netInvestment: pos.netInvestment, result: pos.result
+      },
+      yearNet: sum.pl.net, note: opts.note || ""
+    };
+  }
+
+  /* ======================================================================
+   * কেনা-দামের-নিচে বিক্রি সতর্কতা ও এন্ট্রি যাচাই
+   * ==================================================================== */
+  function effectiveUnitPrice(o, x) {
+    var t = tv(o), f = t ? 1 - dc(o) / t : 1;
+    return num(x.q) ? lv(x) * f / num(x.q) : 0;
+  }
+  function belowCostWarnings(D, sale, m) {
+    m = m || calc(D);
+    var out = [];
+    (sale.items || []).forEach(function (x) {
+      var avg = m[x.i] ? m[x.i].avg : 0;
+      var price = effectiveUnitPrice(sale, x);
+      if (avg > 0 && price < avg - EPS.stock) out.push({ code: "below-cost", product: x.i, price: price, avg: avg, lossPerUnit: avg - price, q: num(x.q), msg: x.i + ": বিক্রয়মূল্য " + fmtMoney(price, settingsOf(D)) + " কেনা দামের (" + fmtMoney(avg, settingsOf(D)) + ") নিচে" });
+    });
+    return out;
+  }
+  /* entry: {kind, d, items?, costs?, dc?, dlv?, editingId?, ...}
+   * kind: s|p|e|t|r|a|n|x|f|transfer|payroll|cheque|quotation|challan|purchaseOrder */
+  function validateEntry(D, entry, opts) {
+    opts = opts || {};
+    var errors = [], warnings = [];
+    function err(code, msg) { errors.push({ code: code, msg: msg }); }
+    function warn(code, msg, extra) { var w = { code: code, msg: msg }; if (extra) Object.assign(w, extra); warnings.push(w); }
+    var kind = entry.kind || entry.k || "";
+    var d = entry.d || "";
+    if (d && !isDateStr(d)) err("bad-date", "তারিখ সঠিক নয়।");
+    /* মাস লক: নতুন এন্ট্রির তারিখ ও এডিটের মূল তারিখ দুটোই */
+    if (d && isMonthLocked(D, d)) err("month-locked", monthOf(d) + " মাস লক করা আছে; এই মাসে এন্ট্রি করা যাবে না।");
+    var editing = null;
+    if (entry.editingId) {
+      var collMap = { s: "s", p: "p", e: "e", t: "t", r: "r", a: "a", n: "n", x: "x", f: "f" };
+      var ck = collMap[kind];
+      if (ck) editing = arr(D, ck).find(function (x) { return x.id === entry.editingId; }) || null;
+      if (editing && editing.d && isMonthLocked(D, editing.d)) err("month-locked", monthOf(editing.d) + " মাস লক করা আছে; এই এন্ট্রি বদলানো যাবে না।");
+    }
+    if (opts.user && opts.user.branches && opts.user.branches.length && entry.branchId && opts.user.branches.indexOf(entry.branchId) < 0) {
+      err("branch-access", "এই শাখায় কাজের অনুমতি নেই।");
+    }
+    var items = entry.items ? cleanItems(entry.items, D) : [];
+    var costs = entry.costs ? cleanCosts(entry.costs) : [];
+    if (kind === "s" || kind === "p") {
+      if (!items.length) err("no-items", "কমপক্ষে একটি পণ্যের নাম ও পরিমাণ দিন।");
+      if (costs.some(function (c) { return !c.n; })) err("cost-head", "প্রতিটি খরচের জন্য খাত বাছুন।");
+      var draft = { items: items, costs: costs, dc: entry.dc != null ? num(entry.dc) : invoiceDiscount(entry.dv, entry.du === "%", tv({ items: items })), dlv: num(entry.dlv) };
+      if (kind === "s") {
+        if (editing) {
+          var e1 = stockCheckEdit(D, "s", editing, items);
+          if (e1) err("stock", e1);
+        } else {
+          var e2 = saleStockGuard(D, items, entry.branchId || null);
+          if (e2) err("stock", e2);
+        }
+        if (settingsOf(D).belowCostWarn !== false) {
+          belowCostWarnings(D, draft).forEach(function (w) { warn(w.code, w.msg, w); });
+        }
+      } else if (editing) {
+        var e3 = stockCheckEdit(D, "p", editing, items);
+        if (e3) err("stock", e3);
+      }
+    } else if (kind === "r") {
+      var inv = entry.invoice || arr(D, entry.refKind === "p" ? "p" : "s").find(function (x) { return x.id === entry.ref; });
+      if (!inv) err("no-invoice", "মূল ইনভয়েজ পাওয়া যায়নি।");
+      else {
+        var rows = returnRows(D, entry.refKind === "p" ? "p" : "s", inv, editing && editing.k ? editing : null);
+        var byI = {}; rows.forEach(function (r) { byI[r.i] = r; });
+        var any = false;
+        (entry.items || []).forEach(function (x) {
+          var r = byI[x.i];
+          if (!r || num(x.q) > r.mx + EPS.stock) err("return-max", x.i + ": সর্বোচ্চ " + fmtNum(r ? r.mx : 0, settingsOf(D)) + " ফেরত দেওয়া যায়।");
+          if (num(x.q) > 0) any = true;
+        });
+        if (!any) err("no-items", "কমপক্ষে একটি পণ্যের ফেরত পরিমাণ দিন।");
+      }
+    } else if (kind === "a") {
+      if (!entry.i) err("no-items", "পণ্য বাছুন।");
+      else {
+        var g = adjustmentGuard(D, entry.i, entry.q, editing);
+        if (g) err("stock", g);
+        if (!(num(entry.q) > 0) && !(num(entry.q) < 0 && entry.allowSurplus)) err("bad-qty", "পরিমাণ দিন।");
+      }
+    } else if (kind === "e") {
+      if (!(num(entry.a) > 0)) err("bad-amount", "টাকার অঙ্ক দিন।");
+      if (!entry.c) err("cost-head", "খাত বাছুন।");
+      if (editing && editing.fn) err("interest-locked", "এটি ঋণ-বিনিয়োগের সুদ। ঋণ-বিনিয়োগ ট্যাব থেকে বদলান।");
+    } else if (kind === "t") {
+      if (!(num(entry.amount != null ? entry.amount : entry.a) > 0)) err("bad-amount", "টাকার অঙ্ক দিন।");
+      var amt = num(entry.amount != null ? entry.amount : entry.a);
+      var mk = mediumKey(D, entry.medium || entry.m || "নগদ");
+      var isOut = entry.k === "out" || entry.kind2 === "out" || ["draw", "out"].indexOf(entry.txKind) >= 0;
+      if (isOut && mediumBalance(D, mk, entry.branchId || null) < amt) warn("low-balance", "এই মাধ্যমে এখন " + fmtMoney(mediumBalance(D, mk, entry.branchId || null), settingsOf(D)) + " আছে।");
+    } else if (kind === "n") {
+      if (!(num(entry.a) > 0)) err("bad-amount", "টাকার অঙ্ক দিন।");
+      var rep = String(entry.ty || "").endsWith("r");
+      if (rep && !editing) {
+        var out = fundBalance(D, entry.pt || "", entry.ty === "invr" ? "inv" : "loan");
+        if (num(entry.a) > out + EPS.money) warn("fund-overpay", "বাকির (" + fmtMoney(out, settingsOf(D)) + ") চেয়ে বেশি ফেরত দেওয়া হচ্ছে।");
+        var balM = mediumBalance(D, mediumKey(D, entry.m || "নগদ"), entry.branchId || null);
+        if (balM < num(entry.a) + num(entry.int)) warn("low-balance", "এই মাধ্যমে এখন " + fmtMoney(balM, settingsOf(D)) + " আছে।");
+      }
+    } else if (kind === "x") {
+      if (!nm(entry.n || "")) err("no-name", "সম্পদের নাম দিন।");
+      if (!(num(entry.cost) > 0) || !(num(entry.life) > 0)) err("bad-amount", "দাম ও আয়ুষ্কাল (বছর) দিন।");
+      if (editing && editing.st !== "on" && editing.ed && d > editing.ed) err("bad-date", "কেনার তারিখ বিক্রি/বাতিলের তারিখের পরে হতে পারে না।");
+    } else if (kind === "f") {
+      if (!(num(entry.a) > 0)) err("bad-amount", "টাকার অঙ্ক দিন।");
+      if (arr(D, "f").some(function (x) { return x.id !== (editing && editing.id) && x.c === entry.c && nk(x.n || "") === nk(entry.n || ""); })) err("duplicate", "এই স্থায়ী খরচ আগে থেকেই আছে।");
+    } else if (kind === "transfer") {
+      var fb = entry.fromBranch || MAIN_BRANCH, tb = entry.toBranch || MAIN_BRANCH;
+      if (fb === tb) err("same-branch", "দুটি আলাদা শাখা বাছুন।");
+      if ((entry.transferKind || entry.kind2 || "product") === "product") {
+        var g2 = saleStockGuard(D, items, fb);
+        if (g2) err("stock", g2.replace("স্টক কম", "উৎস শাখায় স্টক কম"));
+        if (!items.length) err("no-items", "কমপক্ষে একটি পণ্য দিন।");
+      } else {
+        if (!(num(entry.amount) > 0)) err("bad-amount", "টাকার অঙ্ক দিন।");
+        var bm = mediumBalance(D, mediumKey(D, entry.fromMedium || "নগদ"), fb);
+        if (bm < num(entry.amount)) warn("low-balance", "উৎস শাখার এই মাধ্যমে এখন " + fmtMoney(bm, settingsOf(D)) + " আছে।");
+      }
+    } else if (kind === "payroll") {
+      if (!entry.employeeId) err("no-employee", "কর্মচারী বাছুন।");
+      var pAmt = num(entry.amount != null ? entry.amount : 0);
+      if (!(pAmt > 0) && !entry.employeeId) err("bad-amount", "বেতনের অঙ্ক দিন।");
+      var mon = entry.month || monthOf(d);
+      if (entry.employeeId && arr(D, "payroll").some(function (p) { return p.employeeId === entry.employeeId && p.month === mon && p.id !== (editing && editing.id); })) warn("duplicate-payroll", "এই কর্মচারীর এই মাসের বেতন আগেই দেওয়া হয়েছে।");
+    } else if (kind === "cheque") {
+      if (!(num(entry.amount) > 0)) err("bad-amount", "চেকের অঙ্ক দিন।");
+      if (entry.dueDate && !isDateStr(entry.dueDate)) err("bad-date", "চেকের তারিখ সঠিক নয়।");
+    } else if (kind === "quotation" || kind === "purchaseOrder") {
+      if (!items.length) err("no-items", "কমপক্ষে একটি পণ্যের নাম ও পরিমাণ দিন।");
+    } else if (kind === "challan") {
+      if (!items.length) err("no-items", "কমপক্ষে একটি পণ্য দিন।");
+    }
+    return { ok: errors.length === 0, errors: errors, warnings: warnings };
+  }
+
+  /* ======================================================================
+   * রসিদের ডাটা (PDF/প্রিন্টের জন্য; পুরনো invH-এর তথ্য হুবহু)
+   * ==================================================================== */
+  function receiptData(D, k, o, opts) {
+    opts = opts || {};
+    var m = calc(D), sub = tv(o), c = tc(o), isP = k === "p";
+    var t = sub, tq = (o.items || []).reduce(function (a, x) { return a + num(x.q); }, 0);
+    var lines = (o.items || []).map(function (x) {
+      var share = isP ? (t ? c * lv(x) / t : (tq ? c * num(x.q) / tq : 0)) : 0;
+      var pr = prod(D, x.i);
+      return {
+        name: x.i, q: num(x.q), unit: pr ? (pr.unit || "") : "", u: num(x.u), d: num(x.d) || 0, total: lv(x),
+        withCostUnit: isP ? (num(x.q) ? (lv(x) * (t ? 1 - dc(o) / t : 1) + share) / num(x.q) : 0) : null,
+        image: pr ? (pr.image || "") : "", barcode: pr ? (pr.barcode || "") : ""
+      };
+    });
+    var out = {
+      shop: shopInfo(D), kind: k, title: isP ? "ক্রয় ইনভয়েজ" : "বিক্রয় ইনভয়েজ",
+      no: o.no, d: o.d, who: o.who || "—", ph: o.ph || "—", ad: o.ad || "—",
+      lines: lines, hasLineDiscount: lines.some(function (l) { return l.d > 0; }),
+      subtotal: sub, discount: dc(o), dlv: dlv(o), costs: (o.costs || []).map(function (x) { return { n: x.n || "খরচ", a: num(x.a) }; }), costsTotal: c,
+      returns: rets(D, o).map(function (r) { return { no: r.no, d: r.d, items: (r.items || []).map(function (x) { return { i: x.i, q: num(x.q) }; }), value: (r.items || []).reduce(function (a, x) { return a + num(x.v); }, 0) }; }),
+      retV: retV(D, o), receiptType: (settingsOf(D).receipt || {}).type || "a4"
+    };
+    if (isP) out.grandTotal = sub - dc(o) + c - out.retV;
+    else out.grandTotal = sub - dc(o) + dlv(o);
+    if (o.pm !== undefined) {
+      var kk = isP ? "p" : "s";
+      out.payment = { total: isP ? sub - dc(o) + c : sub - dc(o) + dlv(o), retV: out.retV, paid: paidOf(D, o, kk), due: dueOfInvoice(D, kk, o) };
+    }
+    if (!isP && opts.internal) {
+      var cg = saleCogs(o, m) - retCg(D, o, m);
+      out.internal = { income: sub - dc(o) + dlv(o) - out.retV, cogs: cg, costs: out.costs, totalCost: cg + c, profit: sub - dc(o) + dlv(o) - out.retV - cg - c };
+    }
+    return out;
+  }
+  function returnReceiptData(D, r) {
+    return {
+      shop: shopInfo(D), title: r.k === "s" ? "বিক্রয় রিটার্ন (ক্রেডিট নোট)" : "ক্রয় রিটার্ন (ডেবিট নোট)",
+      no: r.no, d: r.d, refno: r.refno, who: r.who || "—", ph: r.ph || "—", ad: r.ad || "—",
+      lines: (r.items || []).map(function (x) { return { name: x.i, q: num(x.q), value: num(x.v) }; }),
+      total: (r.items || []).reduce(function (a, x) { return a + num(x.v); }, 0), note: r.note || ""
+    };
+  }
+  /* বকেয়ার WhatsApp/SMS বার্তা */
+  function dueMessage(D, party, opts) {
+    opts = opts || {};
+    var shop = shopInfo(D), S = settingsOf(D);
+    var due = party.due != null ? party.due : dueOf(D, party.name || party);
+    var lines = [
+      "আসসালামু আলাইকুম " + (party.name || party.who || party.n || "") + ",",
+      shop.name + " থেকে জানানো যাচ্ছে, আপনার বকেয়া " + fmtMoney(Math.abs(due), S) + "।"
+    ];
+    if (party.no) lines.push("বিল নং: " + party.no);
+    if (party.dueDate) lines.push("পরিশোধের শেষ তারিখ: " + party.dueDate);
+    lines.push("অনুগ্রহ করে পরিশোধ করুন। ধন্যবাদ।");
+    if (shop.ph) lines.push("যোগাযোগ: " + shop.ph);
+    return lines.join("\n");
+  }
+  function whatsappLink(ph, text) {
+    var p = phoneIntl(ph);
+    return "https://wa.me/" + p + (text ? "?text=" + encodeURIComponent(text) : "");
+  }
+
+  /* ======================================================================
+   * দিনের সারসংক্ষেপ, চার্টের ডাটা, ব্যাংক মিলকরণ
+   * ==================================================================== */
+  function daySummary(D, date, opts) {
+    opts = opts || {};
+    date = date || todayStr();
+    var pl = profitLoss(D, date, date, { today: opts.today, branchId: opts.branchId });
+    var cf = cashFlow(D, date, date, { branchId: opts.branchId });
+    var dues = duesList(D, opts.branchId);
+    return {
+      date: date, sales: pl.revN, grossSales: pl.rev, cogs: pl.cogsN, grossProfit: pl.gp,
+      expenses: pl.exTot + pl.sc + pl.loss, net: pl.net,
+      purchases: pl.purchasesTotal, cashIn: cf.totalIn, cashOut: cf.totalOut, cashNet: cf.net,
+      receivable: dues.rc, payable: dues.py,
+      lowStock: lowStockAlerts(D, opts).length, expiry: expiryAlerts(D, undefined, { today: date }).length,
+      fxOverdue: fxOverdue(D, date).length
+    };
+  }
+  function chartData(D, opts) {
+    opts = opts || {};
+    var months = monthlyComparison(D, opts.from, opts.to, opts);
+    return {
+      monthly: months.map(function (m) { return { month: m.month, rev: m.rev, gp: m.gp, net: m.net, ex: m.ex }; }),
+      topProducts: topProducts(D, opts.from, opts.to, { by: "rq", limit: opts.limit || 10, branchId: opts.branchId }),
+      topProfit: topProducts(D, opts.from, opts.to, { by: "gp", limit: opts.limit || 10, branchId: opts.branchId }),
+      balances: allBalances(D, opts.branchId)
+    };
+  }
+  /* ব্যাংক মিলকরণ: মাধ্যমের লেনদেন বনাম স্টেটমেন্ট লাইন {d,a,k?} */
+  function bankRecon(D, medium, statement, opts) {
+    opts = opts || {};
+    var mk = mediumKey(D, medium);
+    var txs = arr(D, "t").filter(function (t) { return t.m === mk && inRange(t.d, opts.from, opts.to) && (!opts.branchId || branchOf(t) === opts.branchId); })
+      .map(function (t) { return { id: t.id, d: t.d, a: num(t.a), k: t.k, n: t.n || "", signed: t.k === "in" ? num(t.a) : -num(t.a) }; });
+    var lines = (statement || []).map(function (s, i) { return { idx: i, d: s.d, a: num(s.a), k: s.k || (num(s.a) >= 0 ? "in" : "out"), signed: s.signed != null ? num(s.signed) : (s.k === "out" ? -Math.abs(num(s.a)) : num(s.a)), n: s.n || "", matched: false }; });
+    var matched = [], usedTx = {};
+    lines.forEach(function (s) {
+      var cand = txs.find(function (t) { return !usedTx[t.id] && Math.abs(t.signed - s.signed) < 0.005 && Math.abs(daysBetween(t.d, s.d)) <= (opts.windowDays == null ? 3 : opts.windowDays); });
+      if (cand) { usedTx[cand.id] = 1; s.matched = true; s.txId = cand.id; matched.push({ statement: s, tx: cand }); }
+    });
+    var bookBalance = mediumBalance(D, mk, opts.branchId);
+    var statementBalance = opts.statementBalance != null ? num(opts.statementBalance) : null;
+    return {
+      medium: mk, matched: matched,
+      unmatchedTx: txs.filter(function (t) { return !usedTx[t.id]; }),
+      unmatchedStatement: lines.filter(function (s) { return !s.matched; }),
+      bookBalance: bookBalance, statementBalance: statementBalance,
+      difference: statementBalance == null ? null : statementBalance - bookBalance
+    };
+  }
+  /* Excel/CSV থেকে পণ্য ইমপোর্টের সারি-ম্যাপিং (pure) */
+  function parseProductRows(rows) {
+    var out = [], errors = [];
+    (rows || []).forEach(function (r, idx) {
+      var o = Array.isArray(r) ? { n: r[0], unit: r[1], sp: r[2], min: r[3], barcode: r[4] } : r;
+      var n = nm(o.n || o.name || o["পণ্যের নাম"] || "");
+      if (!n) { if (idx > 0) errors.push({ row: idx + 1, error: "পণ্যের নাম নেই" }); return; }
+      var spRaw = o.sp != null ? o.sp : o.price;
+      if (idx === 0 && (/name|পণ্য|product|নাম/i.test(n) || (spRaw !== undefined && spRaw !== "" && isNaN(+spRaw)))) return; // header সারি
+      out.push({
+        n: n, unit: nm(o.unit || o["একক"] || ""), sp: num(o.sp != null ? o.sp : o.price), min: num(o.min),
+        barcode: nm(o.barcode || ""), expiryDate: o.expiryDate || "", altUnit: nm(o.altUnit || ""), conversion: num(o.conversion)
+      });
+    });
+    return { products: out, errors: errors };
+  }
+  function importProducts(D, rows, opts) {
+    opts = opts || {};
+    var parsed = parseProductRows(rows), added = [], updated = [], skipped = [];
+    parsed.products.forEach(function (p) {
+      var ex = arr(D, "k").find(function (x) { return nk(x.n) === nk(p.n); });
+      if (ex) {
+        if (opts.updateExisting) { Object.assign(ex, p, { n: ex.n }); updated.push(ex); }
+        else skipped.push(p);
+      } else {
+        var rec = Object.assign({ id: uid() }, p);
+        D.k.push(rec); added.push(rec);
+      }
+    });
+    return { added: added, updated: updated, skipped: skipped, errors: parsed.errors };
+  }
+
+  /* ======================================================================
+   * ডাটা কাঠামো: ডিফল্ট, সেটিংস, migration
+   * পুরনো D কাঠামো অপরিবর্তিত; নতুন ফিল্ড শুধু যোগ হয় (backward compatible)।
+   * ==================================================================== */
+  function defaultSettings() {
+    return {
+      features: {
+        branches: true, transfers: true, payroll: true, cheques: true, installments: true,
+        quotations: true, challans: true, purchaseOrders: true, stockCount: true, expiry: true,
+        barcode: true, productImage: true, webOrders: true, monthLock: true, yearClose: true,
+        cashflow: true, charts: true, appLock: false, bankRecon: true, whatsappDue: true,
+        sms: true, pdfShare: true, daySummary: true, unitConversion: true, deliveryCharge: true,
+        multiUser: true, dueReminder: true, belowCostWarn: true,
+        /* v1.0.4: এই চারটি অন্য অ্যাপের (Confidence Khata) ফিচার — ডিফল্ট বন্ধ;
+         * মালিক চাইলে সেটিংস থেকে চালু করতে পারবেন। কোড/ডাটা/হিসাব অপরিবর্তিত। */
+        khataEntry: false, bizNotes: false, groupTagada: false, payQR: false
+      },
+      payQR: { bkash: "", nagad: "" },
+      mediums: clone(DEFAULT_MEDIUMS),
+      numLocale: "en-IN", lang: "bn",
+      receipt: { type: "a4", showLogo: true, footerText: "" },
+      autoBackup: { on: false, freq: "daily", lastAt: "" },
+      webApi: { url: "", key: "" },
+      appLock: { enabled: false, pinHash: "", salt: "", biometric: false },
+      expiryWarnDays: 30, dueWarnDays: 3, belowCostWarn: true,
+      theme: "system"
+    };
+  }
+  function emptyData() {
+    var D = { p: [], s: [], e: [], t: [], r: [], a: [], h: [], k: [], f: [], g: [], n: [], u: [], x: [], l: [], c: { p: 0, s: 0, sr: 0, pr: 0, q: 0, ch: 0, po: 0, tr: 0, sc: 0 } };
+    NEW_KEYS.forEach(function (k) { D[k] = []; });
+    D.settings = defaultSettings();
+    D.branches = [{ id: MAIN_BRANCH, name: "প্রধান শাখা", addr: "", ph: "", main: true, active: true }];
+    D.schema = 2;
+    return D;
+  }
+  function deepMergeDefaults(target, defaults) {
+    Object.keys(defaults).forEach(function (k) {
+      var dv = defaults[k];
+      if (dv && typeof dv === "object" && !Array.isArray(dv)) {
+        if (!target[k] || typeof target[k] !== "object" || Array.isArray(target[k])) target[k] = {};
+        deepMergeDefaults(target[k], dv);
+      } else if (target[k] === undefined) target[k] = clone(dv);
+    });
+    return target;
+  }
+  /* পুরনো ইতিহাস (l) → নতুন history আকার */
+  function historyFromLog(entry) {
+    return {
+      id: entry.id, ts: entry.ts, by: entry.by || "", byId: entry.byId || "",
+      action: entry.act || "", entity: entry.ent || "", k: entry.k || "", ref: entry.ref || "",
+      detail: entry.ch ? entry.ch.map(function (c) { return c[0] + ": " + (c[1] || "—") + " → " + (c[2] || "—"); }).join("; ") : (entry.snap ? entry.snap.map(function (c) { return c[0] + ": " + c[1]; }).join(" | ") : ""),
+      ch: entry.ch || null, snap: entry.snap || null, branchId: entry.branchId || MAIN_BRANCH
+    };
+  }
+  /* migration: পুরনো D-তে নতুন ফিল্ড default দিয়ে পূরণ (কিছু মোছে না)।
+   * opts: {numLocale, shopName} */
+  function migrateData(D, opts) {
+    opts = opts || {};
+    if (!D || typeof D !== "object") D = {};
+    OLD_KEYS.forEach(function (k) { if (!Array.isArray(D[k])) D[k] = []; });
+    if (!D.c || typeof D.c !== "object") D.c = { p: 0, s: 0 };
+    ["p", "s", "sr", "pr", "q", "ch", "po", "tr", "sc"].forEach(function (k) { if (D.c[k] == null) D.c[k] = 0; });
+    NEW_KEYS.forEach(function (k) { if (!Array.isArray(D[k])) D[k] = []; });
+    if (!D.settings || typeof D.settings !== "object") D.settings = {};
+    var hadLocale = !!D.settings.numLocale;
+    deepMergeDefaults(D.settings, defaultSettings());
+    /* v1.0.4 সংশোধন (একবার): v1.0.3-এ ডিফল্ট-চালু থাকা খাতা এন্ট্রি/গ্রুপ
+     * তাগাদা/ব্যবসার নোট/পেমেন্ট QR বন্ধ করা হয় — এগুলো অন্য অ্যাপের ফিচার।
+     * মার্কার বসার পর মালিক সেটিংস থেকে আবার চালু করলে তা থাকবে (মার্কার
+     * থাকলে এই ব্লক আর চলে না)। ডাটা ও হিসাব (ব্যালান্স = ইনভয়েজ বকেয়া +
+     * খাতা নেট) অপরিবর্তিত — ফিচার লুকালেও পুরনো খাতা এন্ট্রি হিসাবে ধরে। */
+    if (!D.settings.v104KhataOffApplied) {
+      if (!D.settings.features || typeof D.settings.features !== "object") D.settings.features = {};
+      ["khataEntry", "bizNotes", "groupTagada", "payQR"].forEach(function (k) { D.settings.features[k] = false; });
+      D.settings.v104KhataOffApplied = true;
+    }
+    if (opts.numLocale && !hadLocale) D.settings.numLocale = opts.numLocale;
+    if (!Array.isArray(D.settings.mediums) || !D.settings.mediums.length) D.settings.mediums = clone(DEFAULT_MEDIUMS);
+    /* প্রধান শাখা */
+    if (!D.branches.length) {
+      var shop = arr(D, "g")[0] || {};
+      D.branches = [{ id: MAIN_BRANCH, name: shop.name || "প্রধান শাখা", addr: shop.addr || "", ph: shop.ph || "", main: true, active: true }];
+    }
+    if (!D.branches.some(function (b) { return b.id === MAIN_BRANCH; })) {
+      D.branches.unshift({ id: MAIN_BRANCH, name: "প্রধান শাখা", addr: "", ph: "", main: true, active: true });
+    }
+    /* রেকর্ডে branchId না থাকলে প্রধান শাখা (স্ট্যাম্প; হিসাব বদলায় না) */
+    ["p", "s", "e", "t", "r", "a", "f", "n", "x", "quotations", "challans", "purchaseOrders", "stockCounts", "webOrders", "cheques", "payroll", "khata", "notes"].forEach(function (k) {
+      arr(D, k).forEach(function (o) { if (o && !o.branchId) o.branchId = MAIN_BRANCH; });
+    });
+    /* পণ্যের নতুন ফিল্ড */
+    arr(D, "k").forEach(function (p) {
+      if (p.barcode === undefined) p.barcode = "";
+      if (p.image === undefined) p.image = "";
+      if (p.expiryDate === undefined) p.expiryDate = "";
+      if (p.batch === undefined) p.batch = "";
+      if (!Array.isArray(p.batches)) p.batches = [];
+      if (p.altUnit === undefined) p.altUnit = "";
+      if (p.conversion === undefined) p.conversion = 0;
+    });
+    /* ইনভয়েজের ঐচ্ছিক ফিল্ড (engine ||0 দিয়ে পড়ে; এখানে শুধু dueDate ফাঁকা রাখা হয় না) */
+    /* ইতিহাস: l থেকে history তৈরি (আগে থেকে থাকলে id মিলিয়ে মেশানো) */
+    var histById = {};
+    arr(D, "history").forEach(function (h) { if (h && h.id) histById[h.id] = h; });
+    arr(D, "l").forEach(function (e) { if (e && e.id && !histById[e.id]) histById[e.id] = historyFromLog(e); });
+    D.history = Object.keys(histById).map(function (id) { return histById[id]; })
+      .sort(function (a, b) { return String(a.ts || "").localeCompare(String(b.ts || "")); });
+    D.schema = 2;
+    return D;
+  }
+  /* ব্যাকআপ merge (পুরনো নিয়ম: একই id-তে ব্যাকআপ জেতে, কিছু মোছে না)।
+   * id-বিহীন রেকর্ড বাদ যায় (পুরনো দুর্বলতা ঠিক করা হয়েছে)। */
+  function mergeBackup(D, b) {
+    var added = 0, replaced = 0, skipped = 0;
+    var keys = OLD_KEYS.concat(NEW_KEYS.filter(function (k) { return k !== "history"; }));
+    keys.forEach(function (k) {
+      if (!Array.isArray(D[k])) D[k] = [];
+      (Array.isArray(b[k]) ? b[k] : []).forEach(function (o) {
+        if (!o || !o.id) { skipped++; return; }
+        var i = D[k].findIndex(function (x) { return x.id === o.id; });
+        if (i < 0) { D[k].push(o); added++; } else { D[k][i] = o; replaced++; }
+      });
+    });
+    if (b.settings && typeof b.settings === "object") {
+      D.settings = deepMergeDefaults(clone(b.settings), D.settings || {});
+      /* ব্যাকআপের সেটিংস প্রাধান্য পায়, অনুপস্থিত কী বর্তমান থেকে */
+      var cur = D.settings;
+      D.settings = clone(b.settings);
+      deepMergeDefaults(D.settings, cur);
+      /* v1.0.3-এর (মার্কারবিহীন) ব্যাকআপ ইমপোর্টে বর্তমান মার্কার ধার করা
+       * যাবে না — নইলে পুরনো চালু-টগল ফিরে আসবে। মার্কার মুছে দিলে
+       * migrateData v1.0.4 সংশোধন আবার প্রয়োগ করে (চারটি বন্ধ)। */
+      if (!b.settings.v104KhataOffApplied) delete D.settings.v104KhataOffApplied;
+    }
+    D.c = D.c || {};
+    ["p", "s", "sr", "pr", "q", "ch", "po", "tr", "sc"].forEach(function (k) {
+      D.c[k] = Math.max(D.c[k] || 0, (b.c && b.c[k]) || 0);
+    });
+    migrateData(D);
+    return { added: added, replaced: replaced, skipped: skipped };
+  }
+
+  /* ======================================================================
+   * অনুমতি মডেল (পুরনো AREAS/FLAGS/PRESETS/AREA_W + নতুন এলাকা)
+   * স্তর: 0=নেই, 1=শুধু দেখা, 2=দেখা+লেখা
+   * ==================================================================== */
+  var AREAS = [["sale", "বিক্রয়"], ["purchase", "ক্রয়"], ["ret", "রিটার্ন"], ["stock", "পণ্য ও স্টক"], ["expense", "খরচ (সাধারণ ও স্থায়ী)"], ["money", "টাকার হিসাব ও ক্যাশ বুক"], ["fund", "ঋণ-বিনিয়োগ"], ["asset", "স্থায়ী সম্পদ"], ["ledger", "ক্রেতা/সরবরাহকারীর লেজার"], ["report", "রিপোর্ট ও খরচের লেজার"], ["branch", "শাখা ও পাঠানো"], ["hr", "বেতন ও কর্মচারী"], ["orders", "কোটেশন/চালান/অর্ডার"]];
+  var FLAGS = [["edit", "এডিট করতে পারবে"], ["del", "মুছতে পারবে"], ["cost", "ক্রয়মূল্য ও লাভ দেখতে পারবে"], ["hist", "ইতিহাস দেখতে পারবে"]];
+  var PRESETS = {
+    "বিক্রয়কর্মী": { role: "sales", p: { sale: 2, stock: 1, ledger: 1, orders: 2, branch: 1 }, f: {} },
+    "ক্যাশিয়ার": { role: "cashier", p: { sale: 2, ret: 2, money: 2, stock: 1, ledger: 1, orders: 1, branch: 1 }, f: {} },
+    "ক্রয় কর্মী": { role: "purchase", p: { purchase: 2, ret: 2, stock: 2, ledger: 1, orders: 2, branch: 1 }, f: { cost: true } },
+    "হিসাবরক্ষক": { role: "accountant", p: { sale: 1, purchase: 1, ret: 1, stock: 1, expense: 2, money: 2, fund: 2, asset: 2, ledger: 2, report: 1, branch: 1, hr: 2, orders: 1 }, f: { cost: true, hist: true, edit: true } },
+    "ম্যানেজার": { role: "manager", p: { sale: 2, purchase: 2, ret: 2, stock: 2, expense: 2, money: 2, fund: 2, asset: 2, ledger: 2, report: 2, branch: 2, hr: 2, orders: 2 }, f: { cost: true, hist: true, edit: true, del: true } },
+    "শুধু দেখা": { role: "viewer", p: { sale: 1, purchase: 1, ret: 1, stock: 1, expense: 1, money: 1, fund: 1, asset: 1, ledger: 1, report: 1, branch: 1, hr: 1, orders: 1 }, f: { cost: true } }
+  };
+  var ROLES = [
+    { id: "owner", label: "মালিক" }, { id: "manager", label: "ম্যানেজার" }, { id: "cashier", label: "ক্যাশিয়ার" },
+    { id: "sales", label: "বিক্রয়কর্মী" }, { id: "purchase", label: "ক্রয় কর্মী" }, { id: "accountant", label: "হিসাবরক্ষক" },
+    { id: "viewer", label: "শুধু দেখা" }, { id: "staff", label: "কর্মী" }
+  ];
+  /* area → লেখাযোগ্য kind (পুরনো AREA_W + নতুন kind) */
+  var AREA_W = {
+    sale: ["s", "t"], purchase: ["p", "t"], ret: ["r", "t"], expense: ["e", "t", "h", "f"],
+    money: ["t", "cheques", "bankRecons"], fund: ["n", "u", "t", "e"], asset: ["x", "t"],
+    stock: ["k", "a", "stockCounts"], branch: ["branches", "transfers"], hr: ["employees", "payroll", "e", "t"],
+    orders: ["quotations", "challans", "purchaseOrders", "webOrders"], ledger: ["parties", "khata", "notes", "t"], report: ["yearClosings"]
+  };
+  function wmap(p) {
+    var w = { l: true };
+    Object.keys(AREA_W).forEach(function (a) { if ((p[a] || 0) >= 2) AREA_W[a].forEach(function (k) { w[k] = true; }); });
+    return w;
+  }
+  function ownerPerms() {
+    var p = {};
+    AREAS.forEach(function (a) { p[a[0]] = 2; });
+    return { p: p, f: { edit: true, del: true, cost: true, hist: true, cfg: true }, canEdit: true, canDel: true, w: wmap(p) };
+  }
+  function permLevel(user, area) {
+    if (!user) return 0;
+    if (user.role === "owner") return 2;
+    return (user.p && user.p[area]) || 0;
+  }
+  function userCan(user, area, level) { return permLevel(user, area) >= (level == null ? 1 : level); }
+  function userFlag(user, f) { return !!user && (user.role === "owner" || !!(user.f && user.f[f])); }
+  var KIND_AREA = { p: ["purchase"], s: ["sale"], r: ["ret"], e: ["expense", "fund", "hr"], t: ["money", "sale", "purchase", "expense", "fund", "asset", "ret", "hr"], a: ["stock"], f: ["expense"], k: ["stock"], n: ["fund"], u: ["fund"], x: ["asset"], h: ["expense"], branches: ["branch"], transfers: ["branch"], employees: ["hr"], payroll: ["hr"], cheques: ["money"], bankRecons: ["money"], quotations: ["orders"], challans: ["orders"], purchaseOrders: ["orders"], webOrders: ["orders"], stockCounts: ["stock"], parties: ["ledger"], yearClosings: ["report"], khata: ["ledger"], notes: ["ledger"], l: [], history: [] };
+  function kindCanWrite(user, kind) {
+    if (!user) return false;
+    if (user.role === "owner") return true;
+    return (KIND_AREA[kind] || []).some(function (a) { return userCan(user, a, 2); });
+  }
+  function kindCanView(user, kind) {
+    if (!user) return false;
+    if (user.role === "owner") return true;
+    var viewMap = { p: ["purchase"], s: ["sale"], r: ["ret", "sale", "purchase"], e: ["expense", "report"], t: ["money", "sale", "purchase"], a: ["stock"], f: ["expense"], k: ["stock"], n: ["fund"], u: ["fund"], x: ["asset"], branches: ["branch"], transfers: ["branch"], employees: ["hr"], payroll: ["hr"], cheques: ["money"], bankRecons: ["money"], quotations: ["orders"], challans: ["orders"], purchaseOrders: ["orders"], webOrders: ["orders"], stockCounts: ["stock"], parties: ["ledger"], yearClosings: ["report"], khata: ["ledger"], notes: ["ledger"] };
+    return (viewMap[kind] || []).some(function (a) { return userCan(user, a, 1); });
+  }
+
+  /* ======================================================================
+   * H অবজেক্ট (API চুক্তি)
+   * ==================================================================== */
+  var H = {
+    /* ধ্রুবক ও ইউটিলিটি */
+    AC_OLD: AC_OLD, EH: EH, DEPHEAD: DEPHEAD, INTHEAD: INTHEAD, TYN: TYN, ENT: ENT,
+    OLD_KEYS: OLD_KEYS, NEW_KEYS: NEW_KEYS, EPS: EPS, MAIN_BRANCH: MAIN_BRANCH,
+    DEFAULT_MEDIUMS: DEFAULT_MEDIUMS, IDS: IDS, RK_LABEL: RK_LABEL,
+    AREAS: AREAS, FLAGS: FLAGS, PRESETS: PRESETS, ROLES: ROLES, AREA_W: AREA_W, KIND_AREA: KIND_AREA,
+    num: num, round2: round2, clone: clone, nm: nm, nk: nk, canon: canon, nz: nz,
+    normPhone: normPhone, phoneIntl: phoneIntl,
+    dn: dn, fmtD: fmtD, isDateStr: isDateStr, addDays: addDays, daysBetween: daysBetween,
+    monthOf: monthOf, nextM: nextM, prevM: prevM, monthEnd: monthEnd, dueDate: dueDate, wkStart: wkStart,
+    inRange: inRange, dhakaToday: dhakaToday, todayStr: todayStr, todayUTC: todayUTC, dateRange: dateRange,
+    uid: uid, newId: newId, makeNo: makeNo, seqMax: seqMax, seqCounters: seqCounters, nextNo: nextNo,
+    fmtNum: fmtNum, fmtMoney: fmtMoney, numLocaleOf: numLocaleOf, settingsOf: settingsOf,
+    branchOf: branchOf, branchesOf: branchesOf, branchName: branchName, hasBranches: hasBranches,
+    mediums: mediums, mediumLabel: mediumLabel, mediumKey: mediumKey,
+    /* ইনভয়েজ সূত্র */
+    lv: lv, tv: tv, tc: tc, dc: dc, st: st, tdc: tdc, dlv: dlv,
+    lineDiscountRaw: lineDiscountRaw, makeLineItem: makeLineItem, invoiceDiscount: invoiceDiscount,
+    cleanItems: cleanItems, cleanCosts: cleanCosts, invoiceTotals: invoiceTotals,
+    prodNames: prodNames, partyNames: partyNames, prod: prod, heads: heads, shopInfo: shopInfo,
+    /* বকেয়া/ব্যালেন্স */
+    rets: rets, retV: retV, retQ: retQ, retCg: retCg, paidOf: paidOf,
+    dueOf: dueOf, dueOfInvoice: dueOfInvoice, invoiceKind: invoiceKind,
+    mediumBalance: mediumBalance, allBalances: allBalances, duesList: duesList,
+    /* খাতা এন্ট্রি (v1.0.3) */
+    khataSign: khataSign, khataCashMoves: khataCashMoves, khataEntries: khataEntries,
+    khataNet: khataNet, khataPartyNets: khataPartyNets, khataLabel: khataLabel,
+    khataCashTx: khataCashTx, khataPartyNames: khataPartyNames,
+    buildKhataEntry: buildKhataEntry, applyKhataEdit: applyKhataEdit, khataMessage: khataMessage,
+    branchRecordCount: branchRecordCount, branchPartyCounts: branchPartyCounts, primaryBranchId: primaryBranchId,
+    /* মূল হিসাব */
+    calc: calc, saleCogs: saleCogs, avgCost: avgCost, stockOf: stockOf, stockValTotal: stockValTotal,
+    inTransitOf: inTransitOf, invoiceProfit: invoiceProfit, saleReport: saleReport, purchaseReport: purchaseReport, calcEntry: calcEntry,
+    productProfit: productProfit, topProducts: topProducts,
+    profitLoss: profitLoss, monthlyComparison: monthlyComparison, businessPosition: businessPosition,
+    snapshotData: snapshotData, cashFlow: cashFlow,
+    /* অবচয় */
+    aLife: aLife, aDay: aDay, aDep: aDep, aAcc: aAcc, aBookAt: aBookAt, dispGL: dispGL,
+    depRange: depRange, dispRange: dispRange, depreciation: depreciation, assetSummary: assetSummary,
+    /* ঋণ-বিনিয়োগ */
+    fundBalance: fundBalance, fundSummary: fundSummary, fundLedger: fundLedger, fundTxSet: fundTxSet, applyFund: applyFund,
+    /* স্থায়ী খরচ */
+    fxPaidEntry: fxPaidEntry, fxMonthStatus: fxMonthStatus, fxOverdue: fxOverdue, runAutoList: runAutoList, fxPay: fxPay, runAuto: runAuto,
+    /* লেজার/রিপোর্ট */
+    cashBook: cashBook, dueLabel: dueLabel, partyLedger: partyLedger, partySummary: partySummary,
+    exEntries: exEntries, expenseLedger: expenseLedger, stockReport: stockReport, stockDetail: stockDetail,
+    /* রেকর্ড তৈরি */
+    buildTx: buildTx, addTx: addTx, ensureHead: ensureHead, seedHeads: seedHeads,
+    buildPurchase: buildPurchase, buildSale: buildSale, rebuildSaleCostTx: rebuildSaleCostTx,
+    buildPayment: buildPayment, buildExpense: buildExpense, editExpense: editExpense, editTx: editTx, txEditable: txEditable,
+    buildManualTx: buildManualTx, buildAdjustment: buildAdjustment, adjustmentGuard: adjustmentGuard,
+    stockCheckEdit: stockCheckEdit, saleStockGuard: saleStockGuard,
+    returnUnitValues: returnUnitValues, returnRows: returnRows, returnCash: returnCash, buildReturn: buildReturn,
+    assetTxSet: assetTxSet, applyAssetTx: applyAssetTx,
+    deleteRecord: deleteRecord, renameProduct: renameProduct, renameHead: renameHead,
+    headUsed: headUsed, productUsed: productUsed, snapOf: snapOf, refOf: refOf, diffSnap: diffSnap,
+    /* সার্চ */
+    searchParties: searchParties, searchBills: searchBills, searchAll: searchAll, findBill: findBill,
+    findProductByBarcode: findProductByBarcode, sx: sx,
+    /* সতর্কতা */
+    lowStockAlerts: lowStockAlerts, expiryAlerts: expiryAlerts, dueReminders: dueReminders, alerts: alerts,
+    /* কিস্তি/চেক/গণনা */
+    installmentSchedule: installmentSchedule, installmentSummary: installmentSummary,
+    chequeSummary: chequeSummary, buildChequeClearTx: buildChequeClearTx,
+    stockCountDiff: stockCountDiff, applyStockCount: applyStockCount,
+    /* শাখা-পাঠানো */
+    buildTransfer: buildTransfer, transferSummary: transferSummary,
+    /* নতুন ডকুমেন্ট */
+    quotationTotals: quotationTotals, quotationStatus: quotationStatus, buildQuotation: buildQuotation, quotationToSaleInput: quotationToSaleInput,
+    buildChallan: buildChallan, poReceivedQty: poReceivedQty, poPending: poPending, poStatus: poStatus, buildPurchaseOrder: buildPurchaseOrder,
+    mapWebOrder: mapWebOrder, webOrderSaleInput: webOrderSaleInput,
+    buildPayroll: buildPayroll, payrollSummary: payrollSummary,
+    /* একক/লক/বছর */
+    toBaseQty: toBaseQty, fromBaseQty: fromBaseQty, convertQty: convertQty,
+    lockedMonthSet: lockedMonthSet, isMonthLocked: isMonthLocked, isYearClosed: isYearClosed,
+    yearEndSummary: yearEndSummary, buildYearClosing: buildYearClosing,
+    /* যাচাই */
+    effectiveUnitPrice: effectiveUnitPrice, belowCostWarnings: belowCostWarnings, validateEntry: validateEntry,
+    /* রসিদ/বার্তা/সারসংক্ষেপ */
+    receiptData: receiptData, returnReceiptData: returnReceiptData, dueMessage: dueMessage, whatsappLink: whatsappLink,
+    daySummary: daySummary, chartData: chartData, bankRecon: bankRecon,
+    parseProductRows: parseProductRows, importProducts: importProducts,
+    /* ডাটা কাঠামো */
+    defaultSettings: defaultSettings, emptyData: emptyData, migrateData: migrateData, mergeBackup: mergeBackup,
+    historyFromLog: historyFromLog, deepMergeDefaults: deepMergeDefaults,
+    /* অনুমতি */
+    wmap: wmap, ownerPerms: ownerPerms, permLevel: permLevel, userCan: userCan, userFlag: userFlag,
+    kindCanWrite: kindCanWrite, kindCanView: kindCanView
+  };
+  return H;
+});

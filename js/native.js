@@ -1,0 +1,213 @@
+/* ব্যবসার হিসাব — Capacitor সেতু (native.js)
+ * সব native call guarded: প্লাগইন না থাকলে ওয়েব fallback, কখনো crash নয়। */
+(function (root) {
+  "use strict";
+  function cap() { try { return root.Capacitor || null; } catch (e) { return null; } }
+  function plugin(name) {
+    try {
+      var c = cap();
+      if (!c) return null;
+      if (c.Plugins && c.Plugins[name]) return c.Plugins[name];
+      if (typeof c.registerPlugin === "function") return c.registerPlugin(name);
+      return null;
+    } catch (e) { return null; }
+  }
+  function isNative() {
+    try { var c = cap(); return !!(c && typeof c.isNativePlatform === "function" && c.isNativePlatform()); }
+    catch (e) { return false; }
+  }
+
+  /* ---------- ফাইল সেভ ---------- */
+  function blobToBase64(blob) {
+    return new Promise(function (res, rej) {
+      var r = new FileReader();
+      r.onload = function () { res(String(r.result || "").split(",")[1] || ""); };
+      r.onerror = rej;
+      r.readAsDataURL(blob);
+    });
+  }
+  function saveFile(name, data, mime) {
+    mime = mime || "application/octet-stream";
+    var blob = data instanceof Blob ? data : new Blob([data], { type: mime });
+    var FS = plugin("Filesystem");
+    if (FS && typeof FS.writeFile === "function") {
+      return blobToBase64(blob).then(function (b64) {
+        return FS.writeFile({ path: name, data: b64, directory: "DOCUMENTS", recursive: true });
+      }).then(function (r) {
+        return { ok: true, uri: (r && r.uri) || "", name: name, native: true };
+      }).catch(function () { return webDownload(name, blob); });
+    }
+    return Promise.resolve(webDownload(name, blob));
+  }
+  function webDownload(name, blob) {
+    try {
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { try { URL.revokeObjectURL(a.href); } catch (e) {} }, 4000);
+      return { ok: true, name: name, native: false };
+    } catch (e) { return { ok: false, error: String(e && e.message || e), name: name }; }
+  }
+
+  /* ---------- শেয়ার ---------- */
+  function shareText(title, text, url) {
+    var SH = plugin("Share");
+    if (SH && typeof SH.share === "function") {
+      return SH.share({ title: title || "", text: text || "", url: url || undefined, dialogTitle: title || "শেয়ার" })
+        .then(function () { return { ok: true }; })
+        .catch(function (e) { return { ok: false, error: String(e && e.message || e) }; });
+    }
+    if (root.navigator && typeof root.navigator.share === "function") {
+      return root.navigator.share({ title: title || "", text: text || "", url: url || undefined })
+        .then(function () { return { ok: true }; })
+        .catch(function (e) { return { ok: false, error: String(e && e.message || e) }; });
+    }
+    return copyText((text || "") + (url ? "\n" + url : "")).then(function (ok) {
+      return { ok: ok, copied: ok, error: ok ? "" : "শেয়ার করা যায়নি" };
+    });
+  }
+  function shareFile(name, data, mime, title, text) {
+    mime = mime || "application/octet-stream";
+    var blob = data instanceof Blob ? data : new Blob([data], { type: mime });
+    var SH = plugin("Share"), FS = plugin("Filesystem");
+    if (SH && FS && typeof FS.writeFile === "function" && typeof SH.share === "function") {
+      return blobToBase64(blob).then(function (b64) {
+        return FS.writeFile({ path: name, data: b64, directory: "CACHE", recursive: true });
+      }).then(function (r) {
+        return SH.share({ title: title || name, text: text || "", files: [r.uri], dialogTitle: title || "শেয়ার" });
+      }).then(function () { return { ok: true }; })
+        .catch(function () { return saveFile(name, blob, mime); });
+    }
+    if (root.navigator && typeof root.navigator.share === "function" && typeof File !== "undefined") {
+      try {
+        var f = new File([blob], name, { type: mime });
+        if (!root.navigator.canShare || root.navigator.canShare({ files: [f] })) {
+          return root.navigator.share({ title: title || name, text: text || "", files: [f] })
+            .then(function () { return { ok: true }; })
+            .catch(function () { return saveFile(name, blob, mime); });
+        }
+      } catch (e) { /* fallback নিচে */ }
+    }
+    return saveFile(name, blob, mime);
+  }
+  function copyText(text) {
+    try {
+      if (root.navigator && root.navigator.clipboard && root.navigator.clipboard.writeText) {
+        return root.navigator.clipboard.writeText(String(text || "")).then(function () { return true; }).catch(function () { return false; });
+      }
+    } catch (e) {}
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = String(text || ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      var ok = document.execCommand && document.execCommand("copy");
+      ta.remove();
+      return Promise.resolve(!!ok);
+    } catch (e) { return Promise.resolve(false); }
+  }
+
+  /* ---------- নোটিফিকেশন ---------- */
+  function notifPlugin() { return plugin("LocalNotifications"); }
+  function requestNotifPermission() {
+    var LN = notifPlugin();
+    if (!LN) return Promise.resolve(false);
+    try {
+      if (typeof LN.requestPermissions === "function") {
+        return LN.requestPermissions().then(function (r) { return !!(r && r.display === "granted"); }).catch(function () { return false; });
+      }
+      if (typeof LN.checkPermissions === "function") {
+        return LN.checkPermissions().then(function (r) { return !!(r && r.display === "granted"); }).catch(function () { return false; });
+      }
+    } catch (e) {}
+    return Promise.resolve(false);
+  }
+  function scheduleNotifications(list) {
+    var LN = notifPlugin();
+    if (!LN || typeof LN.schedule !== "function" || !list || !list.length) return Promise.resolve(false);
+    return requestNotifPermission().then(function (granted) {
+      if (!granted) return false;
+      var notifs = list.map(function (n, i) {
+        return {
+          id: 1000 + i,
+          title: n.title || "Confidence Hisab",
+          body: n.body || "",
+          schedule: n.at ? { at: new Date(n.at), allowWhileIdle: true } : undefined,
+          extra: n.extra || {}
+        };
+      });
+      var cancel = (typeof LN.getPending === "function")
+        ? LN.getPending().then(function (p) {
+            var ids = ((p && p.notifications) || []).map(function (x) { return { id: x.id }; });
+            return ids.length && typeof LN.cancel === "function" ? LN.cancel({ notifications: ids }) : null;
+          }).catch(function () { return null; })
+        : Promise.resolve(null);
+      return cancel.then(function () { return LN.schedule({ notifications: notifs }); })
+        .then(function () { return true; }).catch(function () { return false; });
+    }).catch(function () { return false; });
+  }
+  function notifyNow(title, body) {
+    return scheduleNotifications([{ title: title, body: body, at: new Date(Date.now() + 1500) }]);
+  }
+
+  /* ---------- ব্যাক বোতাম ---------- */
+  var backHandler = null;
+  function onBackButton(fn) {
+    backHandler = fn;
+    var App = plugin("App");
+    if (App && typeof App.addListener === "function") {
+      try {
+        App.addListener("backButton", function (ev) {
+          try { if (backHandler) backHandler(ev || {}); } catch (e) {}
+        });
+        return true;
+      } catch (e) { return false; }
+    }
+    return false;
+  }
+  function exitApp() {
+    var App = plugin("App");
+    if (App && typeof App.exitApp === "function") {
+      try { App.exitApp(); return true; } catch (e) { return false; }
+    }
+    return false;
+  }
+
+  /* ---------- ছবি বাছাই (ওয়েব file input; ক্যামেরা capture attribute) ---------- */
+  function pickImage(useCamera) {
+    return new Promise(function (resolve) {
+      try {
+        var inp = document.createElement("input");
+        inp.type = "file"; inp.accept = "image/*";
+        if (useCamera) inp.setAttribute("capture", "environment");
+        inp.onchange = function () {
+          var f = inp.files && inp.files[0];
+          if (!f) { resolve(null); return; }
+          var r = new FileReader();
+          r.onload = function () { resolve(String(r.result || "")); };
+          r.onerror = function () { resolve(null); };
+          r.readAsDataURL(f);
+        };
+        inp.click();
+      } catch (e) { resolve(null); }
+    });
+  }
+  function pickFile(accept) {
+    return new Promise(function (resolve) {
+      try {
+        var inp = document.createElement("input");
+        inp.type = "file"; if (accept) inp.accept = accept;
+        inp.onchange = function () { resolve((inp.files && inp.files[0]) || null); };
+        inp.click();
+      } catch (e) { resolve(null); }
+    });
+  }
+
+  root.Native = {
+    isNative: isNative, plugin: plugin,
+    saveFile: saveFile, shareText: shareText, shareFile: shareFile, copyText: copyText,
+    requestNotifPermission: requestNotifPermission, scheduleNotifications: scheduleNotifications, notifyNow: notifyNow,
+    onBackButton: onBackButton, exitApp: exitApp,
+    pickImage: pickImage, pickFile: pickFile
+  };
+})(typeof self !== "undefined" ? self : this);

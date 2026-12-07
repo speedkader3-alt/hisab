@@ -1,0 +1,1466 @@
+/* ব্যবসার হিসাব — নতুন ফিচারের স্ক্রিনসমূহ (screens-new.js) */
+(function (root) {
+  "use strict";
+  var H = root.H, S = root.S, N = root.Native || {}, U = root.UI;
+  if (!U) return;
+  var t = U.t, esc = U.esc, fmt = U.fmt, money = U.money, num = U.num, D = U.D;
+  var $ = U.$, $all = U.$all, val = U.val, numVal = U.numVal;
+  var can = U.can, flag = U.flag, feat = U.feat, isOwner = U.isOwner;
+  var go = U.go, screen = U.screen, toast = U.toast, showResult = U.showResult;
+  var tableHTML = U.tableHTML, kv = U.kv;
+
+  function delBtn(kind, id) {
+    return '<button type="button" class="btn danger sm" data-del="' + kind + ":" + id + '">🗑 ' + t("del") + "</button>";
+  }
+  function bindDeletes(el, after) {
+    $all("[data-del]", el).forEach(function (b) {
+      b.onclick = function (e) {
+        e.stopPropagation();
+        var parts = b.getAttribute("data-del").split(":");
+        U.confirmDlg(t("confirmDelete")).then(function (ok) {
+          if (!ok) return;
+          S.del(parts[0], parts[1]).then(function (res) {
+            if (res && res.ok === false && res.error) { toast(res.error, true); return; }
+            toast("মুছে ফেলা হয়েছে");
+            if (after) after(); else U.rerender();
+          }).catch(function (err) { toast(String(err && err.message || err), true); });
+        });
+      };
+    });
+  }
+  function simpleItemsEditor(prefix, withPrice, items) {
+    items = items && items.length ? items : [{ i: "", q: "", u: "" }];
+    return '<div id="' + prefix + 'Items">' + items.map(function (it, i) {
+      return '<div class="item-row" data-sitem="' + i + '"><div class="row">' +
+        '<label style="flex:2 1 160px">পণ্য<input data-f="i" value="' + esc(it.i) + '" autocomplete="off"></label>' +
+        '<label>' + t("qty") + '<input data-f="q" type="number" min="0" step="any" value="' + esc(it.q) + '"></label>' +
+        (withPrice ? '<label>' + t("unitPrice") + '<input data-f="u" type="number" min="0" step="any" value="' + esc(it.u) + '"></label>' : "") +
+        '<button type="button" class="btn ghost sm rm" data-rm="1">✕</button></div></div>';
+    }).join("") + "</div>" +
+      '<button type="button" class="btn ghost sm" id="' + prefix + 'Add">＋ পণ্য যোগ</button>';
+  }
+  function bindSimpleItems(el, prefix, withPrice) {
+    var box = $("#" + prefix + "Items", el);
+    function bindRow(row) {
+      var rm = row.querySelector("[data-rm]");
+      if (rm) rm.onclick = function () { row.remove(); };
+      var nameInp = row.querySelector('[data-f="i"]');
+      if (nameInp) U.bindProductSuggest(nameInp, {
+        onPick: function (it) {
+          if (!withPrice) return;
+          var u = row.querySelector('[data-f="u"]');
+          if (u && !num(u.value) && it.product && it.product.sp) u.value = it.product.sp;
+        }
+      });
+    }
+    $all("[data-sitem]", box).forEach(bindRow);
+    $("#" + prefix + "Add", el).onclick = function () {
+      var div = document.createElement("div");
+      div.innerHTML = '<div class="item-row" data-sitem="x"><div class="row">' +
+        '<label style="flex:2 1 160px">পণ্য<input data-f="i" autocomplete="off"></label>' +
+        '<label>' + t("qty") + '<input data-f="q" type="number" min="0" step="any"></label>' +
+        (withPrice ? '<label>' + t("unitPrice") + '<input data-f="u" type="number" min="0" step="any"></label>' : "") +
+        '<button type="button" class="btn ghost sm rm" data-rm="1">✕</button></div></div>';
+      var row = div.firstChild; box.appendChild(row); bindRow(row);
+    };
+    return function read() {
+      return $all("[data-sitem]", box).map(function (row) {
+        var g = function (f) { var n = row.querySelector('[data-f="' + f + '"]'); return n ? n.value : ""; };
+        var o = { i: H.nm(g("i")), q: num(g("q")) };
+        if (withPrice) o.u = num(g("u"));
+        return o;
+      }).filter(function (x) { return x.i && x.q > 0; });
+    };
+  }
+
+  /* ================= ক্রয় অর্ডার ================= */
+  screen("purchaseOrders", "purchaseOrders", function (el) {
+    var canW = can("orders", 2);
+    var list = (D().purchaseOrders || []).slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); });
+    var stLb = { open: "খোলা", partial: "আংশিক পাওয়া", received: "পাওয়া হয়েছে", cancelled: "বাতিল" };
+    el.innerHTML =
+      '<div class="fab-row">' + (canW ? '<button class="btn" id="poNew" type="button">＋ নতুন ক্রয় অর্ডার</button>' : "") + "</div>" +
+      '<div class="card"><h3>' + t("purchaseOrders") + "</h3>" +
+      (list.length ? list.map(function (po) {
+        var st = H.poStatus(po);
+        var pend = H.poPending(po);
+        return '<div class="list-item" data-po="' + po.id + '"><div class="grow"><div class="t1">' + esc(po.no) + " — " + esc(po.who || "") + '</div><div class="t2">' +
+          esc(po.d) + (po.expectedDate ? " • প্রত্যাশিত " + esc(po.expectedDate) : "") + " • বাকি " + fmt(pend.reduce(function (a, x) { return a + x.pending; }, 0)) +
+          '</div></div><span class="badge ' + (st === "received" ? "ok" : st === "cancelled" ? "bad" : "warn") + '">' + esc(stLb[st] || st) + "</span></div>";
+      }).join("") : '<p class="empty">' + t("noData") + "</p>") + "</div>";
+    var nw = $("#poNew", el); if (nw) nw.onclick = function () { go("poForm", {}); };
+    $all("[data-po]", el).forEach(function (n) {
+      n.onclick = function () {
+        var po = (D().purchaseOrders || []).find(function (x) { return x.id === n.getAttribute("data-po"); });
+        var pend = H.poPending(po);
+        U.openModal("<h3>" + esc(po.no) + " — " + esc(po.who || "") + "</h3>" +
+          kv(t("date"), esc(po.d)) + (po.expectedDate ? kv("প্রত্যাশিত তারিখ", esc(po.expectedDate)) : "") +
+          tableHTML([{ t: t("productsHead") }, { t: "অর্ডার", num: true }, { t: "পাওয়া", num: true }, { t: "বাকি", num: true }],
+            pend.map(function (x) {
+              return "<tr><td>" + esc(x.i) + '</td><td class="num">' + fmt(x.ordered) + '</td><td class="num">' + fmt(x.received) + '</td><td class="num">' + fmt(x.pending) + "</td></tr>";
+            })) +
+          '<div class="acts">' +
+          (canW && H.poStatus(po) !== "received" && H.poStatus(po) !== "cancelled" ? '<button class="btn" id="poRecv" type="button">মাল পাওয়া → ক্রয় করুন</button>' : "") +
+          (canW && H.poStatus(po) !== "cancelled" ? '<button class="btn ghost" id="poCancel" type="button">অর্ডার বাতিল</button>' : "") +
+          '<button class="btn ghost" id="poClose" type="button">' + t("close") + "</button></div>",
+          function (m) {
+            $("#poClose", m).onclick = U.closeModal;
+            var rv = $("#poRecv", m);
+            if (rv) rv.onclick = function () {
+              U.closeModal();
+              var items = pend.filter(function (x) { return x.pending > 0; }).map(function (x) {
+                var orig = (po.items || []).find(function (y) { return y.i === x.i; }) || {};
+                return { i: x.i, q: x.pending, u: orig.u || 0, d: 0 };
+              });
+              go("purchaseForm", {
+                prefill: { who: po.who, ph: po.ph, ad: po.ad, items: items, branchId: H.branchOf(po) },
+                onDone: function (res) {
+                  if (res && res.invoice) {
+                    po.received = po.received || [];
+                    po.received.push({ purchaseId: res.invoice.id, d: res.invoice.d, items: res.invoice.items.map(function (x) { return { i: x.i, q: x.q }; }) });
+                    po.status = H.poStatus(po);
+                    S.put("purchaseOrders", po).then(function () { toast("ক্রয় অর্ডারে মাল পাওয়া লেখা হয়েছে"); });
+                  }
+                }
+              });
+            };
+            var cn = $("#poCancel", m);
+            if (cn) cn.onclick = function () {
+              U.confirmDlg("অর্ডারটি বাতিল করবেন?").then(function (ok) {
+                if (!ok) return;
+                po.status = "cancelled";
+                S.put("purchaseOrders", po).then(function () { U.closeModal(); toast(t("saved")); U.rerender(); });
+              });
+            };
+          });
+      };
+    });
+  });
+  screen("poForm", "purchaseOrders", function (el) {
+    el.innerHTML = '<div class="card"><h3>নতুন ক্রয় অর্ডার</h3>' +
+      '<div class="row"><label>' + t("date") + '<input type="date" id="poD" value="' + U.today() + '"></label>' +
+      '<label>মাল পাওয়ার প্রত্যাশিত তারিখ<input type="date" id="poExp"></label></div>' +
+      U.partyPickerHTML("po", "p", {}) +
+      "<h3>" + t("productsHead") + "</h3>" + simpleItemsEditor("po", true, []) +
+      '<label>' + t("note") + '<input id="poN"></label>' +
+      '<button class="btn block" id="poSave" type="button">' + t("save") + "</button></div>";
+    U.bindPartyPicker(el, "po", "p");
+    var read = bindSimpleItems(el, "po", true);
+    $("#poSave", el).onclick = function () {
+      S.addPurchaseOrder({
+        d: val(el, "#poD"), who: val(el, "#poWho"), ph: val(el, "#poPh"), ad: val(el, "#poAd"),
+        items: read(), expectedDate: val(el, "#poExp"), note: val(el, "#poN"), branchId: U.writeBranch()
+      }).then(function (res) { if (showResult(res)) go("purchaseOrders", {}, true); });
+    };
+  });
+
+  /* ================= কোটেশন ================= */
+  screen("quotations", "quotations", function (el) {
+    var canW = can("orders", 2);
+    var list = (D().quotations || []).slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); });
+    var stLb = { open: "খোলা", converted: "বিক্রয় হয়েছে", expired: "মেয়াদ শেষ", cancelled: "বাতিল" };
+    el.innerHTML =
+      '<div class="fab-row">' + (canW ? '<button class="btn accent" id="qNew" type="button">＋ নতুন কোটেশন</button>' : "") + "</div>" +
+      '<div class="card"><h3>' + t("quotations") + "</h3>" +
+      (list.length ? list.map(function (q) {
+        var st = H.quotationStatus(q);
+        var tot = H.quotationTotals(q);
+        return '<div class="list-item" data-q="' + q.id + '"><div class="grow"><div class="t1">' + esc(q.no) + " — " + esc(q.who || "") + '</div><div class="t2">' +
+          esc(q.d) + (q.validTill ? " • বৈধ " + esc(q.validTill) + " পর্যন্ত" : "") + " • " + money(tot.salePayable) +
+          '</div></div><span class="badge ' + (st === "converted" ? "ok" : st === "expired" || st === "cancelled" ? "bad" : "warn") + '">' + esc(stLb[st] || st) + "</span></div>";
+      }).join("") : '<p class="empty">' + t("noData") + "</p>") + "</div>";
+    var nw = $("#qNew", el); if (nw) nw.onclick = function () { go("quoteForm", {}); };
+    $all("[data-q]", el).forEach(function (n) {
+      n.onclick = function () {
+        var q = (D().quotations || []).find(function (x) { return x.id === n.getAttribute("data-q"); });
+        var tot = H.quotationTotals(q);
+        U.openModal("<h3>" + esc(q.no) + " — " + esc(q.who || "") + "</h3>" +
+          tableHTML([{ t: t("productsHead") }, { t: t("qty"), num: true }, { t: t("unitPrice"), num: true }, { t: t("lineTotal"), num: true }],
+            (q.items || []).map(function (x) {
+              return "<tr><td>" + esc(x.i) + '</td><td class="num">' + fmt(x.q) + '</td><td class="num">' + money(x.u) + '</td><td class="num">' + money(H.lv(x)) + "</td></tr>";
+            })) +
+          kv(t("total"), money(tot.salePayable)) +
+          '<div class="acts">' +
+          (canW && H.quotationStatus(q) !== "converted" ? '<button class="btn accent" id="qConv" type="button">বিক্রয়ে রূপান্তর</button>' : "") +
+          '<button class="btn ghost" id="qPdf" type="button">⬇ ' + t("pdf") + "</button>" +
+          (q.ph ? '<button class="btn ghost" id="qWa" type="button">WhatsApp</button>' : "") +
+          (canW && (flag("del") || isOwner()) ? '<button class="btn danger" id="qDel" type="button">' + t("del") + "</button>" : "") +
+          '<button class="btn ghost" id="qClose" type="button">' + t("close") + "</button></div>",
+          function (m) {
+            $("#qClose", m).onclick = U.closeModal;
+            var cv = $("#qConv", m);
+            if (cv) cv.onclick = function () {
+              U.closeModal();
+              go("saleForm", {
+                prefill: H.quotationToSaleInput(q),
+                onDone: function (res) {
+                  if (res && res.invoice) {
+                    q.status = "converted"; q.convertedSaleId = res.invoice.id;
+                    S.put("quotations", q);
+                  }
+                }
+              });
+            };
+            $("#qPdf", m).onclick = function () {
+              var lines = [{ l: "কোটেশন " + q.no, r: q.d, bold: true }, { l: "ক্রেতা: " + (q.who || ""), r: q.ph || "" }, { sep: true }];
+              (q.items || []).forEach(function (x) { lines.push({ l: x.i + " ×" + fmt(x.q), r: money(H.lv(x)) }); });
+              lines.push({ sep: true }, { l: t("total"), r: money(tot.salePayable), bold: true });
+              if (q.validTill) lines.push("বৈধ: " + q.validTill + " পর্যন্ত");
+              U.pdfDownload(q.no, lines, q.no + ".pdf");
+            };
+            var wa = $("#qWa", m);
+            if (wa) wa.onclick = function () {
+              root.open(H.whatsappLink(q.ph, "কোটেশন " + q.no + "\nসর্বমোট: " + money(tot.salePayable) + (q.validTill ? "\nবৈধ: " + q.validTill + " পর্যন্ত" : "")), "_blank");
+            };
+            var del = $("#qDel", m);
+            if (del) del.onclick = function () {
+              U.confirmDlg(t("confirmDelete")).then(function (ok) {
+                if (!ok) return;
+                S.del("quotations", q.id).then(function () { U.closeModal(); toast("মুছে ফেলা হয়েছে"); U.rerender(); });
+              });
+            };
+          });
+      };
+    });
+  });
+  screen("quoteForm", "quotations", function (el) {
+    el.innerHTML = '<div class="card"><h3>নতুন কোটেশন</h3>' +
+      '<div class="row"><label>' + t("date") + '<input type="date" id="qD" value="' + U.today() + '"></label>' +
+      '<label>বৈধ থাকবে (তারিখ)<input type="date" id="qValid"></label></div>' +
+      U.partyPickerHTML("q", "s", {}) +
+      "<h3>" + t("productsHead") + "</h3>" + simpleItemsEditor("q", true, []) +
+      '<div class="row"><label>' + t("discount") + '<input type="number" id="qDv" min="0" step="any"></label>' +
+      '<label>' + t("discountType") + '<select id="qDu"><option value="৳">' + t("taka") + '</option><option value="%">' + t("percent") + "</option></select></label>" +
+      '<label>' + t("deliveryCharge") + '<input type="number" id="qDlv" min="0" step="any"></label></div>' +
+      '<label>' + t("note") + '<input id="qN"></label>' +
+      '<div class="sumbox" id="qSum"></div>' +
+      '<button class="btn block accent" id="qSave" type="button">' + t("save") + "</button></div>";
+    U.bindPartyPicker(el, "q", "s");
+    var read = bindSimpleItems(el, "q", true);
+    function refresh() {
+      var box = $("#qSum", el);
+      if (!box) return;
+      var items = read().map(function (x) { return H.makeLineItem(x.i, x.q, x.u, 0, false); });
+      var dc = H.invoiceDiscount(numVal(el, "#qDv"), val(el, "#qDu") === "%", H.tv({ items: items }));
+      var tot = H.invoiceTotals({ items: items, costs: [], dc: dc, dlv: numVal(el, "#qDlv") });
+      box.innerHTML = '<div class="line"><span>পণ্যের মোট</span><b>' + money(tot.tv) + '</b></div><div class="line grand"><span>সর্বমোট</span><b>' + money(tot.salePayable) + "</b></div>";
+    }
+    var qCard = el.querySelector(".card");
+    if (qCard) qCard.addEventListener("input", refresh);
+    refresh();
+    $("#qSave", el).onclick = function () {
+      S.addQuotation({
+        d: val(el, "#qD"), who: val(el, "#qWho"), ph: val(el, "#qPh"), ad: val(el, "#qAd"),
+        items: read().map(function (x) { return H.makeLineItem(x.i, x.q, x.u, 0, false); }),
+        dv: numVal(el, "#qDv"), du: val(el, "#qDu"), dlv: numVal(el, "#qDlv"),
+        validTill: val(el, "#qValid"), note: val(el, "#qN"), branchId: U.writeBranch()
+      }).then(function (res) { if (showResult(res)) go("quotations", {}, true); });
+    };
+  });
+
+  /* ================= চালান ================= */
+  screen("challans", "challans", function (el) {
+    var canW = can("orders", 2);
+    var list = (D().challans || []).slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); });
+    el.innerHTML =
+      '<div class="fab-row">' + (canW ? '<button class="btn" id="chNew" type="button">＋ নতুন চালান</button>' : "") + "</div>" +
+      '<div class="card"><h3>' + t("challans") + "</h3>" +
+      (list.length ? list.map(function (c) {
+        return '<div class="list-item" data-ch="' + c.id + '"><div class="grow"><div class="t1">' + esc(c.no) + " — " + esc(c.who || "") + '</div><div class="t2">' +
+          esc(c.d) + (c.refNo ? " • বিক্রয় " + esc(c.refNo) : "") + " • " + (c.items || []).map(function (x) { return esc(x.i) + " ×" + fmt(x.q); }).join(", ") +
+          '</div></div><span class="badge">' + esc(c.status || "delivered") + "</span></div>";
+      }).join("") : '<p class="empty">' + t("noData") + "</p>") + "</div>";
+    var nw = $("#chNew", el); if (nw) nw.onclick = function () { go("challanForm", {}); };
+    $all("[data-ch]", el).forEach(function (n) {
+      n.onclick = function () {
+        var c = (D().challans || []).find(function (x) { return x.id === n.getAttribute("data-ch"); });
+        U.openModal("<h3>চালান " + esc(c.no) + "</h3>" +
+          kv("গ্রহীতা", esc(c.who || "")) + kv(t("mobile"), esc(c.ph || "")) + kv(t("address"), esc(c.ad || "")) + kv(t("date"), esc(c.d)) +
+          tableHTML([{ t: t("productsHead") }, { t: t("qty"), num: true }],
+            (c.items || []).map(function (x) { return "<tr><td>" + esc(x.i) + '</td><td class="num">' + fmt(x.q) + "</td></tr>"; })) +
+          '<div class="acts"><button class="btn" id="chPdf" type="button">⬇ ' + t("pdf") + "</button>" +
+          '<button class="btn ghost" id="chPrint" type="button">🖨 ' + t("print") + "</button>" +
+          (canW && (flag("del") || isOwner()) ? '<button class="btn danger" id="chDel" type="button">' + t("del") + "</button>" : "") +
+          '<button class="btn ghost" id="chClose" type="button">' + t("close") + "</button></div>",
+          function (m) {
+            $("#chClose", m).onclick = U.closeModal;
+            function lines() {
+              var ls = [{ l: "ডেলিভারি চালান " + c.no, r: c.d, bold: true }, { l: "গ্রহীতা: " + (c.who || ""), r: c.ph || "" }, { sep: true }];
+              (c.items || []).forEach(function (x) { ls.push({ l: x.i, r: "×" + fmt(x.q) }); });
+              ls.push({ sep: true }, "গ্রহণকারীর স্বাক্ষর: ________________");
+              return ls;
+            }
+            $("#chPdf", m).onclick = function () { U.pdfDownload(c.no, lines(), c.no + ".pdf"); };
+            $("#chPrint", m).onclick = function () {
+              U.printHTML('<div class="paper"><h2>ডেলিভারি চালান ' + esc(c.no) + "</h2>" + kv("গ্রহীতা", esc(c.who || "")) +
+                tableHTML([{ t: t("productsHead") }, { t: t("qty"), num: true }], (c.items || []).map(function (x) { return "<tr><td>" + esc(x.i) + '</td><td class="num">' + fmt(x.q) + "</td></tr>"; })) +
+                "<p>গ্রহণকারীর স্বাক্ষর: ________________</p></div>");
+            };
+            var del = $("#chDel", m);
+            if (del) del.onclick = function () {
+              U.confirmDlg(t("confirmDelete")).then(function (ok) {
+                if (!ok) return;
+                S.del("challans", c.id).then(function () { U.closeModal(); toast("মুছে ফেলা হয়েছে"); U.rerender(); });
+              });
+            };
+          });
+      };
+    });
+  });
+  screen("challanForm", "challans", function (el, params) {
+    var sale = params.saleId ? (D().s || []).find(function (x) { return x.id === params.saleId; }) : null;
+    el.innerHTML = '<div class="card"><h3>নতুন ডেলিভারি চালান</h3>' +
+      '<div class="row"><label>' + t("date") + '<input type="date" id="chD" value="' + U.today() + '"></label>' +
+      '<label>সংযুক্ত বিক্রয় ইনভয়েজ<select id="chSale"><option value="">— নেই —</option>' +
+      (D().s || []).slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); }).map(function (s) {
+        return '<option value="' + s.id + '"' + (sale && sale.id === s.id ? " selected" : "") + ">" + esc(s.no) + " — " + esc(s.who) + "</option>";
+      }).join("") + "</select></label></div>" +
+      '<label>গ্রহীতার নাম<input id="chWho" value="' + esc(sale ? sale.who : "") + '"></label>' +
+      '<div class="row"><label>' + t("mobile") + '<input id="chPh" type="tel" value="' + esc(sale ? sale.ph : "") + '"></label>' +
+      '<label>' + t("address") + '<input id="chAd" value="' + esc(sale ? sale.ad : "") + '"></label></div>' +
+      "<h3>" + t("productsHead") + "</h3>" + simpleItemsEditor("ch", false, sale ? sale.items : []) +
+      '<label>অবস্থা<select id="chSt"><option value="delivered">পৌঁছে দেওয়া হয়েছে</option><option value="pending">পথে আছে</option></select></label>' +
+      '<label>' + t("note") + '<input id="chN"></label>' +
+      '<button class="btn block" id="chSave" type="button">' + t("save") + "</button></div>";
+    var read = bindSimpleItems(el, "ch", false);
+    $("#chSale", el).addEventListener("change", function (e) {
+      var s = (D().s || []).find(function (x) { return x.id === e.target.value; });
+      if (s) { $("#chWho", el).value = s.who || ""; $("#chPh", el).value = s.ph || ""; $("#chAd", el).value = s.ad || ""; }
+    });
+    $("#chSave", el).onclick = function () {
+      var s = (D().s || []).find(function (x) { return x.id === val(el, "#chSale"); });
+      S.addChallan({
+        d: val(el, "#chD"), who: val(el, "#chWho"), ph: val(el, "#chPh"), ad: val(el, "#chAd"),
+        items: read(), refSaleId: s ? s.id : "", refNo: s ? s.no : "",
+        status: val(el, "#chSt"), note: val(el, "#chN"), branchId: U.writeBranch()
+      }).then(function (res) { if (showResult(res)) go("challans", {}, true); });
+    };
+  });
+
+  /* ================= ওয়েবসাইটের অর্ডার ================= */
+  screen("webOrders", "webOrders", function (el) {
+    var canW = can("orders", 2);
+    var wa = U.settings().webApi || {};
+    var list = (D().webOrders || []).slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); });
+    el.innerHTML =
+      '<div class="card"><h3>ওয়েবসাইট থেকে অর্ডার আনুন</h3>' +
+      (wa.url ? '<p class="small muted">API: ' + esc(wa.url) + "</p>" : '<div class="alert">সেটিংসে ওয়েবসাইটের অর্ডার API ঠিকানা দেওয়া হয়নি। সেটিংস → ওয়েবসাইট অর্ডার সেটিংসে দিন।</div>') +
+      '<div class="acts"><button class="btn" id="woFetch" type="button">🌐 অর্ডার টেনে আনুন</button>' +
+      '<button class="btn ghost" id="woManual" type="button">হাতে অর্ডার যোগ</button>' +
+      '<button class="btn ghost" id="woSettings" type="button">' + t("settings") + "</button></div>" +
+      '<div id="woMsg"></div></div>' +
+      '<div class="card"><h3>' + t("webOrders") + "</h3><div id=\"woList\">" +
+      (list.length ? list.map(function (o) {
+        return '<div class="list-item" data-wo="' + o.id + '"><div class="grow"><div class="t1">#' + esc(o.extId || o.id) + " — " + esc(o.who || "") + '</div><div class="t2">' +
+          esc(o.d) + (o.ph ? " • " + esc(o.ph) : "") + " • " + money(o.total || 0) + " • " + (o.items || []).map(function (x) { return esc(x.i) + " ×" + fmt(x.q); }).join(", ") +
+          '</div></div><span class="badge ' + (o.status === "converted" ? "ok" : "warn") + '">' + (o.status === "converted" ? "বিক্রয় হয়েছে" : "নতুন") + "</span></div>";
+      }).join("") : '<p class="empty">' + t("noData") + "</p>") + "</div></div>";
+    $("#woSettings", el).onclick = function () { go("settings", {}); };
+    $("#woFetch", el).onclick = function () {
+      var msg = $("#woMsg", el);
+      msg.innerHTML = '<p class="muted">' + t("loading") + "</p>";
+      S.fetchWebOrders().then(function (res) {
+        if (res.ok) {
+          msg.innerHTML = '<div class="alert info">নতুন অর্ডার এসেছে: ' + fmt(res.added) + " (মোট " + fmt(res.total) + ")</div>";
+          U.rerender();
+        } else {
+          msg.innerHTML = '<div class="alert bad">অর্ডার আনা যায়নি: ' + esc(res.error || "") + "<br>সাইটের API ঠিকানা ও ইন্টারনেট পরীক্ষা করুন, অথবা হাতে অর্ডার যোগ করুন।</div>";
+        }
+      }).catch(function (e) {
+        msg.innerHTML = '<div class="alert bad">অর্ডার আনা যায়নি: ' + esc(String(e && e.message || e)) + "</div>";
+      });
+    };
+    $("#woManual", el).onclick = function () {
+      U.openModal("<h3>হাতে ওয়েবসাইট অর্ডার যোগ</h3>" +
+        '<label>অর্ডার নম্বর<input id="wmExt"></label>' +
+        '<div class="row"><label>' + t("date") + '<input type="date" id="wmD" value="' + U.today() + '"></label>' +
+        '<label>ক্রেতার নাম<input id="wmWho"></label></div>' +
+        '<div class="row"><label>' + t("mobile") + '<input id="wmPh" type="tel"></label><label>' + t("address") + '<input id="wmAd"></label></div>' +
+        "<h3>" + t("productsHead") + "</h3>" + simpleItemsEditor("wm", true, []) +
+        '<div class="row"><label>ডেলিভারি চার্জ (৳)<input type="number" id="wmDlv" min="0" step="any"></label>' +
+        '<label>মোট (৳)<input type="number" id="wmTotal" min="0" step="any"></label></div>' +
+        '<div class="acts"><button class="btn ghost" id="wmC" type="button">' + t("cancel") + '</button><button class="btn" id="wmGo" type="button">' + t("save") + "</button></div>",
+        function (m) {
+          var read = bindSimpleItems(m, "wm", true);
+          $("#wmC", m).onclick = U.closeModal;
+          $("#wmGo", m).onclick = function () {
+            var rec = {
+              id: H.uid(), extId: val(m, "#wmExt").trim(), d: val(m, "#wmD") || U.today(),
+              who: val(m, "#wmWho").trim(), ph: val(m, "#wmPh").trim(), ad: val(m, "#wmAd").trim(),
+              items: read().map(function (x) { return H.makeLineItem(x.i, x.q, x.u, 0, false); }),
+              deliveryCharge: numVal(m, "#wmDlv"), total: numVal(m, "#wmTotal"),
+              status: "new", source: "website", branchId: U.writeBranch()
+            };
+            if (!rec.items.length) { toast("কমপক্ষে একটি পণ্য দিন", true); return; }
+            S.put("webOrders", rec).then(function () { U.closeModal(); toast(t("saved")); U.rerender(); });
+          };
+        });
+    };
+    $all("[data-wo]", el).forEach(function (n) {
+      n.onclick = function () {
+        var o = (D().webOrders || []).find(function (x) { return x.id === n.getAttribute("data-wo"); });
+        U.openModal("<h3>ওয়েবসাইট অর্ডার #" + esc(o.extId || "") + "</h3>" +
+          kv("ক্রেতা", esc(o.who || "")) + kv(t("mobile"), esc(o.ph || "")) + kv(t("address"), esc(o.ad || "")) + kv(t("date"), esc(o.d)) +
+          tableHTML([{ t: t("productsHead") }, { t: t("qty"), num: true }, { t: t("unitPrice"), num: true }],
+            (o.items || []).map(function (x) {
+              return "<tr><td>" + esc(x.i) + '</td><td class="num">' + fmt(x.q) + '</td><td class="num">' + money(x.u) + "</td></tr>";
+            })) +
+          kv("ডেলিভারি চার্জ", money(o.deliveryCharge || 0)) + kv(t("total"), money(o.total || 0)) +
+          '<div class="acts">' +
+          (canW && o.status !== "converted" ? '<button class="btn accent" id="woConv" type="button">বিক্রয়ে আনুন</button>' : "") +
+          (o.ph ? '<button class="btn ghost" id="woWa" type="button">WhatsApp</button>' : "") +
+          (canW && (flag("del") || isOwner()) ? '<button class="btn danger" id="woDel" type="button">' + t("del") + "</button>" : "") +
+          '<button class="btn ghost" id="woClose" type="button">' + t("close") + "</button></div>",
+          function (m) {
+            $("#woClose", m).onclick = U.closeModal;
+            var cv = $("#woConv", m);
+            if (cv) cv.onclick = function () {
+              U.closeModal();
+              var input = H.webOrderSaleInput(o);
+              input.webOrderId = o.id; input.src = "web";
+              input.dlv = num(o.deliveryCharge);
+              go("saleForm", {
+                prefill: input,
+                onDone: function (res) {
+                  if (res && res.invoice) {
+                    o.status = "converted"; o.saleId = res.invoice.id;
+                    S.put("webOrders", o).then(function () { toast("ওয়েবসাইট অর্ডার বিক্রয়ে এসেছে"); });
+                  }
+                }
+              });
+            };
+            var wa2 = $("#woWa", m);
+            if (wa2) wa2.onclick = function () { root.open(H.whatsappLink(o.ph, "আপনার অর্ডার #" + (o.extId || "") + " পেয়েছি। ধন্যবাদ!"), "_blank"); };
+            var del = $("#woDel", m);
+            if (del) del.onclick = function () {
+              U.confirmDlg(t("confirmDelete")).then(function (ok) {
+                if (!ok) return;
+                S.del("webOrders", o.id).then(function () { U.closeModal(); toast("মুছে ফেলা হয়েছে"); U.rerender(); });
+              });
+            };
+          });
+      };
+    });
+  });
+
+  /* ================= স্টক গণনা ================= */
+  screen("stockCount", "stockCount", function (el) {
+    var canW = can("stock", 2);
+    var list = (D().stockCounts || []).slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); });
+    el.innerHTML =
+      (canW ? '<div class="card"><h3>নতুন স্টক গণনা</h3>' +
+        '<div class="row"><label>' + t("date") + '<input type="date" id="scD" value="' + U.today() + '"></label>' +
+        '<label>' + t("note") + '<input id="scN"></label></div>' +
+        '<div id="scLines"></div>' +
+        '<div class="acts"><button class="btn ghost sm" id="scAll" type="button">সব পণ্য আনুন</button>' +
+        '<button class="btn ghost sm" id="scAdd" type="button">＋ পণ্য যোগ</button></div>' +
+        '<div class="sumbox" id="scSum"></div>' +
+        '<button class="btn block" id="scSave" type="button">গণনা সংরক্ষণ (খসড়া)</button></div>' : "") +
+      '<div class="card"><h3>আগের গণনা</h3><div id="scList">' +
+      (list.length ? list.map(function (sc) {
+        return '<div class="list-item" data-sc="' + sc.id + '"><div class="grow"><div class="t1">' + esc(sc.no) + " — " + esc(sc.d) + '</div><div class="t2">' + fmt((sc.lines || []).length) + "টি পণ্য" + (sc.by ? " • " + esc(sc.by) : "") +
+          '</div></div><span class="badge ' + (sc.status === "applied" ? "ok" : "warn") + '">' + (sc.status === "applied" ? "প্রয়োগ করা" : "খসড়া") + "</span></div>";
+      }).join("") : '<p class="empty">' + t("noData") + "</p>") + "</div></div>";
+    var lines = [];
+    function drawLines() {
+      var box = $("#scLines", el);
+      if (!box) return;
+      box.innerHTML = lines.map(function (l, i) {
+        var sys = H.stockOf(D(), l.i, U.writeBranch());
+        var diff = num(l.actual) - sys;
+        return '<div class="item-row"><div class="row"><label style="flex:2 1 150px">পণ্য<input data-sci="' + i + '" value="' + esc(l.i) + '" autocomplete="off"></label>' +
+          '<label>হিসাবের স্টক<input value="' + fmt(sys) + '" disabled></label>' +
+          '<label>আসল স্টক<input type="number" min="0" step="any" data-sca="' + i + '" value="' + esc(l.actual) + '"></label>' +
+          '<button type="button" class="btn ghost sm rm" data-scr="' + i + '">✕</button></div>' +
+          '<div class="small ' + (diff === 0 ? "ok" : "bad") + '">পার্থক্য: ' + fmt(diff) + "</div></div>";
+      }).join("");
+      $all("[data-sci]", box).forEach(function (inp) {
+        U.bindProductSuggest(inp);
+        inp.addEventListener("change", function () { lines[num(inp.getAttribute("data-sci"))].i = inp.value; drawLines(); });
+      });
+      $all("[data-sca]", box).forEach(function (inp) {
+        inp.addEventListener("input", function () { lines[num(inp.getAttribute("data-sca"))].actual = inp.value; drawSum(); });
+        inp.addEventListener("change", drawLines);
+      });
+      $all("[data-scr]", box).forEach(function (b) {
+        b.onclick = function () { lines.splice(num(b.getAttribute("data-scr")), 1); drawLines(); };
+      });
+      drawSum();
+    }
+    function drawSum() {
+      var box = $("#scSum", el); if (!box) return;
+      var diff = H.stockCountDiff(D(), { lines: lines.map(function (l) { return { i: l.i, actual: num(l.actual) }; }) });
+      box.innerHTML = '<div class="line"><span>কম পাওয়া পণ্য</span><b>' + fmt(diff.shortage.length) + '</b></div>' +
+        '<div class="line"><span>বেশি পাওয়া পণ্য</span><b>' + fmt(diff.surplus.length) + '</b></div>' +
+        '<div class="line grand"><span>পার্থক্যের মূল্য</span><b>' + money(diff.totalDiffValue) + "</b></div>";
+    }
+    if (canW) {
+      drawLines();
+      $("#scAdd", el).onclick = function () { lines.push({ i: "", actual: "" }); drawLines(); };
+      $("#scAll", el).onclick = function () {
+        lines = H.stockReport(D(), U.writeBranch()).rows.map(function (r) { return { i: r.name, actual: r.left }; });
+        drawLines();
+      };
+      $("#scSave", el).onclick = function () {
+        S.addStockCount({ d: val(el, "#scD"), note: val(el, "#scN"), lines: lines, branchId: U.writeBranch() })
+          .then(function (res) { if (showResult(res)) U.rerender(); });
+      };
+    }
+    $all("[data-sc]", el).forEach(function (n) {
+      n.onclick = function () {
+        var sc = (D().stockCounts || []).find(function (x) { return x.id === n.getAttribute("data-sc"); });
+        var diff = H.stockCountDiff(D(), sc);
+        U.openModal("<h3>" + esc(sc.no) + " — " + esc(sc.d) + "</h3>" +
+          tableHTML([{ t: t("productsHead") }, { t: "হিসাবের", num: true }, { t: "আসল", num: true }, { t: "পার্থক্য", num: true }, { t: "মূল্য", num: true }],
+            diff.lines.map(function (l) {
+              return "<tr><td>" + esc(l.i) + '</td><td class="num">' + fmt(l.system) + '</td><td class="num">' + fmt(l.actual) + '</td><td class="num">' + fmt(l.diff) + '</td><td class="num">' + money(l.value) + "</td></tr>";
+            })) +
+          kv("মোট পার্থক্যের মূল্য", money(diff.totalDiffValue)) +
+          '<div class="acts">' +
+          (canW && sc.status !== "applied" ? '<button class="btn accent" id="scApply" type="button">প্রয়োগ করুন (স্টক মেলান)</button>' : "") +
+          (canW && (flag("del") || isOwner()) ? '<button class="btn danger" id="scDel" type="button">' + t("del") + "</button>" : "") +
+          '<button class="btn ghost" id="scClose" type="button">' + t("close") + "</button></div>",
+          function (m) {
+            $("#scClose", m).onclick = U.closeModal;
+            var ap = $("#scApply", m);
+            if (ap) ap.onclick = function () {
+              U.confirmDlg("প্রয়োগ করলে কম পাওয়া পণ্য স্টক সমন্বয় হিসেবে বাদ যাবে। চলবে?").then(function (ok) {
+                if (!ok) return;
+                S.applyStockCount(sc.id).then(function (res) { if (showResult(res)) { U.closeModal(); U.rerender(); } });
+              });
+            };
+            var del = $("#scDel", m);
+            if (del) del.onclick = function () {
+              U.confirmDlg(t("confirmDelete")).then(function (ok) {
+                if (!ok) return;
+                S.del("stockCounts", sc.id).then(function () { U.closeModal(); toast("মুছে ফেলা হয়েছে"); U.rerender(); });
+              });
+            };
+          });
+      };
+    });
+  });
+
+  /* ================= মোবাইল ব্যাংকিং খাতা ================= */
+  screen("wallets", "wallets", function (el) {
+    var bal = H.allBalances(D(), U.branchId());
+    el.innerHTML = '<div class="grid2">' + Object.keys(bal).filter(function (k) { return k !== "_total"; }).map(function (k) {
+      var icon = k === "নগদ" ? "💵" : k === "ব্যাংক" ? "🏦" : k === "বিকাশ" ? "📱" : "📲";
+      return '<div class="stat" data-wallet="' + esc(k) + '" style="cursor:pointer"><div class="lb">' + icon + " " + esc(k) + '</div><div class="vl">' + money(bal[k]) + "</div></div>";
+    }).join("") + "</div>" +
+      '<div class="card"><h3>মাধ্যমভিত্তিক লেনদেন</h3><div id="wBody"><p class="muted">উপরে একটি মাধ্যমে চাপ দিন।</p></div></div>' +
+      '<div class="card"><h3>মাধ্যম যোগ/বদল</h3><div id="wList"></div>' +
+      (isOwner() ? '<div class="row"><label>নতুন মাধ্যমের নাম<input id="wNew"></label><label>&nbsp;<button class="btn ghost" id="wAdd" type="button">যোগ করুন</button></label></div>' : "") + "</div>";
+    function drawList() {
+      $("#wList", el).innerHTML = H.mediums(D()).map(function (m) {
+        return '<div class="list-item"><div class="grow">' + esc(m.label) + '</div><div class="amt">' + money(bal[m.label] || 0) + "</div></div>";
+      }).join("");
+    }
+    drawList();
+    $all("[data-wallet]", el).forEach(function (n) {
+      n.onclick = function () {
+        var med = n.getAttribute("data-wallet");
+        var cb = H.cashBook(D(), H.addDays(U.today(), -30), U.today(), med, { branchId: U.branchId() });
+        $("#wBody", el).innerHTML = "<h3>" + esc(med) + " — শেষ ৩০ দিন</h3>" +
+          kv("পূর্বের জের", money(cb.opening)) + kv("জমা", money(cb.totalIn)) + kv("খরচ", money(cb.totalOut)) + kv("শেষ জের", money(cb.closing)) +
+          tableHTML([{ t: t("date") }, { t: t("note") }, { t: "জমা", num: true }, { t: "খরচ", num: true }, { t: "জের", num: true }],
+            (cb.rows || []).map(function (r) {
+              return "<tr><td>" + esc(r.d) + "</td><td>" + esc(r.n) + '</td><td class="num">' + (r.in ? money(r.in) : "") + '</td><td class="num">' + (r.out ? money(r.out) : "") + '</td><td class="num">' + money(r.balance) + "</td></tr>";
+            })) +
+          '<div class="acts"><button class="btn ghost sm" id="wRecon" type="button">🏦 ' + t("bankRecon") + '</button><button class="btn ghost sm" id="wCb" type="button">📖 ' + t("cashbook") + "</button></div>";
+        $("#wRecon", el).onclick = function () { go("bankRecon", { medium: med }); };
+        $("#wCb", el).onclick = function () { go("cashbook", {}); };
+      };
+    });
+    var add = $("#wAdd", el);
+    if (add) add.onclick = function () {
+      var name = val(el, "#wNew").trim();
+      if (!name) { toast("নাম দিন", true); return; }
+      var meds = (U.settings().mediums || H.mediums(D())).slice();
+      if (meds.some(function (m) { return H.nk(m.label) === H.nk(name); })) { toast("এই মাধ্যম আগে থেকেই আছে", true); return; }
+      meds.push({ id: H.uid(), label: name });
+      S.updateSettings({ mediums: meds }).then(function () { toast(t("saved")); U.rerender(); });
+    };
+  });
+
+  /* ================= ব্যাংক মিলকরণ ================= */
+  screen("bankRecon", "bankRecon", function (el, params) {
+    el.innerHTML = '<div class="card"><h3>' + t("bankRecon") + "</h3>" +
+      '<p class="small muted">ব্যাংক/মোবাইল ব্যাংকিং স্টেটমেন্টের লাইনগুলো দিন — অ্যাপের লেনদেনের সঙ্গে মেলানো হবে। প্রতি লাইনে: তারিখ, টাকা (জমা ধনাত্মক, খরচ ঋণাত্মক)।</p>' +
+      '<div class="row"><label>' + t("medium") + '<select id="brM">' + U.mediumOptions(params.medium || "ব্যাংক") + "</select></label>" +
+      '<label>স্টেটমেন্টের শেষ জের (৳)<input type="number" id="brBal" step="any"></label></div>' +
+      '<div class="row"><label>' + t("from") + '<input type="date" id="brF" value="' + (U.App.range.from || "") + '"></label>' +
+      '<label>' + t("to") + '<input type="date" id="brT" value="' + (U.App.range.to || U.today()) + '"></label></div>' +
+      '<label>স্টেটমেন্ট লাইন (CSV: তারিখ,টাকা,বিবরণ)<textarea id="brLines" placeholder="2026-12-01,5000,জমা&#10;2026-12-02,-1200,খরচ"></textarea></label>' +
+      '<div class="acts"><button class="btn" id="brGo" type="button">মেলান</button>' +
+      '<button class="btn ghost" id="brFile" type="button">CSV ফাইল থেকে আনুন</button></div>' +
+      '<input type="file" id="brCsv" accept=".csv,text/csv" class="hide"><div id="brOut"></div></div>';
+    function run() {
+      var lines = val(el, "#brLines").split(/\n/).map(function (ln) {
+        var parts = ln.split(",");
+        return { d: (parts[0] || "").trim(), a: num(parts[1]), n: (parts[2] || "").trim() };
+      }).filter(function (x) { return x.d && x.a !== 0; });
+      if (!lines.length) { toast("স্টেটমেন্ট লাইন দিন", true); return; }
+      var res = H.bankRecon(D(), val(el, "#brM"), lines, {
+        from: val(el, "#brF"), to: val(el, "#brT"), branchId: U.branchId(),
+        statementBalance: val(el, "#brBal") === "" ? null : numVal(el, "#brBal")
+      });
+      $("#brOut", el).innerHTML =
+        kv("অ্যাপের জের (" + res.medium + ")", money(res.bookBalance)) +
+        (res.statementBalance != null ? kv("স্টেটমেন্টের জের", money(res.statementBalance)) + kv("পার্থক্য", money(res.difference), Math.abs(res.difference) < 0.005 ? "ok" : "bad") : "") +
+        "<h3>মিলেছে (" + fmt(res.matched.length) + ")</h3>" +
+        tableHTML([{ t: "স্টেটমেন্ট" }, { t: "অ্যাপের লেনদেন" }],
+          res.matched.map(function (m) {
+            return "<tr><td>" + esc(m.statement.d) + " • " + money(m.statement.signed) + "</td><td>" + esc(m.tx.d) + " • " + esc(m.tx.n) + "</td></tr>";
+          })) +
+        "<h3>স্টেটমেন্টে আছে, অ্যাপে নেই (" + fmt(res.unmatchedStatement.length) + ")</h3>" +
+        tableHTML([{ t: t("date") }, { t: t("amount"), num: true }, { t: t("note") }],
+          res.unmatchedStatement.map(function (s) {
+            return "<tr><td>" + esc(s.d) + '</td><td class="num">' + money(s.signed) + "</td><td>" + esc(s.n || "") + "</td></tr>";
+          })) +
+        "<h3>অ্যাপে আছে, স্টেটমেন্টে নেই (" + fmt(res.unmatchedTx.length) + ")</h3>" +
+        tableHTML([{ t: t("date") }, { t: t("note") }, { t: t("amount"), num: true }],
+          res.unmatchedTx.map(function (tx) {
+            return "<tr><td>" + esc(tx.d) + "</td><td>" + esc(tx.n) + '</td><td class="num">' + money(tx.signed) + "</td></tr>";
+          })) +
+        '<div class="acts"><button class="btn ghost" id="brSave" type="button">মিলকরণ সংরক্ষণ</button></div>';
+      $("#brSave", el).onclick = function () {
+        var rec = {
+          id: H.uid(), d: U.today(), medium: res.medium, from: val(el, "#brF"), to: val(el, "#brT"),
+          bookBalance: res.bookBalance, statementBalance: res.statementBalance, difference: res.difference,
+          matched: res.matched.length, unmatchedStatement: res.unmatchedStatement.length, unmatchedTx: res.unmatchedTx.length,
+          branchId: U.writeBranch(), by: (S.currentUser() || {}).name || ""
+        };
+        S.put("bankRecons", rec).then(function () { toast("মিলকরণ সংরক্ষিত হয়েছে"); });
+      };
+    }
+    $("#brGo", el).onclick = run;
+    $("#brFile", el).onclick = function () { $("#brCsv", el).click(); };
+    $("#brCsv", el).addEventListener("change", function (e) {
+      var f = e.target.files && e.target.files[0];
+      if (!f) return;
+      f.text().then(function (txt) { $("#brLines", el).value = txt; run(); });
+    });
+    var saved = (D().bankRecons || []).slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); });
+    if (saved.length) {
+      el.innerHTML += '<div class="card"><h3>আগের মিলকরণ</h3>' + saved.map(function (r) {
+        return '<div class="list-item"><div class="grow"><div class="t1">' + esc(r.medium) + " — " + esc(r.d) + '</div><div class="t2">মিলেছে ' + fmt(r.matched) + " • পার্থক্য " + money(r.difference || 0) + "</div></div>" +
+          (flag("del") || isOwner() ? delBtn("bankRecons", r.id) : "") + "</div>";
+      }).join("") + "</div>";
+      bindDeletes(el);
+    }
+  });
+
+  /* ================= বকেয়া রিমাইন্ডার ================= */
+  screen("dueReminders", "dueReminders", function (el) {
+    var dr = H.dueReminders(D(), { branchId: U.branchId() });
+    el.innerHTML =
+      '<div class="grid2"><div class="stat"><div class="lb">মোট পাওনা</div><div class="vl">' + money(dr.totalReceive) + '</div></div>' +
+      '<div class="stat"><div class="lb">মোট দেনা</div><div class="vl">' + money(dr.totalPay) + "</div></div></div>" +
+      '<div class="card"><h3>' + t("dueReminders") + "</h3>" +
+      ((dr.items || []).length ? dr.items.map(function (x, i) {
+        return '<div class="list-item"><div class="grow"><div class="t1">' + esc(x.who) + " (" + esc(x.no) + ')</div><div class="t2">' +
+          esc(x.label) + " • " + esc(x.d) + (x.dueDate ? " • শেষ তারিখ " + esc(x.dueDate) : "") +
+          (x.overdue ? ' <span class="badge bad">' + fmt(x.daysOverdue) + " দিন পার</span>" : "") + "</div></div>" +
+          '<button type="button" class="btn ghost sm" data-dpay="' + i + '">' + (x.direction === "receive" ? t("receiveMoney") : t("payMoney")) + "</button>" +
+          (x.ph && feat("whatsappDue") ? '<button type="button" class="btn ghost sm" data-dwa="' + i + '">WhatsApp</button>' : "") +
+          (x.ph && feat("sms") ? '<button type="button" class="btn ghost sm" data-dsms="' + i + '">SMS</button>' : "") + "</div>";
+      }).join("") : '<p class="empty">কোনো বকেয়া নেই ✔</p>') + "</div>" +
+      '<div class="card"><h3>নোটিফিকেশন</h3><p class="small muted">বকেয়া রিমাইন্ডার ও দিনের সারসংক্ষেপ ফোনে নোটিফিকেশন হিসেবে আসবে (সেটিংসে সময় বদলানো যাবে)।</p>' +
+      '<button class="btn ghost" id="drNotif" type="button">এখন নোটিফিকেশন পাঠান</button></div>';
+    $all("[data-dpay]", el).forEach(function (b) {
+      b.onclick = function () {
+        var x = dr.items[num(b.getAttribute("data-dpay"))];
+        var inv = (x.k === "s" ? D().s : D().p).find(function (y) { return y.id === x.id; });
+        if (inv) U.paymentDialog(x.k, inv);
+      };
+    });
+    $all("[data-dwa]", el).forEach(function (b) {
+      b.onclick = function () {
+        var x = dr.items[num(b.getAttribute("data-dwa"))];
+        root.open(H.whatsappLink(x.ph, H.dueMessage(D(), { k: x.k, n: x.who, ph: x.ph, due: x.due })), "_blank");
+      };
+    });
+    $all("[data-dsms]", el).forEach(function (b) {
+      b.onclick = function () {
+        var x = dr.items[num(b.getAttribute("data-dsms"))];
+        root.location.href = "sms:" + H.phoneIntl(x.ph) + "?body=" + encodeURIComponent(H.dueMessage(D(), { k: x.k, n: x.who, ph: x.ph, due: x.due }));
+      };
+    });
+    $("#drNotif", el).onclick = function () {
+      U.scheduleReminders();
+      if (N.notifyNow) N.notifyNow("বকেয়া রিমাইন্ডার", "পাওনা " + money(dr.totalReceive) + " • দেনা " + money(dr.totalPay));
+      toast("নোটিফিকেশন সাজানো হয়েছে");
+    };
+  });
+
+  /* ================= কিস্তি ================= */
+  screen("installments", "installments", function (el) {
+    var sum = H.installmentSummary(D());
+    el.innerHTML =
+      '<div class="grid2"><div class="stat"><div class="lb">মোট বাকি কিস্তি</div><div class="vl">' + money(sum.totalRemaining) + '</div></div>' +
+      '<div class="stat"><div class="lb">মেয়াদ পার কিস্তি</div><div class="vl">' + fmt(sum.overdueCount) + "</div></div></div>" +
+      ((sum.rows || []).length ? sum.rows.map(function (r) {
+        var sch = r.schedule;
+        return '<div class="card"><h3>' + esc(r.party) + " — " + (r.ty === "loan" ? "ঋণ" : "বিনিয়োগ") + " (" + esc(r.d) + ")</h3>" +
+          kv("বাকি", money(sch.remaining)) + (sch.nextDue ? kv("পরের কিস্তি", esc(sch.nextDue.dueDate) + " • " + money(sch.nextDue.remaining)) : "") +
+          tableHTML([{ t: "#" }, { t: "তারিখ" }, { t: t("amount"), num: true }, { t: "দেওয়া", num: true }, { t: "অবস্থা" }],
+            sch.rows.map(function (x) {
+              return "<tr><td>" + fmt(x.n) + "</td><td>" + esc(x.dueDate) + '</td><td class="num">' + money(x.amount) + '</td><td class="num">' + money(x.paid) +
+                '</td><td><span class="badge ' + (x.status === "paid" ? "ok" : x.status === "overdue" ? "bad" : "warn") + '">' +
+                (x.status === "paid" ? "দেওয়া" : x.status === "overdue" ? "মেয়াদ পার" : x.status === "due" ? "আজ" : "আসছে") + "</span></td></tr>";
+            })) +
+          (can("fund", 2) ? '<button class="btn accent" data-inst="' + r.id + '" type="button">কিস্তি পরিশোধ লিখুন</button>' : "") + "</div>";
+      }).join("") : '<div class="card"><p class="empty">কিস্তিওয়ালা ঋণ নেই। ঋণ-বিনিয়োগে কিস্তির সংখ্যা দিয়ে এন্ট্রি করুন।</p></div>');
+    $all("[data-inst]", el).forEach(function (b) {
+      b.onclick = function () {
+        var f = (D().n || []).find(function (x) { return x.id === b.getAttribute("data-inst"); });
+        var sch = H.installmentSchedule(f);
+        U.openModal("<h3>কিস্তি পরিশোধ</h3>" + kv("বাকি", money(sch.remaining)) +
+          '<label>' + t("date") + '<input type="date" id="ipD" value="' + U.today() + '"></label>' +
+          '<label>' + t("amount") + '<input type="number" id="ipA" min="0" step="any" value="' + (sch.nextDue ? sch.nextDue.remaining : "") + '"></label>' +
+          '<label>সুদ/অতিরিক্ত (ঐচ্ছিক)<input type="number" id="ipInt" min="0" step="any"></label>' +
+          '<label>' + t("medium") + '<select id="ipM">' + U.mediumOptions(f.m) + "</select></label>" +
+          '<div class="acts"><button class="btn ghost" id="ipC" type="button">' + t("cancel") + '</button><button class="btn" id="ipGo" type="button">' + t("save") + "</button></div>",
+          function (m) {
+            $("#ipC", m).onclick = U.closeModal;
+            $("#ipGo", m).onclick = function () {
+              S.recordInstallmentPayment(f.id, { d: val(m, "#ipD"), a: numVal(m, "#ipA"), int: numVal(m, "#ipInt"), m: val(m, "#ipM") })
+                .then(function (res) { if (showResult(res)) { U.closeModal(); U.rerender(); } });
+            };
+          });
+      };
+    });
+  });
+
+  /* ================= চেক ================= */
+  screen("cheques", "cheques", function (el) {
+    var canW = can("money", 2);
+    var sum = H.chequeSummary(D());
+    var list = (D().cheques || []).slice().sort(function (a, b) { return String(a.dueDate || a.d).localeCompare(String(b.dueDate || b.d)); });
+    var stLb = { pending: "বাকি", cleared: "ক্লিয়ার", bounced: "বাউন্স" };
+    el.innerHTML =
+      '<div class="grid2"><div class="stat"><div class="lb">পাওয়া চেক বাকি</div><div class="vl">' + money(sum.pendingIn) + '</div></div>' +
+      '<div class="stat"><div class="lb">দেওয়া চেক বাকি</div><div class="vl">' + money(sum.pendingOut) + "</div></div></div>" +
+      ((sum.overdue || []).length ? '<div class="alert bad">⚠ ' + fmt(sum.overdue.length) + "টি চেকের তারিখ পার হয়ে গেছে</div>" : "") +
+      (canW ? '<div class="card"><h3>নতুন চেক</h3>' +
+        '<div class="row"><label>ধরন<select id="cDir"><option value="in">পাওয়া চেক</option><option value="out">দেওয়া চেক</option></select></label>' +
+        '<label>পক্ষের নাম<input id="cParty"></label>' +
+        '<label>' + t("mobile") + '<input id="cPh" type="tel"></label>' +
+        '<label>ব্যাংক<input id="cBank"></label><label>চেক নম্বর<input id="cNo"></label>' +
+        '<label>' + t("amount") + '<input type="number" id="cA" min="0" step="any"></label>' +
+        '<label>চেকের তারিখ<input type="date" id="cD" value="' + U.today() + '"></label>' +
+        '<label>ক্লিয়ারের তারিখ<input type="date" id="cDue"></label>' +
+        '<label>' + t("note") + '<input id="cN"></label></div>' +
+        '<button class="btn block" id="cSave" type="button">' + t("save") + "</button></div>" : "") +
+      '<div class="card"><h3>চেকের তালিকা</h3>' +
+      (list.length ? list.map(function (c) {
+        var late = c.status === "pending" && c.dueDate && c.dueDate < U.today();
+        return '<div class="list-item"><div class="grow"><div class="t1">' + (c.dir === "in" ? "পাওয়া" : "দেওয়া") + " — " + esc(c.party || "") + " • " + money(c.amount) +
+          '</div><div class="t2">' + esc(c.bank || "") + (c.no ? " • নং " + esc(c.no) : "") + " • ক্লিয়ার " + esc(c.dueDate || "—") +
+          (late ? ' <span class="badge bad">তারিখ পার</span>' : "") + '</div></div><span class="badge ' + (c.status === "cleared" ? "ok" : c.status === "bounced" ? "bad" : "warn") + '">' + esc(stLb[c.status] || c.status) + "</span>" +
+          (canW && c.status !== "cleared" ? '<button type="button" class="btn ghost sm" data-cclear="' + c.id + '">ক্লিয়ার</button>' : "") +
+          (canW && c.status !== "bounced" ? '<button type="button" class="btn ghost sm" data-cbounce="' + c.id + '">বাউন্স</button>' : "") +
+          (canW && (flag("del") || isOwner()) ? delBtn("cheques", c.id) : "") + "</div>";
+      }).join("") : '<p class="empty">' + t("noData") + "</p>") + "</div>";
+    bindDeletes(el);
+    var save = $("#cSave", el);
+    if (save) save.onclick = function () {
+      S.addCheque({
+        dir: val(el, "#cDir"), party: val(el, "#cParty"), ph: val(el, "#cPh"), bank: val(el, "#cBank"), no: val(el, "#cNo"),
+        amount: numVal(el, "#cA"), d: val(el, "#cD"), dueDate: val(el, "#cDue"), note: val(el, "#cN"), branchId: U.writeBranch()
+      }).then(function (res) { if (showResult(res)) U.rerender(); });
+    };
+    $all("[data-cclear]", el).forEach(function (b) {
+      b.onclick = function () {
+        var c = (D().cheques || []).find(function (x) { return x.id === b.getAttribute("data-cclear"); });
+        U.openModal("<h3>চেক ক্লিয়ার</h3>" + kv("পক্ষ", esc(c.party || "")) + kv(t("amount"), money(c.amount)) +
+          '<label>ক্লিয়ারের তারিখ<input type="date" id="ccD" value="' + (c.dueDate || U.today()) + '"></label>' +
+          '<label>' + t("medium") + '<select id="ccM">' + U.mediumOptions("ব্যাংক") + "</select></label>" +
+          '<p class="small muted">ক্লিয়ার হলে টাকা ওই মাধ্যমে জমা/বাদ হবে।</p>' +
+          '<div class="acts"><button class="btn ghost" id="ccC" type="button">' + t("cancel") + '</button><button class="btn" id="ccGo" type="button">ক্লিয়ার করুন</button></div>',
+          function (m) {
+            $("#ccC", m).onclick = U.closeModal;
+            $("#ccGo", m).onclick = function () {
+              S.clearCheque(c.id, { d: val(m, "#ccD"), medium: val(m, "#ccM") })
+                .then(function (res) { if (showResult(res)) { U.closeModal(); U.rerender(); } });
+            };
+          });
+      };
+    });
+    $all("[data-cbounce]", el).forEach(function (b) {
+      b.onclick = function () {
+        U.confirmDlg("চেকটি বাউন্স হিসেবে লিখবেন? ক্লিয়ার হয়ে থাকলে সেই লেনদেন ফেরত নেওয়া হবে।").then(function (ok) {
+          if (!ok) return;
+          S.bounceCheque(b.getAttribute("data-cbounce")).then(function (res) { if (showResult(res)) U.rerender(); });
+        });
+      };
+    });
+  });
+
+  /* ================= বেতন ================= */
+  screen("payroll", "payroll", function (el) {
+    var canW = can("hr", 2);
+    var mon = U.today().slice(0, 7);
+    el.innerHTML =
+      '<div class="card"><h3>কর্মচারী</h3><div id="empList"></div>' +
+      (canW ? '<div class="row"><label>নাম<input id="empN"></label><label>' + t("mobile") + '<input id="empPh" type="tel"></label>' +
+        '<label>পদ<input id="empRole"></label><label>মাসিক বেতন (৳)<input type="number" id="empSal" min="0" step="any"></label>' +
+        '<label>যোগদানের তারিখ<input type="date" id="empJoin"></label></div>' +
+        '<button class="btn" id="empSave" type="button">কর্মচারী যোগ</button>' : "") + "</div>" +
+      (canW ? '<div class="card"><h3>বেতন / অগ্রিম দিন</h3>' +
+        '<div class="row"><label>কর্মচারী<select id="prEmp"></select></label>' +
+        '<label>মাস<input type="month" id="prMon" value="' + mon + '"></label>' +
+        '<label>' + t("date") + '<input type="date" id="prD" value="' + U.today() + '"></label>' +
+        '<label>বেতন (৳)<input type="number" id="prA" min="0" step="any"></label>' +
+        '<label>বোনাস (৳)<input type="number" id="prB" min="0" step="any"></label>' +
+        '<label>কাটা/অগ্রিম সমন্বয় (৳)<input type="number" id="prDed" min="0" step="any"></label>' +
+        '<label>' + t("medium") + '<select id="prM">' + U.mediumOptions("নগদ") + "</select></label>" +
+        '<label>' + t("note") + '<input id="prN"></label></div>' +
+        '<div class="sumbox" id="prSum"></div>' +
+        '<button class="btn block" id="prSave" type="button">বেতন সংরক্ষণ</button></div>' : "") +
+      '<div class="card"><h3>মাসের বেতন তালিকা</h3><label>মাস<input type="month" id="prListMon" value="' + mon + '"></label><div id="prList"></div></div>';
+    function drawEmps() {
+      var emps = (D().employees || []);
+      $("#empList", el).innerHTML = emps.length ? emps.map(function (e) {
+        return '<div class="list-item"><div class="grow"><div class="t1">' + esc(e.name) + '</div><div class="t2">' + esc(e.role || "") + (e.ph ? " • " + esc(e.ph) : "") + " • বেতন " + money(e.salary) + (e.active === false ? ' <span class="badge bad">বন্ধ</span>' : "") + "</div></div>" +
+          (canW ? '<button type="button" class="btn ghost sm" data-empedit="' + e.id + '">' + t("edit") + "</button>" : "") +
+          (canW && (flag("del") || isOwner()) ? delBtn("employees", e.id) : "") + "</div>";
+      }).join("") : '<p class="empty">' + t("noData") + "</p>";
+      var sel = $("#prEmp", el);
+      if (sel) sel.innerHTML = emps.filter(function (e) { return e.active !== false; }).map(function (e) {
+        return '<option value="' + e.id + '">' + esc(e.name) + " (" + money(e.salary) + ")</option>";
+      }).join("");
+      bindDeletes(el, function () { drawEmps(); drawList(); });
+      $all("[data-empedit]", el).forEach(function (b) {
+        b.onclick = function () {
+          var e = emps.find(function (x) { return x.id === b.getAttribute("data-empedit"); });
+          $("#empN", el).value = e.name; $("#empPh", el).value = e.ph || ""; $("#empRole", el).value = e.role || "";
+          $("#empSal", el).value = e.salary; $("#empJoin", el).value = e.joinDate || "";
+          $("#empSave", el).textContent = "হালনাগাদ";
+          $("#empSave", el).onclick = function () {
+            S.addEmployee({ id: e.id, name: val(el, "#empN"), ph: val(el, "#empPh"), role: val(el, "#empRole"), salary: numVal(el, "#empSal"), joinDate: val(el, "#empJoin"), active: e.active !== false })
+              .then(function (res) { if (showResult(res)) U.rerender(); });
+          };
+        };
+      });
+    }
+    function drawList() {
+      var m = val(el, "#prListMon") || mon;
+      var sum = H.payrollSummary(D(), m);
+      $("#prList", el).innerHTML = kv("মোট বেতন (" + m + ")", money(sum.total)) +
+        tableHTML([{ t: "কর্মচারী" }, { t: t("date") }, { t: t("amount"), num: true }, { t: t("medium") }],
+          (sum.rows || []).map(function (p) {
+            return "<tr><td>" + esc(p.employeeName) + "</td><td>" + esc(p.d) + '</td><td class="num">' + money(p.amount) + "</td><td>" + esc(p.medium) + "</td></tr>";
+          })) +
+        ((sum.unpaid || []).length ? '<div class="alert">এই মাসে বেতন বাকি: ' + sum.unpaid.map(function (e) { return esc(e.name || e.employeeName || ""); }).join(", ") + "</div>" : "");
+    }
+    function refreshSum() {
+      var box = $("#prSum", el); if (!box) return;
+      var total = numVal(el, "#prA") + numVal(el, "#prB") - numVal(el, "#prDed");
+      box.innerHTML = '<div class="line grand"><span>দিতে হবে</span><b>' + money(total) + "</b></div>";
+    }
+    drawEmps(); drawList(); refreshSum();
+    var empSel = $("#prEmp", el);
+    if (empSel) empSel.addEventListener("change", function () {
+      var e = (D().employees || []).find(function (x) { return x.id === empSel.value; });
+      if (e) $("#prA", el).value = e.salary;
+      refreshSum();
+    });
+    ["#prA", "#prB", "#prDed"].forEach(function (s) { var n = $(s, el); if (n) n.addEventListener("input", refreshSum); });
+    $("#prListMon", el).addEventListener("change", drawList);
+    var es = $("#empSave", el);
+    if (es) es.onclick = function () {
+      S.addEmployee({ name: val(el, "#empN"), ph: val(el, "#empPh"), role: val(el, "#empRole"), salary: numVal(el, "#empSal"), joinDate: val(el, "#empJoin"), branchId: U.writeBranch() })
+        .then(function (res) { if (showResult(res)) U.rerender(); });
+    };
+    var ps = $("#prSave", el);
+    if (ps) ps.onclick = function () {
+      S.addPayroll({
+        employeeId: val(el, "#prEmp"), month: val(el, "#prMon"), d: val(el, "#prD"),
+        amount: numVal(el, "#prA"), bonus: numVal(el, "#prB"), deduction: numVal(el, "#prDed"),
+        medium: val(el, "#prM"), note: val(el, "#prN")
+      }).then(function (res) { if (showResult(res)) { drawList(); } });
+    };
+  });
+
+  /* ================= শাখা ================= */
+  screen("branches", "branches", function (el) {
+    var canW = can("branch", 2);
+    var branches = H.branchesOf(D());
+    el.innerHTML =
+      (H.hasBranches(D()) ? "" : '<div class="alert info">এখন একটি দোকান হিসেবেই চলছে। শাখা বানালে শাখার অপশন চালু হবে।</div>') +
+      '<div class="card"><h3>' + t("branches") + "</h3>" +
+      branches.map(function (b) {
+        var pos = H.businessPosition(D(), null, { branchId: b.id });
+        var st = H.stockReport(D(), b.id);
+        var pc = H.branchPartyCounts(D(), b.id);
+        var isPrimary = H.primaryBranchId(D()) === b.id;
+        return '<div class="list-item"><div class="grow"><div class="t1">' + esc(b.name) + (isPrimary ? ' <span class="badge ok">প্রাইমারি</span>' : "") + '</div><div class="t2">' +
+          esc(b.addr || "") + (b.ph ? " • " + esc(b.ph) : "") + " • ক্রেতা " + fmt(pc.customers) + " • সরবরাহকারী " + fmt(pc.suppliers) +
+          " • ক্যাশ " + money(pos.cashTotal) + " • স্টক " + money(st.totalVal) + "</div></div>" +
+          '<button type="button" class="btn ghost sm" data-buse="' + b.id + '">এই শাখায় কাজ করুন</button>' +
+          (canW && !isPrimary ? '<button type="button" class="btn ghost sm" data-bprimary="' + b.id + '">প্রাইমারি করুন</button>' : "") +
+          (canW ? '<button type="button" class="btn ghost sm" data-bedit="' + b.id + '">' + t("edit") + "</button>" : "") +
+          (canW && !isPrimary ? '<button type="button" class="btn danger sm" data-bdel="' + b.id + '">' + t("del") + "</button>" : "") + "</div>";
+      }).join("") + "</div>" +
+      (canW ? '<div class="card"><h3>নতুন শাখা</h3>' +
+        '<label>শাখার নাম<input id="bN"></label><label>' + t("address") + '<input id="bA"></label><label>' + t("mobile") + '<input id="bP" type="tel"></label>' +
+        '<button class="btn block" id="bSave" type="button">শাখা বানান</button></div>' : "") +
+      (H.hasBranches(D()) && feat("transfers") ? '<button class="btn block ghost" id="bTr" type="button">🚚 ' + t("transfers") + "</button>" : "");
+    $all("[data-buse]", el).forEach(function (b) {
+      b.onclick = function () {
+        S.setBranch(b.getAttribute("data-buse"));
+        U.App.branchFilter = b.getAttribute("data-buse");
+        toast("শাখা বদলানো হয়েছে");
+        U.rerender();
+      };
+    });
+    $all("[data-bprimary]", el).forEach(function (b) {
+      b.onclick = function () {
+        S.setPrimaryBranch(b.getAttribute("data-bprimary")).then(function (res) {
+          if (showResult(res, "প্রাইমারি শাখা বদলানো হয়েছে ✔")) { U.App.branchFilter = b.getAttribute("data-bprimary"); U.rerender(); }
+        });
+      };
+    });
+    $all("[data-bdel]", el).forEach(function (b) {
+      b.onclick = function () {
+        var br = branches.find(function (x) { return x.id === b.getAttribute("data-bdel"); });
+        var counts = H.branchRecordCount(D(), br.id);
+        U.openModal("<h3>শাখা মুছবেন?</h3><p>“" + esc(br.name) + "” মুছে ফেলা হবে।</p>" +
+          (counts.total > 0
+            ? '<p class="bad">এই শাখায় ' + fmt(counts.total) + "টি রেকর্ড আছে — ডাটা বাঁচাতে মোছা যাবে না। আগে রেকর্ডগুলো অন্য শাখায় সরান।</p>"
+            : "<p>এই শাখায় কোনো রেকর্ড নেই। তবু আগে একটা ব্যাকআপ নিয়ে রাখুন।</p>") +
+          '<div class="acts"><button class="btn ghost" id="bdBk" type="button">ব্যাকআপ নিন</button>' +
+          '<button class="btn ghost" id="bdC" type="button">' + t("cancel") + "</button>" +
+          (counts.total > 0 ? "" : '<button class="btn danger" id="bdGo" type="button">মুছুন</button>') + "</div>",
+          function (m) {
+            $("#bdC", m).onclick = U.closeModal;
+            $("#bdBk", m).onclick = function () {
+              N.saveFile("hisab-backup-" + U.today() + ".json", S.exportBackup(), "application/json")
+                .then(function (r) { toast(r.ok ? "ব্যাকআপ সেভ হয়েছে: " + r.name : "ব্যাকআপ সেভ হয়নি", !r.ok); });
+            };
+            var go2 = $("#bdGo", m);
+            if (go2) go2.onclick = function () {
+              S.deleteBranch(br.id).then(function (res) {
+                if (showResult(res, "শাখা মুছে ফেলা হয়েছে")) { U.closeModal(); U.rerender(); }
+              });
+            };
+          });
+      };
+    });
+    $all("[data-bedit]", el).forEach(function (b) {
+      b.onclick = function () {
+        var br = branches.find(function (x) { return x.id === b.getAttribute("data-bedit"); });
+        U.openModal("<h3>শাখা এডিট</h3>" +
+          '<label>নাম<input id="beN" value="' + esc(br.name) + '"></label><label>' + t("address") + '<input id="beA" value="' + esc(br.addr || "") + '"></label>' +
+          '<label>' + t("mobile") + '<input id="beP" value="' + esc(br.ph || "") + '"></label>' +
+          '<div class="acts"><button class="btn ghost" id="beC" type="button">' + t("cancel") + '</button><button class="btn" id="beGo" type="button">' + t("save") + "</button></div>",
+          function (m) {
+            $("#beC", m).onclick = U.closeModal;
+            $("#beGo", m).onclick = function () {
+              S.updateBranch(br.id, { name: val(m, "#beN"), addr: val(m, "#beA"), ph: val(m, "#beP") })
+                .then(function (res) { if (showResult(res)) { U.closeModal(); U.rerender(); } });
+            };
+          });
+      };
+    });
+    var save = $("#bSave", el);
+    if (save) save.onclick = function () {
+      S.addBranch({ name: val(el, "#bN"), addr: val(el, "#bA"), ph: val(el, "#bP") })
+        .then(function (res) { if (showResult(res, "শাখা তৈরি হয়েছে ✔")) U.rerender(); });
+    };
+    var tr = $("#bTr", el);
+    if (tr) tr.onclick = function () { go("transfers", {}); };
+  });
+
+  /* ================= শাখায় পাঠানো ================= */
+  screen("transfers", "transfers", function (el) {
+    if (!H.hasBranches(D())) {
+      el.innerHTML = '<div class="alert info">শাখা না থাকলে পাঠানোর অপশন দেখা যাবে না। আগে শাখা বানান।</div>' +
+        '<button class="btn block" id="trBranch" type="button">' + t("branches") + "</button>";
+      $("#trBranch", el).onclick = function () { go("branches", {}); };
+      return;
+    }
+    var canW = can("branch", 2);
+    var sum = H.transferSummary(D());
+    el.innerHTML =
+      (canW ? '<div class="card"><h3>নতুন পাঠানো</h3>' +
+        '<div class="seg"><button type="button" data-trk="product" class="on">পণ্য পাঠানো</button><button type="button" data-trk="money">টাকা পাঠানো</button></div>' +
+        '<div class="row"><label>' + t("date") + '<input type="date" id="trD" value="' + U.today() + '"></label>' +
+        '<label>কোন শাখা থেকে<select id="trFrom">' + U.branchOptions(U.writeBranch(), false) + "</select></label>" +
+        '<label>কোন শাখায়<select id="trTo">' + U.branchOptions("", false) + "</select></label></div>" +
+        '<div id="trProduct">' + simpleItemsEditor("tr", false, []) + "</div>" +
+        '<div id="trMoney" class="hide"><div class="row"><label>' + t("amount") + '<input type="number" id="trA" min="0" step="any"></label>' +
+        '<label>কোন মাধ্যম থেকে<select id="trFm">' + U.mediumOptions("নগদ") + "</select></label>" +
+        '<label>কোন মাধ্যমে<select id="trTm">' + U.mediumOptions("নগদ") + "</select></label></div></div>" +
+        '<div class="switch-row"><div class="grow">সাথে সাথে পৌঁছেছে (না হলে পথে থাকবে)</div><label class="switch"><input type="checkbox" id="trRecv" checked><span class="tr"></span></label></div>' +
+        '<label>' + t("note") + '<input id="trN"></label>' +
+        '<button class="btn block" id="trSave" type="button">পাঠান</button></div>' : "") +
+      ((sum.inTransit || []).length ? '<div class="alert">🚚 পথে আছে: ' + sum.inTransit.map(function (x) { return esc(x.i) + " ×" + fmt(x.q); }).join(", ") + "</div>" : "") +
+      '<div class="card"><h3>পাঠানোর তালিকা</h3><div id="trList">' +
+      ((sum.list || []).length ? sum.list.map(function (tr) {
+        return '<div class="list-item"><div class="grow"><div class="t1">' + esc(tr.no) + " — " + esc(H.branchName(D(), tr.fromBranch)) + " → " + esc(H.branchName(D(), tr.toBranch)) +
+          '</div><div class="t2">' + esc(tr.d) + " • " + (tr.kind === "money" ? money(tr.amount) + " (" + esc(tr.fromMedium) + " → " + esc(tr.toMedium) + ")" : (tr.items || []).map(function (x) { return esc(x.i) + " ×" + fmt(x.q); }).join(", ")) +
+          '</div></div><span class="badge ' + (tr.status === "received" ? "ok" : "warn") + '">' + (tr.status === "received" ? "পৌঁছেছে" : "পথে") + "</span>" +
+          (canW && tr.status !== "received" ? '<button type="button" class="btn ghost sm" data-trrecv="' + tr.id + '">পাওয়া গেছে</button>' : "") + "</div>";
+      }).join("") : '<p class="empty">' + t("noData") + "</p>") + "</div></div>";
+    var kind = "product";
+    var read = canW ? bindSimpleItems(el, "tr", false) : null;
+    $all("[data-trk]", el).forEach(function (b) {
+      b.onclick = function () {
+        kind = b.getAttribute("data-trk");
+        $all("[data-trk]", el).forEach(function (x) { x.className = x === b ? "on" : ""; });
+        $("#trProduct", el).className = kind === "product" ? "" : "hide";
+        $("#trMoney", el).className = kind === "money" ? "" : "hide";
+      };
+    });
+    var save = $("#trSave", el);
+    if (save) save.onclick = function () {
+      var input = {
+        d: val(el, "#trD"), fromBranch: val(el, "#trFrom"), toBranch: val(el, "#trTo"), kind: kind,
+        status: $("#trRecv", el).checked ? "received" : "in-transit", note: val(el, "#trN")
+      };
+      if (kind === "product") input.items = read();
+      else { input.amount = numVal(el, "#trA"); input.fromMedium = val(el, "#trFm"); input.toMedium = val(el, "#trTm"); }
+      S.addTransfer(input).then(function (res) { if (showResult(res)) U.rerender(); });
+    };
+    $all("[data-trrecv]", el).forEach(function (b) {
+      b.onclick = function () {
+        S.receiveTransfer(b.getAttribute("data-trrecv"), U.today()).then(function (res) { if (showResult(res)) U.rerender(); });
+      };
+    });
+  });
+
+  /* ================= মাস লক ================= */
+  screen("monthLock", "monthLock", function (el) {
+    var locked = H.lockedMonthSet(D());
+    var months = [];
+    var cur = U.today().slice(0, 7);
+    for (var i = 0; i < 18; i++) { months.push(cur); cur = H.prevM(cur); }
+    var canCfg = isOwner() || flag("cfg");
+    el.innerHTML = '<div class="card"><h3>' + t("monthLock") + "</h3>" +
+      '<p class="small muted">লক করা মাসের এন্ট্রি বদলানো বা নতুন এন্ট্রি করা যাবে না।</p>' +
+      months.map(function (m) {
+        var isL = !!locked[m];
+        var yc = H.isYearClosed(D(), num(m.slice(0, 4)));
+        return '<div class="switch-row"><div class="grow"><b>' + esc(m) + "</b>" + (yc ? ' <span class="badge bad">বছর বন্ধ</span>' : isL ? ' <span class="badge warn">লক</span>' : "") + "</div>" +
+          (canCfg && !yc ? '<button type="button" class="btn ' + (isL ? "ghost" : "") + ' sm" data-lock="' + m + '">' + (isL ? "আনলক" : "লক করুন") + "</button>" : "") + "</div>";
+      }).join("") + "</div>";
+    $all("[data-lock]", el).forEach(function (b) {
+      b.onclick = function () {
+        var m = b.getAttribute("data-lock");
+        var isL = !!locked[m];
+        U.confirmDlg(isL ? m + " আনলক করবেন?" : m + " লক করবেন? এই মাসের হিসাব আর বদলানো যাবে না।").then(function (ok) {
+          if (!ok) return;
+          (isL ? S.unlockMonth(m) : S.lockMonth(m)).then(function (res) { if (showResult(res)) U.rerender(); });
+        });
+      };
+    });
+  });
+
+  /* ================= বছর শেষ ================= */
+  screen("yearClose", "yearClose", function (el) {
+    var curYear = num(U.today().slice(0, 4));
+    var years = [curYear - 1, curYear - 2, curYear - 3, curYear];
+    var canCfg = isOwner() || flag("cfg");
+    el.innerHTML = years.map(function (y) {
+      var closed = H.isYearClosed(D(), y);
+      var sum = H.yearEndSummary(D(), y, { branchId: U.branchId() });
+      var closing = (D().yearClosings || []).find(function (c) { return num(c.year) === y; });
+      return '<div class="card"><h3>' + fmt(y) + " সাল " + (closed ? '<span class="badge bad">বন্ধ</span>' : '<span class="badge ok">খোলা</span>') + "</h3>" +
+        kv("বছরের নিট লাভ/ক্ষতি", money(sum.pl.net), sum.pl.net >= 0 ? "ok" : "bad") +
+        kv("বছর শেষে নিট সম্পদ", money(sum.position.netAssets)) +
+        kv("সঞ্চিত লাভ/ক্ষতি", money(sum.position.result)) +
+        (closing ? kv("বন্ধ করেছেন", esc(closing.by || "")) + kv("পরের বছরের শুরুর ক্যাশ", money(closing.opening.cashTotal)) + kv("শুরুর স্টক মূল্য", money(closing.opening.stockVal)) : "") +
+        '<div class="acts"><button class="btn ghost sm" data-yrep="' + y + '" type="button">বছরের রিপোর্ট (PDF)</button>' +
+        (canCfg && !closed && y < curYear ? '<button class="btn danger sm" data-yclose="' + y + '" type="button">বছর বন্ধ করুন</button>' : "") + "</div></div>";
+    }).join("");
+    $all("[data-yrep]", el).forEach(function (b) {
+      b.onclick = function () {
+        var y = num(b.getAttribute("data-yrep"));
+        var sum = H.yearEndSummary(D(), y, { branchId: U.branchId() });
+        var lines = [{ l: fmt(y) + " সালের হিসাব", r: "", bold: true }, { sep: true },
+          { l: "মোট বিক্রয়", r: money(sum.pl.revN) }, { l: "গ্রস মুনাফা", r: money(sum.pl.gp) },
+          { l: "নিট লাভ/ক্ষতি", r: money(sum.pl.net), bold: true }, { sep: true },
+          { l: "নিট সম্পদ", r: money(sum.position.netAssets) }, { l: "সঞ্চিত লাভ/ক্ষতি", r: money(sum.position.result) }];
+        (sum.monthly || []).forEach(function (m) { lines.push({ l: m.month, r: money(m.net) }); });
+        U.pdfDownload("বছর " + y, lines, "year-" + y + ".pdf");
+      };
+    });
+    $all("[data-yclose]", el).forEach(function (b) {
+      b.onclick = function () {
+        var y = num(b.getAttribute("data-yclose"));
+        U.confirmDlg(y + " সাল বন্ধ করবেন? ওই বছরের সব মাস লক হয়ে যাবে এবং ব্যালেন্স পরের বছরে এগিয়ে যাবে।").then(function (ok) {
+          if (!ok) return;
+          S.closeYear(y, {}).then(function (res) { if (showResult(res, "বছর বন্ধ হয়েছে ✔")) U.rerender(); });
+        });
+      };
+    });
+  });
+
+  /* ================= ব্যবহারকারী ও রোল ================= */
+  screen("users", "users", function (el) {
+    if (!S.MULTI) {
+      el.innerHTML = '<div class="card"><h3>' + t("users") + '</h3><p>একাধিক ব্যবহারকারী ব্যবহার করতে আগে ক্লাউড সিঙ্ক চালু করুন (ব্যাকআপ ও ক্লাউড)।</p>' +
+        '<button class="btn block" id="uBackup" type="button">' + t("backup") + "</button></div>" +
+        '<div class="card"><h3>এই ফোনের ব্যবহারকারী</h3>' + kv("নাম", esc((S.currentUser() || {}).name || "মালিক")) + kv("রোল", "মালিক") + "</div>";
+      $("#uBackup", el).onclick = function () { go("backup", {}); };
+      return;
+    }
+    if (!isOwner()) {
+      el.innerHTML = '<div class="alert bad">ব্যবহারকারী বদলাতে মালিকের অনুমতি লাগবে।</div>' +
+        '<div class="card">' + kv("আপনার নাম", esc((S.currentUser() || {}).name || "")) + kv("রোল", esc((S.currentUser() || {}).role || "")) + "</div>";
+      return;
+    }
+    var members = S.MEMBERS || [];
+    el.innerHTML =
+      '<div class="card"><h3>নতুন ব্যবহারকারী</h3>' +
+      '<label>নাম<input id="uN"></label><label>' + t("email") + '<input id="uE" type="email"></label>' +
+      '<label>' + t("password") + ' (কমপক্ষে ৬ অক্ষর)<input id="uP" type="password"></label>' +
+      '<label>রোল (প্রিসেট)<select id="uPreset">' + Object.keys(H.PRESETS).map(function (k) { return '<option value="' + esc(k) + '">' + esc(k) + "</option>"; }).join("") + "</select></label>" +
+      '<div id="uPerms"></div>' +
+      '<button class="btn block" id="uCreate" type="button">ব্যবহারকারী বানান</button>' +
+      '<p class="small muted">ব্যবহারকারীকে আগে স্টাফ সংযোগ কোড দিয়ে এই দোকানে যোগ হতে হবে, তারপর এই ইমেইল-পাসওয়ার্ডে লগইন করবেন।</p></div>' +
+      '<div class="card"><h3>ব্যবহারকারীরা</h3><div id="uList">' +
+      (members.length ? members.map(function (m) {
+        return '<div class="list-item" data-member="' + esc(m.uid) + '"><div class="grow"><div class="t1">' + esc(m.name) + " — " + esc(m.role) + '</div><div class="t2">' + esc(m.email || "") + (m.code ? " • কোড " + esc(m.code) : "") + '</div></div><span class="badge ' + (m.enabled ? "ok" : "bad") + '">' + (m.enabled ? "চালু" : "বন্ধ") + "</span></div>";
+      }).join("") : '<p class="empty">' + t("noData") + "</p>") + "</div></div>";
+    function permEditor(p, f, prefix) {
+      return "<h3>অধিকার</h3>" + H.AREAS.map(function (a) {
+        var lv = (p && p[a[0]]) || 0;
+        return '<div class="switch-row"><div class="grow">' + esc(a[1]) + '</div><select data-perm="' + a[0] + '" style="width:auto;min-height:40px">' +
+          '<option value="0"' + (lv === 0 ? " selected" : "") + '>দেখবে না</option><option value="1"' + (lv === 1 ? " selected" : "") + '>শুধু দেখবে</option><option value="2"' + (lv === 2 ? " selected" : "") + ">দেখবে + লিখবে</option></select></div>";
+      }).join("") + H.FLAGS.map(function (fl) {
+        return '<div class="switch-row"><div class="grow">' + esc(fl[1]) + '</div><label class="switch"><input type="checkbox" data-flag="' + fl[0] + '"' + (f && f[fl[0]] ? " checked" : "") + '><span class="tr"></span></label></div>';
+      }).join("");
+    }
+    function readPerms(box) {
+      var p = {}, f = {};
+      $all("[data-perm]", box).forEach(function (s) { p[s.getAttribute("data-perm")] = num(s.value); });
+      $all("[data-flag]", box).forEach(function (c) { f[c.getAttribute("data-flag")] = c.checked; });
+      return { p: p, f: f };
+    }
+    function drawPerms() {
+      var preset = H.PRESETS[val(el, "#uPreset")] || { p: {}, f: {} };
+      $("#uPerms", el).innerHTML = permEditor(preset.p, preset.f, "u");
+    }
+    drawPerms();
+    $("#uPreset", el).addEventListener("change", drawPerms);
+    $("#uCreate", el).onclick = function () {
+      var preset = H.PRESETS[val(el, "#uPreset")] || {};
+      var pf = readPerms($("#uPerms", el));
+      S.createStaffUser({
+        name: val(el, "#uN"), email: val(el, "#uE"), pw: val(el, "#uP"),
+        role: preset.role || "staff", p: pf.p, f: pf.f, branches: []
+      }).then(function (res) {
+        if (res.ok) { toast("ব্যবহারকারী তৈরি হয়েছে ✔"); }
+        else toast(res.error || t("failed"), true);
+      });
+    };
+    $all("[data-member]", el).forEach(function (n) {
+      n.onclick = function () {
+        var m = members.find(function (x) { return x.uid === n.getAttribute("data-member"); });
+        if (!m) return;
+        var isSelfOwner = m.role === "owner";
+        U.openModal("<h3>" + esc(m.name) + "</h3>" + kv(t("email"), esc(m.email || "")) + kv("রোল", esc(m.role)) +
+          (isSelfOwner ? '<p class="small muted">মালিকের অধিকার বদলানো যায় না।</p>' : permEditor(m.p || {}, m.f || {}, "m")) +
+          '<div class="acts">' +
+          (isSelfOwner ? "" : '<button class="btn" id="mSave" type="button">অধিকার সংরক্ষণ</button>' +
+            '<button class="btn ' + (m.enabled ? "danger" : "") + '" id="mToggle" type="button">' + (m.enabled ? "বন্ধ করুন" : "চালু করুন") + "</button>") +
+          '<button class="btn ghost" id="mClose" type="button">' + t("close") + "</button></div>",
+          function (mm) {
+            $("#mClose", mm).onclick = U.closeModal;
+            var sv = $("#mSave", mm);
+            if (sv) sv.onclick = function () {
+              var pf = readPerms(mm);
+              S.updateMember(m.uid, { p: pf.p, f: pf.f }).then(function (res) {
+                if (res.ok) { U.closeModal(); toast(t("saved")); } else toast(res.error || t("failed"), true);
+              });
+            };
+            var tg = $("#mToggle", mm);
+            if (tg) tg.onclick = function () {
+              S.setMemberEnabled(m.uid, !m.enabled).then(function (res) {
+                if (res.ok) { U.closeModal(); toast(t("saved")); U.rerender(); } else toast(res.error || t("failed"), true);
+              });
+            };
+          });
+      };
+    });
+  });
+  /* ================= খাতা এন্ট্রি (দিলাম/পেলাম) ================= */
+  function compressPhoto(dataUrl) {
+    return new Promise(function (resolve) {
+      try {
+        var img = new Image();
+        img.onload = function () {
+          try {
+            var max = 900, w = img.width, h = img.height;
+            var sc = Math.min(1, max / Math.max(w, h));
+            var c = document.createElement("canvas");
+            c.width = Math.round(w * sc); c.height = Math.round(h * sc);
+            c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+            var out = c.toDataURL("image/jpeg", 0.8);
+            if (out.length > 700000) out = c.toDataURL("image/jpeg", 0.55);
+            resolve(out.length > 900000 ? "" : out);
+          } catch (e) { resolve(""); }
+        };
+        img.onerror = function () { resolve(""); };
+        img.src = dataUrl;
+      } catch (e) { resolve(""); }
+    });
+  }
+  screen("khataForm", "khataEntry", function (el, params) {
+    params = params || {};
+    var editing = params.editId ? (D().khata || []).find(function (x) { return x.id === params.editId; }) : null;
+    var kind = editing ? editing.k : (params.k === "p" ? "p" : "s");
+    var dir = editing ? editing.dir : "give";
+    var photo = editing ? (editing.photo || "") : "";
+    var cur = editing ? { who: editing.who, ph: editing.ph || "", ad: "" } : { who: params.name || "", ph: params.ph || "", ad: "" };
+    function dirLabels() {
+      return kind === "s"
+        ? [["give", t("giveSell")], ["receive", t("gotIt")]]
+        : [["receive", t("gotIt")], ["give", "দিলাম"]];
+    }
+    function balanceOf(name) {
+      if (!name) return null;
+      var led = H.partyLedger(D(), kind, name, "", "");
+      return led ? led.balance : 0;
+    }
+    function drawBalance() {
+      var name = val(el, "#khWho").trim();
+      var box = $("#khBal", el);
+      if (!box) return;
+      if (!name) { box.innerHTML = ""; return; }
+      var bal = balanceOf(name);
+      var lbl = kind === "s" ? (bal >= 0 ? t("totalPabo") : "অগ্রিম জমা") : (bal >= 0 ? t("totalDebo") : "অগ্রিম জমা");
+      box.innerHTML = '<div class="kv"><span>' + esc(name) + " — " + lbl + '</span><b>' + money(Math.abs(bal)) + "</b></div>" +
+        '<button type="button" class="btn ghost sm" id="khLedgerBtn">' + t("ledger") + " দেখুন</button>";
+      $("#khLedgerBtn", box).onclick = function () { go("ledger", { kind: kind, name: name }); };
+    }
+    function drawDir() {
+      $("#khDir", el).innerHTML = dirLabels().map(function (d) {
+        return '<button type="button" data-dir="' + d[0] + '" class="' + (dir === d[0] ? "on" : "") + '">' + esc(d[1]) + "</button>";
+      }).join("");
+      $all("[data-dir]", el).forEach(function (b) { b.onclick = function () { dir = b.getAttribute("data-dir"); drawDir(); }; });
+      var cash = H.khataCashMoves(kind, dir);
+      $("#khMedWrap", el).style.display = cash ? "" : "none";
+    }
+    function drawPhoto() {
+      $("#khPhotoBox", el).innerHTML = photo
+        ? '<img class="thumb" style="width:110px;height:110px" src="' + esc(photo) + '" alt=""> <button type="button" class="btn ghost sm" id="khPhotoRm">ছবি সরান</button>'
+        : '<span class="small muted">ছবি নেই</span>';
+      var rm = $("#khPhotoRm", el);
+      if (rm) rm.onclick = function () { photo = ""; drawPhoto(); };
+    }
+    el.innerHTML =
+      '<div class="card"><div class="seg">' +
+      '<button type="button" data-kk="s" class="' + (kind === "s" ? "on" : "") + '">ক্রেতা</button>' +
+      '<button type="button" data-kk="p" class="' + (kind === "p" ? "on" : "") + '">সরবরাহকারী</button></div>' +
+      U.partyPickerHTML("kh", cur) +
+      '<div id="khBal"></div>' +
+      '<div class="seg khata-dir" id="khDir"></div>' +
+      '<label>' + t("amount") + '<input id="khA" type="number" min="0" step="any" inputmode="decimal" value="' + (editing ? esc(editing.a) : "") + '"></label>' +
+      '<div id="khMedWrap"><label>' + t("medium") + '<select id="khM">' + U.mediumOptions(editing ? editing.m : "নগদ") + "</select></label></div>" +
+      '<label>' + t("note") + '<input id="khN" value="' + esc(editing ? editing.n || "" : "") + '" placeholder="যেমন: বাকি মাল / নগদ পেলাম"></label>' +
+      '<div class="row"><label>' + t("date") + '<input id="khD" type="date" value="' + esc(editing ? editing.d : U.today()) + '"></label></div>' +
+      '<div class="acts"><button type="button" class="btn ghost sm" id="khImg">🖼 ছবি বাছুন</button><button type="button" class="btn ghost sm" id="khCam">📷 ছবি তুলুন</button></div>' +
+      '<div id="khPhotoBox"></div>' +
+      '<div class="switch-row"><div class="grow">সংরক্ষণের পর WhatsApp মেসেজ পাঠান</div><label class="switch"><input type="checkbox" id="khMsg" checked><span class="tr"></span></label></div>' +
+      '<button class="btn block accent" id="khSave" type="button">✔ ' + t("confirm") + "</button>" +
+      (editing ? '<button class="btn block danger" id="khDel" type="button">🗑 এন্ট্রি মুছুন</button>' : "") +
+      "</div>";
+    U.bindPartyPicker(el, "kh", kind);
+    if (editing) { var whoInp = $("#khWho", el); whoInp.readOnly = true; }
+    $("#khWho", el).addEventListener("input", drawBalance);
+    $("#khWho", el).addEventListener("change", drawBalance);
+    $all("[data-kk]", el).forEach(function (b) {
+      b.onclick = function () { if (!editing) go("khataForm", { k: b.getAttribute("data-kk"), name: val(el, "#khWho") }, true); };
+    });
+    drawDir(); drawPhoto(); drawBalance();
+    function pick(cam) {
+      N.pickImage(cam).then(function (dataUrl) {
+        if (!dataUrl) return;
+        compressPhoto(dataUrl).then(function (small) {
+          if (!small) { toast("ছবি যোগ হয়নি — ছোট ছবি দিন", true); return; }
+          photo = small; drawPhoto();
+        });
+      });
+    }
+    $("#khImg", el).onclick = function () { pick(false); };
+    $("#khCam", el).onclick = function () { pick(true); };
+    var del = $("#khDel", el);
+    if (del) del.onclick = function () {
+      U.confirmDlg(t("confirmDelete")).then(function (ok) {
+        if (!ok) return;
+        S.deleteKhataEntry(editing.id).then(function (res) {
+          if (showResult(res, "মুছে ফেলা হয়েছে")) go("ledger", { kind: kind, name: editing.who }, true);
+        });
+      });
+    };
+    $("#khSave", el).onclick = function () {
+      var input = {
+        k: kind, who: val(el, "#khWho").trim(), ph: val(el, "#khPh").trim(), dir: dir,
+        a: numVal(el, "#khA"), d: val(el, "#khD") || U.today(), n: val(el, "#khN").trim(),
+        m: val(el, "#khM"), photo: photo, branchId: U.writeBranch()
+      };
+      var sendMsg = $("#khMsg", el).checked;
+      var p = editing ? S.editKhataEntry(editing.id, input) : S.addKhataEntry(input);
+      p.then(function (res) {
+        if (!showResult(res)) return;
+        var entry = res.entry;
+        if (sendMsg && entry.ph) {
+          root.open(H.whatsappLink(entry.ph, H.khataMessage(D(), entry, res.balance)), "_blank");
+        }
+        go("ledger", { kind: kind, name: entry.who }, true);
+      });
+    };
+  });
+
+  /* ================= ব্যবসার নোট ================= */
+  screen("notes", "bizNotes", function (el) {
+    var canW = can("ledger", 2);
+    function draw() {
+      var list = (D().notes || []).slice().sort(function (a, b) {
+        return String(b.d).localeCompare(String(a.d)) || String(b.ts || "").localeCompare(String(a.ts || ""));
+      });
+      $("#ntList", el).innerHTML = list.length ? list.map(function (n) {
+        return '<div class="list-item"><div class="grow"><div class="t1">' + esc(n.title || "নোট") + '</div><div class="t2">' + esc(n.d) + "</div><div>" + esc(n.text || "") + "</div></div>" +
+          (canW ? '<button type="button" class="btn ghost sm" data-nedit="' + n.id + '">' + t("edit") + "</button>" + delBtn("notes", n.id) : "") + "</div>";
+      }).join("") : '<p class="empty">কোনো নোট নেই।</p>';
+      bindDeletes(el, draw);
+      $all("[data-nedit]", el).forEach(function (b) {
+        b.onclick = function () {
+          var n = (D().notes || []).find(function (x) { return x.id === b.getAttribute("data-nedit"); });
+          if (n) noteModal(n);
+        };
+      });
+    }
+    function noteModal(n) {
+      U.openModal("<h3>" + t("bizNotes") + "</h3>" +
+        '<label>শিরোনাম<input id="ntT" value="' + esc(n ? n.title || "" : "") + '"></label>' +
+        '<label>নোট<textarea id="ntX" rows="4">' + esc(n ? n.text || "" : "") + "</textarea></label>" +
+        '<label>' + t("date") + '<input id="ntD" type="date" value="' + esc(n ? n.d : U.today()) + '"></label>' +
+        '<div class="acts"><button class="btn ghost" id="ntC" type="button">' + t("cancel") + '</button><button class="btn" id="ntGo" type="button">' + t("save") + "</button></div>",
+        function (m) {
+          $("#ntC", m).onclick = U.closeModal;
+          $("#ntGo", m).onclick = function () {
+            S.saveNote({ id: n ? n.id : "", title: val(m, "#ntT"), text: val(m, "#ntX"), d: val(m, "#ntD") }).then(function (res) {
+              if (showResult(res)) { U.closeModal(); draw(); }
+            });
+          };
+        });
+    }
+    el.innerHTML = '<div class="card"><h3>' + t("bizNotes") + "</h3>" +
+      (canW ? '<button class="btn block" id="ntAdd" type="button">＋ নতুন নোট</button>' : "") +
+      '<div id="ntList"></div></div>';
+    var add = $("#ntAdd", el);
+    if (add) add.onclick = function () { noteModal(null); };
+    draw();
+  });
+
+  /* ================= গ্রুপ তাগাদা ================= */
+  screen("groupTagada", "groupTagada", function (el) {
+    var rows = H.partySummary(D()).filter(function (r) { return Math.abs(r.due) > H.EPS.due; });
+    var selected = {};
+    rows.forEach(function (r, i) { if (r.ph) selected[i] = true; });
+    var queue = [], qi = 0;
+    function msgFor(r) { return H.dueMessage(D(), { k: r.k, n: r.n, ph: r.ph, due: r.due }); }
+    function drawList() {
+      $("#gtBody", el).innerHTML =
+        '<div class="card"><h3>' + t("groupTagada") + "</h3>" +
+        '<p class="small muted">যাদের তাগাদা দেবেন তাদের বাছুন। মেসেজ এক এক করে পাঠাতে হবে — আপনি নিজে প্রতিটা পাঠাবেন।</p>' +
+        (rows.length ? rows.map(function (r, i) {
+          return '<div class="list-item"><label class="grow" style="display:flex;gap:8px;align-items:center">' +
+            '<input type="checkbox" data-gt="' + i + '"' + (selected[i] ? " checked" : "") + (r.ph ? "" : " disabled") + ' style="width:22px;height:22px">' +
+            '<span><span class="t1">' + esc(r.n) + '</span><br><span class="t2">' + (r.k === "s" ? "ক্রেতা" : "সরবরাহকারী") + " • " + esc(r.ph || "নম্বর নেই") + "</span></span></label>" +
+            '<div class="amt">' + money(Math.abs(r.due)) + "</div></div>";
+        }).join("") : '<p class="empty">কোনো বকেয়া নেই ✔</p>') +
+        (rows.length ? '<button class="btn block accent" id="gtStart" type="button">পাঠানো শুরু করুন</button>' : "") + "</div>";
+      $all("[data-gt]", el).forEach(function (c) {
+        c.onchange = function () { selected[num(c.getAttribute("data-gt"))] = c.checked; };
+      });
+      var st = $("#gtStart", el);
+      if (st) st.onclick = function () {
+        queue = rows.filter(function (r, i) { return selected[i] && r.ph; });
+        qi = 0;
+        if (!queue.length) { toast("নম্বরসহ কাউকে বাছুন", true); return; }
+        drawQueue();
+      };
+    }
+    function drawQueue() {
+      if (qi >= queue.length) {
+        $("#gtBody", el).innerHTML = '<div class="card"><h3>✔ শেষ</h3><p>' + fmt(queue.length) + ' জনের তাগাদা শেষ হয়েছে।</p>' +
+          '<button class="btn block" id="gtAgain" type="button">আবার তালিকা দেখুন</button></div>';
+        $("#gtAgain", el).onclick = drawList;
+        return;
+      }
+      var r = queue[qi];
+      $("#gtBody", el).innerHTML = '<div class="card"><h3>' + fmt(qi + 1) + " / " + fmt(queue.length) + " — " + esc(r.n) + "</h3>" +
+        kv(r.k === "s" ? t("totalPabo") : t("totalDebo"), money(Math.abs(r.due))) +
+        kv(t("mobile"), esc(r.ph)) +
+        '<div class="paper"><p style="white-space:pre-line">' + esc(msgFor(r)) + "</p></div>" +
+        '<div class="acts">' +
+        (feat("whatsappDue") ? '<button class="btn" id="gtWa" type="button">WhatsApp পাঠান</button>' : "") +
+        (feat("sms") ? '<button class="btn ghost" id="gtSms" type="button">SMS পাঠান</button>' : "") +
+        "</div>" +
+        '<div class="acts"><button class="btn ghost" id="gtSkip" type="button">বাদ দিন</button>' +
+        '<button class="btn accent" id="gtNext" type="button">পাঠানো হয়েছে — পরেরজন</button></div>' +
+        '<button class="btn ghost sm" id="gtStop" type="button">থামুন</button></div>';
+      var wa = $("#gtWa", el);
+      if (wa) wa.onclick = function () { root.open(H.whatsappLink(r.ph, msgFor(r)), "_blank"); };
+      var sms = $("#gtSms", el);
+      if (sms) sms.onclick = function () { root.location.href = "sms:" + H.phoneIntl(r.ph) + "?body=" + encodeURIComponent(msgFor(r)); };
+      $("#gtNext", el).onclick = function () { qi++; drawQueue(); };
+      $("#gtSkip", el).onclick = function () { qi++; drawQueue(); };
+      $("#gtStop", el).onclick = drawList;
+    }
+    el.innerHTML = '<div id="gtBody"></div>';
+    drawList();
+  });
+
+  /* ================= পেমেন্ট QR ================= */
+  screen("payQR", "payQR", function (el) {
+    var shop = H.shopInfo(D());
+    var cfg = (U.settings().payQR || {});
+    var which = cfg.bkash ? "bkash" : (cfg.nagad ? "nagad" : "bkash");
+    function numberOf(w) { return String((w === "bkash" ? cfg.bkash : cfg.nagad) || "").replace(/\D/g, ""); }
+    function draw() {
+      var numStr = numberOf(which);
+      var lbl = which === "bkash" ? "bKash" : "Nagad";
+      $("#qrBox", el).innerHTML = numStr
+        ? '<div class="qr-wrap"><canvas id="qrCanvas" width="290" height="290"></canvas></div>' +
+          '<p class="qr-num">' + esc(lbl) + ": " + esc(numStr) + "</p>" +
+          '<p class="small muted">ক্রেতা স্ক্যান করলে নম্বরটি পাবেন। ' + esc(shop.name) + "</p>" +
+          '<div class="acts"><button class="btn ghost" id="qrShare" type="button">নম্বর শেয়ার করুন</button></div>'
+        : '<p class="empty">' + esc(lbl) + " নম্বর বসানো নেই — নিচে নম্বর লিখে সংরক্ষণ করুন।</p>";
+      if (numStr) {
+        var ok = root.QR && root.QR.draw($("#qrCanvas", el), numStr, { scale: 7, border: 4 });
+        if (!ok) $("#qrBox", el).innerHTML = '<p class="empty">QR তৈরি হয়নি।</p>';
+        var sh = $("#qrShare", el);
+        if (sh) sh.onclick = function () { N.shareText(shop.name + " — " + lbl, lbl + " নম্বর: " + numStr + "\n" + shop.name); };
+      }
+    }
+    el.innerHTML = '<div class="card"><h3>' + t("payQR") + "</h3>" +
+      '<div class="seg"><button type="button" data-qr="bkash" class="' + (which === "bkash" ? "on" : "") + '">bKash</button>' +
+      '<button type="button" data-qr="nagad" class="' + (which === "nagad" ? "on" : "") + '">Nagad</button></div>' +
+      '<div id="qrBox"></div></div>' +
+      (isOwner() ? '<div class="card"><h3>নম্বর বসান</h3>' +
+        '<label>bKash নম্বর<input id="qrBk" type="tel" inputmode="tel" value="' + esc(cfg.bkash || "") + '" placeholder="01XXXXXXXXX"></label>' +
+        '<label>Nagad নম্বর<input id="qrNg" type="tel" inputmode="tel" value="' + esc(cfg.nagad || "") + '" placeholder="01XXXXXXXXX"></label>' +
+        '<button class="btn block" id="qrSave" type="button">' + t("save") + "</button></div>" : "");
+    $all("[data-qr]", el).forEach(function (b) {
+      b.onclick = function () {
+        which = b.getAttribute("data-qr");
+        $all("[data-qr]", el).forEach(function (x) { x.className = x.getAttribute("data-qr") === which ? "on" : ""; });
+        draw();
+      };
+    });
+    var sv = $("#qrSave", el);
+    if (sv) sv.onclick = function () {
+      cfg = { bkash: val(el, "#qrBk").trim(), nagad: val(el, "#qrNg").trim() };
+      S.updateSettings({ payQR: cfg }).then(function () { toast(t("saved")); draw(); });
+    };
+    draw();
+  });
+})(typeof self !== "undefined" ? self : this);
