@@ -1,17 +1,1 @@
-{
-  "name": "ব্যবসার হিসাব",
-  "short_name": "হিসাব",
-  "description": "ক্রয়, বিক্রয়, স্টক ও টাকার হিসাব",
-  "start_url": "./",
-  "scope": "./",
-  "display": "standalone",
-  "orientation": "portrait",
-  "lang": "bn",
-  "background_color": "#f3f6f4",
-  "theme_color": "#0f6b4f",
-  "icons": [
-    {"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},
-    {"src": "icon-512.png", "sizes": "512x512", "type": "image/png"},
-    {"src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
-  ]
-}
+{"background_color":"#F7F9FD","description":"ক্রয়, বিক্রয়, স্টক ও টাকার হিসাব — ফোন অ্যাপের সাথে একই ডাটা সিঙ্ক হয়","display":"standalone","icons":[{"sizes":"192x192","src":"icon-192.png","type":"image/png"},{"sizes":"512x512","src":"icon-512.png","type":"image/png"},{"purpose":"maskable","sizes":"512x512","src":"icon-maskable-512.png","type":"image/png"}],"lang":"bn","name":"Confidence Hisab","orientation":"any","scope":"./","short_name":"Confidence Hisab","start_url":"./","theme_color":"#0B2A5B"}
