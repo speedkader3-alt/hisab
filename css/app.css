@@ -59,7 +59,7 @@ p{margin:6px 0}
 .muted{color:var(--muted)} .small{font-size:13px} .ok{color:var(--ok)} .bad{color:var(--bad)} .warn-t{color:var(--warn)}
 .card{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:14px; margin:0 0 12px; box-shadow:var(--shadow)}
 .card h2,.card h3{margin-top:0}
-.grid2{display:grid; grid-template-columns:1fr 1fr; gap:10px}
+.grid2{display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:0 0 12px}
 .grid3{display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px}
 @media(max-width:560px){.grid3{grid-template-columns:1fr 1fr}}
 .stat{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:12px; box-shadow:var(--shadow)}
@@ -172,11 +172,29 @@ html[data-theme="dark"] .gate-box h1{color:var(--text)}
   font-size:15px; font-weight:600; box-shadow:0 6px 24px rgba(0,0,0,.3); text-align:center;
 }
 .toast.bad{background:var(--bad)}
-canvas.chart{width:100%; height:180px; display:block}
+canvas.chart{width:100%; height:170px; display:block}
+.chart-card{padding:12px}
+.chart-legend{display:flex; gap:16px; font-size:13px; font-weight:700; margin:2px 0 4px}
+.chart-legend .lg-sale{color:#1447C8}
+.chart-legend .lg-profit{color:#EA6A00}
+.range-warn{margin-top:8px; font-size:13px; color:var(--warn); background:var(--warnbg); border:1px solid var(--border); border-radius:10px; padding:8px 10px; display:flex; align-items:center; gap:10px; flex-wrap:wrap}
+.range-warn .btn{flex:0 0 auto}
+.dash-banner{display:flex; align-items:center; gap:10px; flex-wrap:wrap; width:100%; text-align:left; font:inherit; font-weight:700; font-size:15px; border-radius:var(--radius); padding:13px 14px; margin:0 0 12px; border:1.5px solid var(--border); background:var(--warnbg); color:var(--text); box-shadow:var(--shadow)}
+.dash-banner.bad{background:#FDECEC; border-color:#F3C2C2; color:var(--bad); cursor:pointer}
+html[data-theme="dark"] .dash-banner.bad{background:#3A1414; border-color:#5C2222}
+.dash-banner.warn{justify-content:space-between}
+.dash-banner-acts{display:flex; gap:8px; flex:0 0 auto}
+.badge-out{background:#FDECEC; color:var(--bad)}
+html[data-theme="dark"] .badge-out{background:#3A1414}
+.badge-low{background:var(--warnbg); color:var(--warn)}
+.scan-frame{position:absolute; left:8%; right:8%; top:22%; height:44%; border:3px solid var(--accent); border-radius:14px; box-shadow:0 0 0 999px rgba(8,18,38,.35); pointer-events:none}
+.scan-guide{font-weight:700; color:var(--primary); text-align:center; margin:8px 0 2px}
 .paper{background:#fff; color:#111; border:1px solid #ccc; border-radius:8px; padding:20px; font-size:14px}
 .paper h2{color:#0B2A5B}
 .paper table th{background:#EEF3FD; color:#333}
 .paper.small{max-width:340px; margin:0 auto; font-size:13px; padding:14px}
+.paper.small.pw-58{width:58mm; max-width:58mm; padding:3mm 5mm}
+.paper.small.pw-80{width:80mm; max-width:80mm; padding:3mm 4mm}
 .print-area{display:none}
 .cam-wrap{position:relative; background:#000; border-radius:12px; overflow:hidden}
 .cam-wrap video{width:100%; display:block; max-height:50dvh; object-fit:cover}
@@ -185,6 +203,7 @@ canvas.chart{width:100%; height:180px; display:block}
 .kv{display:flex; justify-content:space-between; gap:10px; padding:6px 0; border-bottom:1px dashed var(--border)}
 .kv:last-child{border-bottom:0}
 code.rules{display:block; white-space:pre-wrap; word-break:break-all; background:var(--surface2); border:1px solid var(--border); border-radius:10px; padding:10px; font-size:11px; max-height:40dvh; overflow:auto}
+@page{size:A4; margin:12mm}
 @media print{
   body{background:#fff}
   .noprint,.topbar,.bottom-nav,.branch-bar,.search-bar,.gate,.modal-back,.toast{display:none !important}
@@ -195,6 +214,11 @@ code.rules{display:block; white-space:pre-wrap; word-break:break-all; background
   body.printing .view{display:none}
   body.printing .print-area{display:block}
   .paper{border:0; border-radius:0}
+  .scroll{overflow:visible}
+  table{font-size:11.5px}
+  th,td{word-break:break-word}
+  thead{display:table-header-group}
+  tr{break-inside:avoid}
 }
 
 /* v1.0.3: খাতা হোম, শর্টকাট, টেনে রিলোড, QR */
@@ -211,6 +235,59 @@ code.rules{display:block; white-space:pre-wrap; word-break:break-all; background
 .qr-wrap canvas{max-width:100%; height:auto; border:1px solid var(--border); border-radius:12px; background:#fff}
 .qr-num{text-align:center; font-size:22px; font-weight:700; color:var(--primary-dark)}
 html[data-theme="dark"] .qr-num{color:var(--text)}
+
+/* v1.0.6: paper header, thumbnails, totals, labels */
+.paper-head{display:flex;gap:12px;align-items:center;border-bottom:2px solid #1b3fae;padding-bottom:8px;margin-bottom:10px}
+.paper-logo{height:46px;width:auto;max-width:130px;object-fit:contain}
+.paper-shop-name{font-weight:800;font-size:18px;color:#122a7a;line-height:1.25}
+.paper-meta{font-size:12px;color:#444;line-height:1.4}
+.paper-title{text-align:center;font-weight:800;font-size:16px;margin:4px 0 2px}
+.paper-sub{text-align:center;font-size:12px;color:#555;margin-bottom:8px}
+.thumb-sm{width:34px;height:34px;object-fit:cover;border-radius:7px;flex:0 0 auto;background:#eef1f8}
+.thumb-xs{width:22px;height:22px;object-fit:cover;border-radius:5px;flex:0 0 auto;background:#eef1f8}
+.thumb-ph{display:inline-flex;align-items:center;justify-content:center;font-size:15px}
+.cell-flex{display:flex;align-items:center;gap:8px}
+.totals-bar{display:flex;flex-wrap:wrap;gap:8px 18px;justify-content:space-between;background:#eef1f8;border:1px solid #d7def2;border-radius:10px;padding:8px 12px;margin-top:10px;font-size:14px}
+.sg-img{width:28px;height:28px;object-fit:cover;border-radius:6px;vertical-align:middle;margin-right:6px}
+.batch-line{display:block;font-size:11.5px;color:#5a6b9a;margin-top:1px}
+.paper .thumb-xs{width:18px;height:18px}
+.paper .cell-flex{gap:5px}
+.bc-label{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:1.2mm;overflow:hidden;background:#fff;color:#111}
+.bc-label .bc-shop{font-size:2.1mm;color:#444;line-height:1.15;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bc-label .bc-name{font-weight:700;font-size:2.9mm;line-height:1.1;max-height:6.4mm;overflow:hidden;max-width:100%}
+.bc-label .bc-price{font-weight:800;font-size:3.8mm;line-height:1.1}
+.bc-label .bc-code{font-size:3mm;font-family:monospace}
+.bc-label svg{display:block;margin:0 auto}
+/* v1.0.7: লেবেলের নির্দিষ্ট মাপ (সেটিংস থেকে বাছাই) */
+.lbl-40x30 .bc-label{width:40mm;height:30mm}
+.lbl-50x30 .bc-label{width:50mm;height:30mm}
+.lbl-38x25 .bc-label{width:38mm;height:25mm}
+.lbl-38x25 .bc-label .bc-name{font-size:2.5mm;max-height:5.5mm}
+.lbl-38x25 .bc-label .bc-price{font-size:3.3mm}
+.lbl-38x25 .bc-label .bc-shop{font-size:1.8mm}
+/* v1.0.8: লেবেল প্রিন্টার (প্রতি পেজে ১টা) ও A4 শিট (কাটার দাগসহ সারি) */
+.lbl-page{page-break-after:always;overflow:hidden}
+.lbl-page:last-child{page-break-after:auto}
+.lbl-40x30 .lbl-page{width:40mm;height:30mm}
+.lbl-50x30 .lbl-page{width:50mm;height:30mm}
+.lbl-38x25 .lbl-page{width:38mm;height:25mm}
+.bc-label .bc-warn{font-size:2.4mm;font-weight:700;color:#b00020;line-height:1.15}
+.bc-label img.bc-img{display:block;margin:0 auto;image-rendering:pixelated}
+.lbl-a4page{page-break-after:always}
+.lbl-a4page:last-child{page-break-after:auto}
+.lbl-a4table{border-collapse:separate;border-spacing:2mm;margin:0 auto}
+.lbl-a4table td.lbl-cell{padding:0;vertical-align:top}
+.lbl-mode-a4 .bc-label{border:0.25mm dashed #999;page-break-inside:avoid}
+@media print{
+  .paper{font-size:12.5px;padding:10px}
+  .paper table{font-size:12px}
+  .paper-logo{height:38px}
+  .paper-shop-name{font-size:16px}
+  .thumb-xs,.paper .thumb-xs{width:16px;height:16px}
+  .bc-label{page-break-inside:avoid}
+  .paper.small.pw-58{width:58mm;padding:2mm 5mm}
+  .paper.small.pw-80{width:80mm;padding:2mm 4mm}
+}
 
 /* ================= PC ওয়েব: ডেস্কটপ লেআউট (সাইডবার + চওড়া কনটেন্ট) =================
  * ছোট স্ক্রিনে আগের মোবাইল লেআউটই থাকে; 1024px+ স্ক্রিনে বামে সাইডবার,

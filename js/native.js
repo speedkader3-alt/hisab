@@ -17,6 +17,20 @@
     catch (e) { return false; }
   }
 
+  /* ---------- ফিঙ্গারপ্রিন্ট (v1.0.6) ---------- */
+  function biometricAvailable() {
+    var B = plugin("HisabBiometric");
+    if (!B || typeof B.isAvailable !== "function") return Promise.resolve(false);
+    return B.isAvailable().then(function (r) { return !!(r && r.available); }).catch(function () { return false; });
+  }
+  function biometricAuth(title) {
+    var B = plugin("HisabBiometric");
+    if (!B || typeof B.authenticate !== "function") return Promise.resolve({ ok: false, error: "NOT_AVAILABLE" });
+    return B.authenticate({ title: title || "ফিঙ্গারপ্রিন্ট দিয়ে খুলুন" })
+      .then(function () { return { ok: true }; })
+      .catch(function (e) { return { ok: false, error: String((e && (e.code || e.message)) || e) }; });
+  }
+
   /* ---------- ফাইল সেভ ---------- */
   function blobToBase64(blob) {
     return new Promise(function (res, rej) {
@@ -150,6 +164,23 @@
     return scheduleNotifications([{ title: title, body: body, at: new Date(Date.now() + 1500) }]);
   }
 
+  /* ---------- প্রিন্ট (v1.0.7; v1.0.8: কাগজের মাপ) ----------
+   * opts: {mediaWidthMils, mediaHeightMils, mediaName, margins:"none"|"default",
+   *        monochrome:true} — লেবেল ছাপায় লেবেলের নিজের মাপের পেজ হয়। */
+  function printHTML(html, title, opts) {
+    var P = plugin("HisabPrint");
+    if (!P || typeof P.print !== "function") return Promise.reject(new Error("PRINT_NOT_AVAILABLE"));
+    opts = opts || {};
+    return P.print({
+      html: String(html || ""), title: title || "Confidence Hisab",
+      mediaWidthMils: Number(opts.mediaWidthMils) || 0,
+      mediaHeightMils: Number(opts.mediaHeightMils) || 0,
+      mediaName: String(opts.mediaName || ""),
+      margins: opts.margins === "none" ? "none" : "default",
+      monochrome: !!opts.monochrome
+    }).then(function () { return { ok: true }; });
+  }
+
   /* ---------- ব্যাক বোতাম ---------- */
   var backHandler = null;
   function onBackButton(fn) {
@@ -208,6 +239,8 @@
     saveFile: saveFile, shareText: shareText, shareFile: shareFile, copyText: copyText,
     requestNotifPermission: requestNotifPermission, scheduleNotifications: scheduleNotifications, notifyNow: notifyNow,
     onBackButton: onBackButton, exitApp: exitApp,
-    pickImage: pickImage, pickFile: pickFile
+    pickImage: pickImage, pickFile: pickFile,
+    biometricAvailable: biometricAvailable, biometricAuth: biometricAuth,
+    printHTML: printHTML
   };
 })(typeof self !== "undefined" ? self : this);

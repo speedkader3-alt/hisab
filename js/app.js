@@ -24,7 +24,7 @@
       payroll: "বেতন", employees: "কর্মচারী", branches: "শাখা", transfers: "শাখায় পাঠানো",
       yearClose: "বছর শেষের হিসাব", monthLock: "মাস লক", users: "ব্যবহারকারী ও রোল", importProducts: "Excel/CSV থেকে পণ্য আনুন",
       profitLoss: "লাভ-ক্ষতি", position: "ব্যবসার অবস্থা", cashflow: "ক্যাশ ফ্লো", productProfit: "পণ্যভিত্তিক লাভ ও সেরা বিক্রিত",
-      salesReport: "বিক্রয় রিপোর্ট", purchaseReport: "ক্রয় রিপোর্ট", rangeReport: "তারিখ-পরিসর রিপোর্ট",
+      salesReport: "বিক্রয় রিপোর্ট", purchaseReport: "ক্রয় রিপোর্ট", rangeReport: "তারিখ-পরিসর রিপোর্ট", deliveryAccounts: "ডেলিভারি হিসাব",
       loading: "লোড হচ্ছে…", login: "লগইন", email: "ইমেইল", password: "পাসওয়ার্ড", logout: "লগআউট",
       saved: "সংরক্ষিত হয়েছে ✔", failed: "হয়নি", confirmDelete: "সত্যিই মুছবেন?", yes: "হ্যাঁ", no: "না",
       noData: "কোনো তথ্য নেই", view: "দেখুন", invoice: "ইনভয়েস", receiveMoney: "টাকা নিন", payMoney: "টাকা দিন",
@@ -67,7 +67,7 @@
       payroll: "Payroll", employees: "Employees", branches: "Branches", transfers: "Branch transfers",
       yearClose: "Year-end closing", monthLock: "Month lock", users: "Users & roles", importProducts: "Import products (Excel/CSV)",
       profitLoss: "Profit & loss", position: "Business position", cashflow: "Cash flow", productProfit: "Product profit & top sellers",
-      salesReport: "Sales report", purchaseReport: "Purchase report", rangeReport: "Date-range report",
+      salesReport: "Sales report", purchaseReport: "Purchase report", rangeReport: "Date-range report", deliveryAccounts: "Delivery accounts",
       loading: "Loading…", login: "Login", email: "Email", password: "Password", logout: "Logout",
       saved: "Saved ✔", failed: "Failed", confirmDelete: "Really delete?", yes: "Yes", no: "No",
       noData: "No data", view: "View", invoice: "Invoice", receiveMoney: "Receive", payMoney: "Pay",
@@ -162,44 +162,187 @@
       });
     });
   }
+  /* ================= v1.0.7 বিশুদ্ধ সাহায্যকারী (DOM ছাড়া টেস্টযোগ্য) ================= */
+  function modalStackPush(stack, entry) { stack.push(entry); return stack.length; }
+  function modalStackPop(stack) {
+    var popped = stack.length ? stack.pop() : null;
+    return { popped: popped, top: stack.length ? stack[stack.length - 1] : null, depth: stack.length };
+  }
+  function defaultRangeFor(key, todayStr) {
+    return key === "cash" ? { from: todayStr, to: todayStr } : { from: "", to: "" };
+  }
+  function getRangeFrom(map, key, todayStr) {
+    var r = map && map[key];
+    if (r && (r.from != null || r.to != null)) return { from: r.from || "", to: r.to || "" };
+    return defaultRangeFor(key, todayStr);
+  }
+  function setRangeIn(map, key, r) {
+    map[key] = { from: (r && r.from) || "", to: (r && r.to) || "" };
+    return map[key];
+  }
+  function rangeIsAllTime(r) { return !r || (!r.from && !r.to); }
+  function presetOfRange(r, todayStr, dateRangeFn) {
+    if (rangeIsAllTime(r)) return "all";
+    var kinds = ["today", "week", "month", "lastMonth"];
+    for (var i = 0; i < kinds.length; i++) {
+      var p = dateRangeFn(kinds[i], todayStr);
+      if (p && p.from === r.from && p.to === r.to) return kinds[i];
+    }
+    return "custom";
+  }
+  function chartGeom(maxV, minV, plotH) {
+    var mx = Math.max(0, maxV || 0), mn = Math.min(0, minV || 0);
+    var span = mx - mn;
+    if (!(span > 0)) span = 1;
+    var scale = plotH / span;
+    return { max: mx, min: mn, span: span, scale: scale, zeroY: mx * scale };
+  }
+  function pdfPageSlices(totalH, pageH, headerH) {
+    totalH = Math.max(0, Math.round(totalH || 0));
+    pageH = Math.max(1, Math.round(pageH || 1));
+    headerH = Math.max(0, Math.min(Math.round(headerH || 0), pageH - 1));
+    if (totalH <= pageH) return [{ y: 0, h: totalH, header: false }];
+    var slices = [], y = 0, first = true;
+    while (y < totalH) {
+      var avail = first ? pageH : pageH - headerH;
+      var h = Math.min(avail, totalH - y);
+      slices.push({ y: y, h: h, header: !first && headerH > 0 });
+      y += h; first = false;
+    }
+    return slices;
+  }
+  function printRoute(isNativePlatform) { return isNativePlatform ? "native" : "web"; }
+  function truncateToWidth(text, maxW, measureFn) {
+    var s = String(text == null ? "" : text);
+    if (!(maxW > 0)) return "";
+    if (measureFn(s) <= maxW) return s;
+    var ell = "…", lo = 0, hi = s.length;
+    while (lo < hi) {
+      var mid = Math.ceil((lo + hi) / 2);
+      if (measureFn(s.slice(0, mid) + ell) <= maxW) lo = mid; else hi = mid - 1;
+    }
+    return s.slice(0, lo) + ell;
+  }
+  function stockStateFallback(stock, lowAt) {
+    var s = Number(stock) || 0, lo = Number(lowAt) || 0;
+    if (s <= 0) return "out";
+    if (lo > 0 && s <= lo) return "low";
+    return "ok";
+  }
+  /* স্টকের অবস্থা: ইঞ্জিনের H.stockState থাকলে সেটাই, নইলে একই নিয়মের স্থানীয় রূপ */
+  function stockStateOf(stock, lowAt) {
+    try {
+      if (H && typeof H.stockState === "function") return H.stockState(stock, lowAt);
+    } catch (e) {}
+    return stockStateFallback(stock, lowAt);
+  }
+  function stockBadgeHTML(stock, lowAt) {
+    var st = stockStateOf(stock, lowAt);
+    if (st === "out") return '<span class="badge badge-out">স্টক নেই</span>';
+    if (st === "low") return '<span class="badge badge-low">' + t("lowStock") + "</span>";
+    return "";
+  }
+
+  /* ================= মোডাল স্ট্যাক (v1.0.7, অডিট #6) =================
+   * প্রতিটি openModal নতুন স্তর যোগ করে; আগের স্তরের DOM নোড জীবিত থাকে
+   * (লুকানো), তাই ফর্মের লেখা মান ও বাইন্ডিং অক্ষত ফিরে আসে। closeModal
+   * এক স্তর নামায়। confirmDlg "না" বললে নিচের ফর্ম হুবহু ফিরে পায়। */
+  var modalStack = [];
   function openModal(html, bind) {
     var rootEl = $("#modalRoot");
-    rootEl.innerHTML = '<div class="modal-back"><div class="modal" role="dialog">' + html + "</div></div>";
-    var back = $(".modal-back", rootEl), modal = $(".modal", rootEl);
+    var back = document.createElement("div");
+    back.className = "modal-back";
+    back.innerHTML = '<div class="modal" role="dialog">' + html + "</div>";
+    var modal = back.querySelector(".modal");
+    var entry = { back: back, modal: modal, scroll: 0 };
     back.addEventListener("click", function (e) { if (e.target === back) closeModal(); });
-    if (bind) bind(modal);
+    if (modalStack.length) {
+      var prev = modalStack[modalStack.length - 1];
+      prev.scroll = prev.modal.scrollTop;
+      prev.back.style.display = "none";
+    }
+    rootEl.appendChild(back);
+    modalStackPush(modalStack, entry);
+    /* v1.0.11: bind-এর ভেতরের ভুলে মোডাল নীরবে মরা থাকবে না —
+     * ভুলটা ধরে বার্তা দেখানো হয় (মোডাল বন্ধ করা যায়)। */
+    if (bind) { try { bind(modal); } catch (e) { try { toast("কিছু একটা সমস্যা হয়েছে: " + String(e && e.message || e), true); } catch (e2) {} if (root.console) console.error(e); } }
     return modal;
   }
-  function closeModal() { $("#modalRoot").innerHTML = ""; }
-  function modalOpen() { return !!$("#modalRoot").innerHTML; }
+  function closeModal() {
+    var res = modalStackPop(modalStack);
+    if (!res.popped) { $("#modalRoot").innerHTML = ""; return; }
+    if (res.popped.back.parentNode) res.popped.back.parentNode.removeChild(res.popped.back);
+    if (res.top) { res.top.back.style.display = ""; res.top.modal.scrollTop = res.top.scroll || 0; }
+  }
+  function closeAllModals() { while (modalStack.length) closeModal(); }
+  function modalOpen() { return modalStack.length > 0; }
+  function modalDepth() { return modalStack.length; }
+  try {
+    document.addEventListener("keydown", function (e) {
+      if ((e.key === "Escape" || e.keyCode === 27) && modalOpen()) closeModal();
+    });
+  } catch (e) {}
 
-  function rangeBar(idPrefix, r) {
-    r = r || App.range;
-    return '<div class="card noprint"><div class="row">' +
-      '<label>' + t("from") + '<input type="date" id="' + idPrefix + 'From" value="' + esc(r.from || "") + '"></label>' +
-      '<label>' + t("to") + '<input type="date" id="' + idPrefix + 'To" value="' + esc(r.to || "") + '"></label></div>' +
+  /* ================= প্রতি-স্ক্রিন তারিখ-পরিসর (v1.0.7, অডিট #3) =================
+   * প্রতিটি স্ক্রিনের নিজের key (pl, led, stk, cash…) — এক জায়গার বদল
+   * অন্য জায়গায় ছড়ায় না। ডিফল্ট সব-সময়; শুধু ক্যাশবুক ("cash") আজ। */
+  var ranges = {};
+  function getRange(key) { return getRangeFrom(ranges, key || "all", today()); }
+  function setRange(key, r) {
+    var v = setRangeIn(ranges, key, r);
+    App.range = { from: v.from, to: v.to };
+    App._rangeKey = key;
+    return v;
+  }
+  function rangeBar(key, legacyR) {
+    key = key || "all";
+    if (legacyR) setRange(key, legacyR);
+    var r = getRange(key);
+    var preset = presetOfRange(r, today(), H.dateRange);
+    var warn = rangeIsAllTime(r) ? " hide" : "";
+    return '<div class="card noprint range-bar" data-range-key="' + esc(key) + '"><div class="row">' +
+      '<label>' + t("from") + '<input type="date" id="' + key + 'From" value="' + esc(r.from || "") + '"></label>' +
+      '<label>' + t("to") + '<input type="date" id="' + key + 'To" value="' + esc(r.to || "") + '"></label></div>' +
       '<div class="seg">' +
       ["today", "week", "month", "lastMonth", "all"].map(function (k) {
         var lb = k === "today" ? t("today") : k === "week" ? t("thisWeek") : k === "month" ? t("thisMonth") : k === "lastMonth" ? t("lastMonth") : t("allTime");
-        return '<button type="button" data-range="' + k + '">' + lb + "</button>";
-      }).join("") + "</div></div>";
+        return '<button type="button" data-range="' + k + '"' + (preset === k ? ' class="on"' : "") + ">" + lb + "</button>";
+      }).join("") + "</div>" +
+      '<div class="range-warn' + warn + '" data-range-warn>⚠ সব লেনদেন দেখাচ্ছে না — পরিসর চালু আছে ' +
+      '<button type="button" class="btn ghost sm" data-range-reset>' + t("allTime") + "</button></div></div>";
   }
-  function bindRange(el, idPrefix, onChange) {
-    function apply(r) {
-      App.range = r;
-      var f = $("#" + idPrefix + "From", el), to = $("#" + idPrefix + "To", el);
-      if (f) f.value = r.from || ""; if (to) to.value = r.to || "";
-      onChange(r);
+  function bindRange(el, key, onChange) {
+    key = key || "all";
+    var bar = el.querySelector('[data-range-key="' + key + '"]') || el;
+    function refreshBar() {
+      var r = getRange(key);
+      var preset = presetOfRange(r, today(), H.dateRange);
+      $all("[data-range]", bar).forEach(function (b) {
+        b.className = b.getAttribute("data-range") === preset ? "on" : "";
+      });
+      var w = bar.querySelector("[data-range-warn]");
+      if (w) w.className = "range-warn" + (rangeIsAllTime(r) ? " hide" : "");
     }
-    $all("[data-range]", el).forEach(function (b) {
+    function apply(r) {
+      setRange(key, r);
+      var v = getRange(key);
+      var f = $("#" + key + "From", el), to = $("#" + key + "To", el);
+      if (f) f.value = v.from || ""; if (to) to.value = v.to || "";
+      refreshBar();
+      onChange(v);
+    }
+    $all("[data-range]", bar).forEach(function (b) {
       b.onclick = function () {
         var k = b.getAttribute("data-range");
-        apply(k === "all" ? { from: "", to: "" } : H.dateRange(k === "week" ? "week" : k));
+        apply(k === "all" ? { from: "", to: "" } : H.dateRange(k));
       };
     });
-    var f = $("#" + idPrefix + "From", el), to = $("#" + idPrefix + "To", el);
+    var reset = bar.querySelector("[data-range-reset]");
+    if (reset) reset.onclick = function () { apply({ from: "", to: "" }); };
+    var f = $("#" + key + "From", el), to = $("#" + key + "To", el);
     function manual() { apply({ from: f ? f.value : "", to: to ? to.value : "" }); }
     if (f) f.onchange = manual; if (to) to.onchange = manual;
+    refreshBar();
   }
   function tableHTML(head, rows, foot) {
     if (!rows.length) return '<p class="empty">' + t("noData") + "</p>";
@@ -340,6 +483,7 @@
     }).join("");
     $all("[data-nav]", nav).forEach(function (b) {
       b.onclick = function () {
+
         /* ট্যাবে চাপ দিলে সেই ট্যাবের মূল পেইজ একদম উপর থেকে নতুন করে খোলে
          * (মালিকের নির্দেশ 2026-12-04)। ব্যাক বাটনের আচরণ আলাদা: প্রবাহের
          * ভিতরে ব্যাক চাপলে আগের জায়গাতেই ফেরে (back() → restore)। */
@@ -352,6 +496,57 @@
     App.stack = [{ id: id, params: {} }];
     render(App.stack[0]);
     if (histReady) histPush(id);
+  }
+  /* PC ওয়েব: সাইডবারের মেনু-গ্রুপ — "আরো" পেজের তালিকার হুবহু একই
+   * (v1.0.11-এ ঠিক করা: আগে moreGroups() সংজ্ঞায়িতই ছিল না, PC-তে
+   * নেভিগেশন ছুঁড়ে দিত)। */
+  function moreGroups() {
+    return [
+      ["পণ্য ও স্টক", [
+        ["products", "📦", t("products"), "ছবি, বারকোড, মেয়াদসহ", can("stock", 1)],
+        ["stock", "📊", t("stockReport"), "স্টক ও মূল্যায়ন", can("stock", 1)],
+        ["adjust", "⚖", t("stockAdjust"), "নষ্ট / হারানো / নমুনা", can("stock", 1)],
+        ["stockCount", "🔢", t("stockCount"), "আসল স্টক মেলানো", feat("stockCount") && can("stock", 1)]
+      ]],
+      ["টাকা ও খরচ", [
+        ["expenses", "💸", t("expenses"), "সাধারণ খরচ ও খাত", can("expense", 1)],
+        ["fixed", "📌", t("fixed"), "মাসিক নির্ধারিত খরচ", can("expense", 1)],
+        ["returns", "↩", t("returns"), "ক্রয়/বিক্রয় রিটার্ন", can("ret", 1)],
+        ["money", "💰", t("money"), "জমা, উত্তোলন, পাওনা-দেনা", can("money", 1)],
+        ["deliveryAccounts", "🚚", "ডেলিভারি হিসাব", "কুরিয়ারে আটকে থাকা টাকা", canViewDelivery()],
+        ["cashbook", "📖", t("cashbook"), "দিনের টাকার হিসাব", can("money", 1)],
+        ["wallets", "📱", t("wallets"), "bKash / Nagad / ব্যাংক", can("money", 1)],
+        ["bankRecon", "🏦", t("bankRecon"), "স্টেটমেন্ট মেলানো", feat("bankRecon") && can("money", 1)],
+        ["cheques", "🧾", t("cheques"), "পাওয়া/দেওয়া চেক", feat("cheques") && can("money", 1)]
+      ]],
+      ["লেজার ও বকেয়া", [
+        ["ledger", "👥", t("ledger"), "ক্রেতা/সরবরাহকারীর হিসাব", can("ledger", 1)],
+        ["khataForm", "✍", t("khataEntry"), "ইনভয়েস ছাড়া দিলাম/পেলাম", feat("khataEntry") && can("ledger", 2)],
+        ["dueReminders", "⏰", t("dueReminders"), "কার বকেয়া কবে", feat("dueReminder") && can("ledger", 1)],
+        ["groupTagada", "📣", t("groupTagada"), "একসঙ্গে অনেকজনকে তাগাদা", feat("groupTagada") && can("ledger", 1)],
+        ["expenseLedger", "🧮", t("expenseLedger"), "খাতভিত্তিক খরচ", can("report", 1)]
+      ]],
+      ["ঋণ, সম্পদ ও বেতন", [
+        ["fund", "🤝", t("fund"), "ঋণ ও বিনিয়োগ", can("fund", 1)],
+        ["installments", "🗓", t("installments"), "কিস্তির সময়সূচি", feat("installments") && can("fund", 1)],
+        ["assets", "🏭", t("assets"), "অবচয়সহ সম্পদ", can("asset", 1)],
+        ["payroll", "👷", t("payroll"), "বেতন ও অগ্রিম", feat("payroll") && can("hr", 1)]
+      ]],
+      ["শাখা ও বছর", [
+        ["branches", "🏬", t("branches"), "শাখার তালিকা", can("branch", 1)],
+        ["transfers", "🚚", t("transfers"), "পণ্য/টাকা পাঠানো", feat("transfers") && H.hasBranches(D()) && can("branch", 1)],
+        ["monthLock", "🔒", t("monthLock"), "পুরনো মাস বন্ধ", feat("monthLock")],
+        ["yearClose", "📅", t("yearClose"), "বছর বন্ধ ও ব্যালেন্স", feat("yearClose")]
+      ]],
+      ["অন্যান্য", [
+        ["notes", "📝", t("bizNotes"), "দোকানের নোট লিখে রাখুন", feat("bizNotes")],
+        ["payQR", "▦", t("payQR"), "bKash/Nagad QR দেখান", feat("payQR")],
+        ["history", "🕘", t("history"), "কে কী বদলালো", flag("hist") || isOwner()],
+        ["shopInfo", "🏪", t("shopInfo"), "নাম, মোবাইল, ঠিকানা", true],
+        ["backup", "☁", t("backup"), "ব্যাকআপ, ক্লাউড, সংযোগ", true],
+        ["settings", "⚙", t("settings"), "ফিচার, ভাষা, লক, রোল", true]
+      ]]
+    ];
   }
   /* PC ওয়েব: বাম পাশের সাইডবার মেনু (বড় স্ক্রিনে CSS দেখায়, ছোট স্ক্রিনে লুকানো) */
   function renderSidebar() {
@@ -377,7 +572,7 @@
           '<span class="ic">' + it[1] + "</span>" + esc(it[2]) + "</button>";
       }).join("");
     });
-    html += '<div class="side-foot">' + esc(t("appName")) + " v1.0.5 (PC)<br>ফোন অ্যাপের সাথে একই ডাটা সিঙ্ক হয়</div>";
+    html += '<div class="side-foot">' + esc(t("appName")) + " v1.0.11 (PC)<br>ফোন অ্যাপের সাথে একই ডাটা সিঙ্ক হয়</div>";
     sb.innerHTML = html;
     $all("[data-tab]", sb).forEach(function (b) { b.onclick = function () { tabRoot(b.getAttribute("data-tab")); }; });
     $all("[data-side]", sb).forEach(function (b) { b.onclick = function () { go(b.getAttribute("data-side"), {}); }; });
@@ -547,9 +742,22 @@
   }
   function showPin() {
     var pin = "";
+    var bioOn = !!((settings().appLock || {}).biometric);
     showGate('<h1 style="text-align:center">🔒 ' + t("pinTitle") + '</h1><p class="muted" style="text-align:center">' + t("pinEnter") + "</p>" +
       '<div class="pin-dots" id="pinDots"></div><div id="pinMsg" class="bad small" style="text-align:center"></div>' +
+      (bioOn ? '<div style="text-align:center;margin:8px 0"><button type="button" class="btn" id="pinBio">👆 ফিঙ্গারপ্রিন্ট দিয়ে খুলুন</button></div>' : "") +
       '<div class="pin-pad" id="pinPad"></div>', function (b) {
+      function bioUnlock() {
+        N.biometricAuth("Confidence Hisab খুলুন").then(function (r) {
+          if (r.ok) { App.unlocked = true; hideGate(); startApp(); }
+          else { var m = $("#pinMsg", b); if (m) m.textContent = "ফিঙ্গারপ্রিন্ট মেলেনি — PIN দিন"; }
+        });
+      }
+      var bioBtn = $("#pinBio", b);
+      if (bioBtn) {
+        bioBtn.onclick = bioUnlock;
+        N.biometricAvailable().then(function (av) { if (av) bioUnlock(); else bioBtn.style.display = "none"; });
+      }
       function draw() {
         $("#pinDots", b).innerHTML = [0, 1, 2, 3].map(function (i) {
           return '<span class="' + (pin.length > i ? "on" : "") + '"></span>';
@@ -635,10 +843,63 @@
     histReady = true;
     histReplace("dashboard");
     scheduleReminders();
+    maybeAutoAssignBarcodes();
     try {
       S.checkAutoBackup(function (data, name) {
         return N.saveFile ? N.saveFile(name, data, "application/json") : Promise.resolve({ ok: false });
       }).catch(function () {});
+    } catch (e) {}
+  }
+
+  /* v1.0.9: আপডেটের পর প্রথমবার খুললেই বারকোড-ছাড়া সব পণ্যে ক্রমিক
+   * অনুযায়ী 894 বারকোড বসে (শুধু স্টক লেখার অধিকার থাকলে; প্যাকেটের
+   * নিজের কোড ছোঁয়া হয় না)। একবারের সারাংশ দেখায়। পণ্য তালিকায়
+   * "সব পণ্যে বারকোড বসান" বোতামও আছে। */
+  var bcAutoRan = false;
+  function showBarcodeAssignSummary(res, repRes) {
+    var list = (res && res.list) || [];
+    var repairs = (repRes && repRes.list) || [];
+    var invalid = (repRes && repRes.invalidPacket) || [];
+    if (!list.length && !repairs.length && !invalid.length) return;
+    openModal("<h3>🏷 বারকোড ঠিক করা হয়েছে</h3>" +
+      (repairs.length ? '<p class="small"><b>' + fmt(repairs.length) + "টি ভুল বারকোড মেরামত করা হয়েছে</b> (ক্রমিক একই, চেক অঙ্ক ঠিক করা)।</p>" +
+        tableHTML([{ t: "পণ্য" }, { t: "আগের কোড" }, { t: "নতুন কোড" }], repairs.slice(0, 50).map(function (x) {
+          return "<tr><td>" + esc(x.n || "") + "</td><td>" + esc(x.oldCode || "") + "</td><td>" + esc(x.newCode || "") + "</td></tr>";
+        })) + (repairs.length > 50 ? '<p class="small muted">আরো ' + fmt(repairs.length - 50) + "টি…</p>" : "") : "") +
+      (list.length ? '<p class="small">' + fmt(list.length) + "টি পণ্যে নতুন 894 বারকোড বসানো হয়েছে। প্যাকেটের নিজের বারকোড থাকা পণ্য বদলানো হয়নি। নতুন পণ্য যোগ করলেই পরের ক্রমিকের বারকোড নিজে নিজে বসবে।</p>" +
+        tableHTML([{ t: "পণ্য" }, { t: "বারকোড" }], list.slice(0, 50).map(function (x) {
+          return "<tr><td>" + esc(x.n || "") + "</td><td>" + esc(x.newCode || "") + "</td></tr>";
+        })) + (list.length > 50 ? '<p class="small muted">আরো ' + fmt(list.length - 50) + "টি পণ্য…</p>" : "") : "") +
+      (invalid.length ? '<p class="small warn-t">⚠ ' + fmt(invalid.length) + "টি পণ্যের বারকোড ঠিক নয় (প্যাকেটের কোড) — ওগুলোর লেবেলে বার আসবে না। পণ্য এডিট থেকে সঠিক বারকোড স্ক্যান করে বসান:</p>" +
+        '<p class="small">' + invalid.slice(0, 10).map(function (x) { return esc(x.n || "") + " (" + esc(x.code || "") + ")"; }).join("<br>") + (invalid.length > 10 ? "<br>আরো " + fmt(invalid.length - 10) + "টি…" : "") + "</p>" : "") +
+      '<div class="acts"><button class="btn" id="bcSumOk" type="button">ঠিক আছে</button></div>',
+      function (m) { $("#bcSumOk", m).onclick = closeModal; });
+  }
+  function maybeAutoAssignBarcodes() {
+    if (bcAutoRan) return;
+    bcAutoRan = true;
+    try {
+      if (!feat("barcode")) return;
+      if (!can("stock", 2)) return; /* পড়ার অধিকার মাত্র — মালিকের ফোনে বসবে */
+      var needRepair = !settings().barcodeFixV110;
+      var needAssign = !settings().barcodeAutoV109;
+      if (!needRepair && !needAssign) return;
+      var repP = needRepair && S.repairBarcodes ? S.repairBarcodes().catch(function () { return null; }) : Promise.resolve(null);
+      repP.then(function (repRes) {
+        if (needRepair) S.updateSettings({ barcodeFixV110: true }).catch(function () {});
+        var missing = H.missingBarcodeCount ? H.missingBarcodeCount(D()) : 0;
+        if (!needAssign || !missing) {
+          if (needAssign) S.updateSettings({ barcodeAutoV109: true }).catch(function () {});
+          if (repRes && (repRes.count || (repRes.invalidPacket || []).length)) showBarcodeAssignSummary(null, repRes);
+          if (repRes && repRes.count) rerender();
+          return;
+        }
+        S.assignMissingBarcodes().then(function (res) {
+          S.updateSettings({ barcodeAutoV109: true }).catch(function () {});
+          showBarcodeAssignSummary(res, repRes);
+          rerender();
+        }).catch(function () {});
+      });
     } catch (e) {}
   }
 
@@ -675,36 +936,80 @@
   }
 
   /* ================= ড্যাশবোর্ড ================= */
+  /* চার্ট (v1.0.7): ঋণাত্মক মান শূন্য-রেখার নিচে, সত্যিকারের অনুপাতে।
+   * স্কেল দুই সিরিজের সর্বোচ্চ/সর্বনিম্ন থেকে (chartGeom); লেজেন্ড HTML-এ
+   * চার্টের উপরে (বারের গায়ে লাগে না); প্রতিটি বারে ছোট মান-লেবেল। */
   function drawChart(canvas, days) {
     try {
       var dpr = root.devicePixelRatio || 1;
-      var w = canvas.clientWidth || 320, h = 180;
+      var w = canvas.clientWidth || 320, h = 170;
       canvas.width = w * dpr; canvas.height = h * dpr;
       var ctx = canvas.getContext("2d");
       ctx.scale(dpr, dpr);
       var dark = document.documentElement.getAttribute("data-theme") === "dark";
-      var max = 1;
-      days.forEach(function (d) { max = Math.max(max, Math.abs(d.rev), Math.abs(d.net)); });
-      var padL = 8, padB = 22, padT = 14;
+      var maxV = 0, minV = 0;
+      days.forEach(function (d) {
+        maxV = Math.max(maxV, d.rev, d.net);
+        minV = Math.min(minV, d.rev, d.net);
+      });
+      if (maxV > 0) maxV *= 1.1;
+      if (minV < 0) minV *= 1.1;
+      var padL = 8, padB = 20, padT = 16;
+      var plotH = h - padB - padT;
+      var g = chartGeom(maxV, minV, plotH);
+      var zeroY = padT + g.zeroY;
       var cw = (w - padL * 2) / Math.max(days.length, 1);
+      /* শূন্য-রেখা */
+      ctx.strokeStyle = dark ? "#5B8CFF" : "#1447C8";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.moveTo(padL, zeroY); ctx.lineTo(w - padL, zeroY); ctx.stroke();
+      ctx.lineWidth = 1;
       ctx.strokeStyle = dark ? "#22365F" : "#D9E3F5";
       ctx.beginPath(); ctx.moveTo(padL, h - padB); ctx.lineTo(w - padL, h - padB); ctx.stroke();
+      function bar(x, bw, v, colorPos) {
+        var bh = Math.abs(v) * g.scale;
+        ctx.fillStyle = v < 0 ? "#C62828" : colorPos;
+        if (bh > 0.4) ctx.fillRect(x, v >= 0 ? zeroY - bh : zeroY, bw, bh);
+        ctx.fillStyle = dark ? "#EAF0FF" : "#14213D";
+        ctx.font = "9px sans-serif"; ctx.textAlign = "center";
+        var lb = fmt(Math.round(v));
+        var ly = v >= 0 ? Math.max(9, zeroY - bh - 3) : Math.min(h - padB - 2, zeroY + bh + 10);
+        ctx.fillText(lb, x + bw / 2, ly);
+      }
       days.forEach(function (d, i) {
         var x = padL + i * cw;
-        var bh = Math.max(2, (Math.abs(d.rev) / max) * (h - padB - padT));
-        ctx.fillStyle = d.rev >= 0 ? "#1447C8" : "#C62828";
-        ctx.fillRect(x + 3, h - padB - bh, Math.max(4, cw / 2 - 4), bh);
-        var nh = Math.max(2, (Math.abs(d.net) / max) * (h - padB - padT));
-        ctx.fillStyle = d.net >= 0 ? "#EA6A00" : "#C62828";
-        ctx.fillRect(x + cw / 2, h - padB - nh, Math.max(4, cw / 2 - 4), nh);
+        var bw = Math.max(4, cw / 2 - 4);
+        bar(x + 3, bw, d.rev, "#1447C8");
+        bar(x + cw / 2, bw, d.net, "#EA6A00");
         ctx.fillStyle = dark ? "#9DB2D8" : "#5B6B8C";
         ctx.font = "10px sans-serif"; ctx.textAlign = "center";
-        ctx.fillText(d.label, x + cw / 2, h - 8);
+        ctx.fillText(d.label, x + cw / 2, h - 7);
       });
-      ctx.font = "11px sans-serif"; ctx.textAlign = "left";
-      ctx.fillStyle = "#1447C8"; ctx.fillText("■ বিক্রি", padL, 12);
-      ctx.fillStyle = "#EA6A00"; ctx.fillText("■ লাভ", padL + 62, 12);
     } catch (e) { /* চার্ট ব্যর্থ হলেও অ্যাপ চলবে */ }
+  }
+  /* ব্যাকআপ অবস্থা (v1.0.7): শেষ ব্যাকআপের তারিখ + ৭ দিনের বেশি হলে স্মরণ */
+  function backupStatus() {
+    var iso = "";
+    try { iso = localStorage.getItem("hisab-lastbk-iso") || ""; } catch (e) {}
+    if (!iso) iso = (settings().autoBackup || {}).lastAt || "";
+    var txt = "";
+    try { txt = localStorage.getItem("hisab-lastbk") || ""; } catch (e) {}
+    var d = iso ? new Date(iso) : null;
+    if (d && isNaN(d.getTime())) d = null;
+    if (!d && txt) { var p = Date.parse(txt); if (!isNaN(p)) d = new Date(p); }
+    var age = d ? Math.floor((Date.now() - d.getTime()) / 86400000) : null;
+    var snoozed = false;
+    try { snoozed = (localStorage.getItem("hisab-bk-snooze") || "") >= today(); } catch (e) {}
+    return {
+      date: d, text: d ? d.toISOString().slice(0, 10) : txt, ageDays: age,
+      due: (!d && !txt) ? true : (age != null ? age > 7 : true), snoozed: snoozed
+    };
+  }
+  function markBackupDone() {
+    try {
+      localStorage.setItem("hisab-lastbk-iso", new Date().toISOString());
+      localStorage.setItem("hisab-lastbk", new Date().toLocaleString("bn-BD"));
+    } catch (e) {}
   }
   screen("dashboard", "dashboard", function (el) {
     var td = today();
@@ -719,25 +1024,50 @@
       days.push({ d: dstr, rev: pl.revN, net: pl.net, label: dstr.slice(8) + "/" + dstr.slice(5, 7) });
     }
     var recent = (D().t || []).slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); }).slice(0, 8);
+    /* সতর্কতা (v1.0.7): স্টক নেই (লাল) বনাম কম স্টক (হলুদ) আলাদা; প্রথম ৩টা,
+     * বাকিগুলো "আরো দেখুন" ভাঁজে — লম্বা তালিকায় পেজ বড় হয় না। */
+    var alertItems = [];
+    (al.lowStock || []).forEach(function (x) {
+      var st = stockStateOf(x.left, x.min);
+      if (st === "out") alertItems.push('<div class="alert bad">⛔ <b>স্টক নেই</b>: <b>' + esc(x.name) + "</b> — " + fmt(x.left) + " " + esc(x.unit || "") + "</div>");
+      else alertItems.push('<div class="alert">⚠ ' + t("lowStock") + ": <b>" + esc(x.name) + "</b> — " + fmt(x.left) + " " + esc(x.unit || "") + "</div>");
+    });
+    (al.expiry || []).forEach(function (x) {
+      alertItems.push('<div class="alert">⏰ ' + t("expirySoon") + ": <b>" + esc(x.name) + "</b> — " + esc(x.expiryDate) + "</div>");
+    });
+    (al.fxOverdue || []).forEach(function (x) {
+      alertItems.push('<div class="alert">📌 স্থায়ী খরচ বাকি: <b>' + esc(x.c) + "</b> — " + money(x.amount) + " (" + esc(x.dueDate) + ")</div>");
+    });
+    ((al.dues && al.dues.items) || []).forEach(function (x) {
+      alertItems.push('<div class="alert">💰 ' + esc(x.label || "") + " — " + esc(x.who || "") + " (" + esc(x.no) + ")</div>");
+    });
+    ((al.cheques && al.cheques.overdue) || []).forEach(function (x) {
+      alertItems.push('<div class="alert">🧾 ' + t("chequeDue") + ": <b>" + esc(x.party || x.no || "") + "</b> — " + money(x.amount) + " (" + esc(x.dueDate) + ")</div>");
+    });
     var alertHtml = "";
-    (al.lowStock || []).slice(0, 5).forEach(function (x) {
-      alertHtml += '<div class="alert">⚠ ' + t("lowStock") + ": <b>" + esc(x.name) + "</b> — " + fmt(x.left) + " " + esc(x.unit || "") + "</div>";
-    });
-    (al.expiry || []).slice(0, 5).forEach(function (x) {
-      alertHtml += '<div class="alert">⏰ ' + t("expirySoon") + ": <b>" + esc(x.name) + "</b> — " + esc(x.expiryDate) + "</div>";
-    });
-    (al.fxOverdue || []).slice(0, 3).forEach(function (x) {
-      alertHtml += '<div class="alert">📌 স্থায়ী খরচ বাকি: <b>' + esc(x.c) + "</b> — " + money(x.amount) + " (" + esc(x.dueDate) + ")</div>";
-    });
-    ((al.dues && al.dues.items) || []).slice(0, 5).forEach(function (x) {
-      alertHtml += '<div class="alert">💰 ' + esc(x.label || "") + " — " + esc(x.who || "") + " (" + esc(x.no) + ")</div>";
-    });
-    ((al.cheques && al.cheques.overdue) || []).slice(0, 3).forEach(function (x) {
-      alertHtml += '<div class="alert">🧾 ' + t("chequeDue") + ": <b>" + esc(x.party || x.no || "") + "</b> — " + money(x.amount) + " (" + esc(x.dueDate) + ")</div>";
-    });
+    if (alertItems.length) {
+      alertHtml = alertItems.slice(0, 3).join("");
+      if (alertItems.length > 3) {
+        alertHtml += '<div id="alertMore" class="hide">' + alertItems.slice(3).join("") + "</div>" +
+          '<button type="button" class="btn ghost sm block" id="alertToggle">আরো দেখুন (' + fmt(alertItems.length - 3) + ")</button>";
+      }
+    }
+    /* ড্যাশবোর্ড ব্যানার (v1.0.7): ক্লাউডে না-যাওয়া এন্ট্রি + ব্যাকআপ স্মরণ */
+    var bannerHtml = "";
+    var unsentN = 0;
+    try { unsentN = S.unsentCount ? S.unsentCount() : 0; } catch (e) {}
+    if (unsentN > 0) {
+      bannerHtml += '<button type="button" class="dash-banner bad" id="unsentBanner">⚠ ' + fmt(unsentN) + "টি এন্ট্রি ক্লাউডে যায়নি — চাপ দিয়ে আবার পাঠান</button>";
+    }
+    var bk = backupStatus();
+    if (bk.due && !bk.snoozed) {
+      bannerHtml += '<div class="dash-banner warn"><span>শেষ ব্যাকআপ: ' + esc(bk.text || "কখনো নয়") + " — ব্যাকআপ নিন</span>" +
+        '<span class="dash-banner-acts"><button type="button" class="btn sm" id="bkGo">ব্যাকআপ নিন</button>' +
+        '<button type="button" class="btn ghost sm" id="bkSnooze">পরে</button></span></div>';
+    }
     /* v1.0.4: হোমের উপরে v1.0.2 ড্যাশবোর্ডই (খাতা কার্ড/শর্টকাট গ্রিড/
      * খাতা এন্ট্রি বোতাম সরানো — ওগুলো অন্য অ্যাপের জন্য ছিল)। */
-    el.innerHTML =
+    el.innerHTML = bannerHtml +
       '<div class="fab-row">' +
       (can("sale", 2) ? '<button class="btn accent" id="dSale" type="button">🧾 ' + t("newSale") + "</button>" : "") +
       (can("purchase", 2) ? '<button class="btn" id="dPur" type="button">🛒 ' + t("newPurchase") + "</button>" : "") +
@@ -750,13 +1080,41 @@
       '<div class="stat"><div class="lb">' + t("receivable") + '</div><div class="vl">' + money(ds.receivable) + '</div><div class="sub">দেনা ' + money(ds.payable) + "</div></div>" +
       '<div class="stat"><div class="lb">' + t("cashNow") + '</div><div class="vl">' + money(bal._total) + '</div><div class="sub">স্টক মূল্য ' + money(H.stockValTotal(D(), branchId())) + "</div></div>" +
       "</div>" +
-      (feat("charts") ? '<div class="card"><h3>' + t("last7") + '</h3><canvas class="chart" id="dashChart"></canvas></div>' : "") +
+      (canViewDelivery() ? (function () {
+        var da = H.deliveryAccounts(D(), { branchId: branchId() });
+        return '<button type="button" class="card" id="dashDelivery" style="width:100%;text-align:left;cursor:pointer">' +
+          '<div class="t1">🚚 ডেলিভারিতে আটকে আছে: <b>' + money(da.totalStuck) + "</b></div>" +
+          '<div class="small muted">' + fmt(da.totalPendingCount) + "টি বিল • কুরিয়ার/ডেলিভারি ম্যানের হিসাব দেখতে চাপ দিন ›</div></button>";
+      })() : "") +
+      (feat("charts") ? '<div class="card chart-card"><h3>' + t("last7") + '</h3><div class="chart-legend"><span class="lg-sale">■ বিক্রি</span><span class="lg-profit">■ লাভ</span></div><canvas class="chart" id="dashChart"></canvas></div>' : "") +
       (alertHtml ? '<div class="card"><h3>' + t("alerts") + "</h3>" + alertHtml + "</div>" : "") +
       '<div class="card"><h3>' + t("recent") + "</h3>" +
       (recent.length ? recent.map(function (x) {
         return '<div class="list-item"><div class="grow"><div class="t1">' + esc(x.n || "") + '</div><div class="t2">' + esc(x.d) + " • " + esc(x.m) + '</div></div><div class="amt ' + (x.k === "in" ? "ok" : "bad") + '">' + (x.k === "in" ? "+" : "−") + money(x.a) + "</div></div>";
       }).join("") : '<p class="empty">' + t("noData") + "</p>") + "</div>";
+    var ub = $("#unsentBanner", el);
+    if (ub) ub.onclick = function () {
+      toast("আবার পাঠানো হচ্ছে…");
+      S.retryUnsent().then(function (r) {
+        toast(r.remaining === 0 ? "সব এন্ট্রি ক্লাউডে গেছে ✔" : "এখনো " + r.remaining + "টি এন্ট্রি যায়নি — ইন্টারনেট দেখুন", r.remaining !== 0);
+        rerender();
+      });
+    };
+    var bg = $("#bkGo", el); if (bg) bg.onclick = function () { go("backup", {}); };
+    var bz = $("#bkSnooze", el);
+    if (bz) bz.onclick = function () {
+      try { localStorage.setItem("hisab-bk-snooze", today()); } catch (e) {}
+      rerender();
+    };
+    var at = $("#alertToggle", el);
+    if (at) at.onclick = function () {
+      var more = $("#alertMore", el);
+      var open = more.className.indexOf("hide") >= 0;
+      more.className = open ? "" : "hide";
+      at.textContent = open ? "কম দেখুন" : "আরো দেখুন (" + fmt(alertItems.length - 3) + ")";
+    };
     var bs = $("#dSale", el); if (bs) bs.onclick = function () { go("saleForm", {}); };
+    var dd = $("#dashDelivery", el); if (dd) dd.onclick = function () { go("deliveryAccounts", {}); };
     var bp = $("#dPur", el); if (bp) bp.onclick = function () { go("purchaseForm", {}); };
     var bc = $("#dScan", el); if (bc) bc.onclick = function () { scanBarcode(function (code) { openProductByBarcode(code, true); }); };
     var ch = $("#dashChart", el); if (ch) drawChart(ch, days);
@@ -782,11 +1140,14 @@
       return;
     }
     var stream = null, stopped = false;
-    openModal("<h3>" + t("barcode") + '</h3><div class="cam-wrap"><video id="bcVideo" playsinline muted></video></div>' +
-      '<p class="small muted">বারকোডটি ক্যামেরার সামনে ধরুন…</p>' +
+    openModal("<h3>" + t("barcode") + '</h3><div class="cam-wrap"><video id="bcVideo" playsinline muted></video>' +
+      '<div class="scan-frame" aria-hidden="true"></div></div>' +
+      '<p class="small scan-guide">বারকোড ফ্রেমের ভেতরে সোজা করে ধরুন</p>' +
+      '<p class="small muted" id="bcHint">বারকোডটি ক্যামেরার সামনে ধরুন…</p>' +
       '<div class="acts"><button class="btn ghost" id="bcStop" type="button">' + t("cancel") + "</button></div>",
       function (m) {
         var video = $("#bcVideo", m);
+        var hintEl = $("#bcHint", m);
         function stop() {
           stopped = true;
           if (stream) stream.getTracks().forEach(function (tr) { try { tr.stop(); } catch (e) {} });
@@ -798,10 +1159,31 @@
           return video.play();
         }).then(function () {
           var det = new root.BarcodeDetector();
+          /* v1.0.7: BC.scanAccept দিয়ে যাচাই — চেক-ডিজিট + একই মান দুবার
+           * মিললেই গ্রহণ; প্রথম পাঠের পর নিশ্চিতকরণের নির্দেশনা দেখায়। */
+          var scanState = null;
           (function loop() {
             if (stopped) return;
             det.detect(video).then(function (codes) {
-              if (codes && codes.length && codes[0].rawValue) { var c = codes[0].rawValue; stop(); onCode(c); return; }
+              if (codes && codes.length && codes[0].rawValue) {
+                var code = codes[0].rawValue, format = codes[0].format || "";
+                var verdict = null;
+                try {
+                  if (root.BC && typeof root.BC.scanAccept === "function") verdict = root.BC.scanAccept(scanState, code, format);
+                } catch (e) { verdict = null; }
+                if (verdict) {
+                  scanState = verdict.state;
+                  if (verdict.accept) { stop(); onCode(verdict.code || code); return; }
+                  if (hintEl) hintEl.textContent = verdict.reason === "confirm"
+                    ? "আবার ধরুন — নিশ্চিত হতে একই বারকোড আবার ধরুন"
+                    : (verdict.hint || "আবার ধরুন — নিশ্চিত হতে একই বারকোড আবার ধরুন");
+                } else {
+                  /* BC.scanAccept না থাকলে স্থানীয় দ্বি-পাঠ যাচাই */
+                  if (scanState && scanState.code === code) { stop(); onCode(code); return; }
+                  scanState = { code: code };
+                  if (hintEl) hintEl.textContent = "আবার ধরুন — নিশ্চিত হতে একই বারকোড আবার ধরুন";
+                }
+              }
               setTimeout(loop, 250);
             }).catch(function () { setTimeout(loop, 400); });
           })();
@@ -821,46 +1203,74 @@
       });
   }
 
-  /* ================= PDF (canvas → JPEG → ছবি-ভিত্তিক PDF) ================= */
-  function makePdfFromCanvas(canvas) {
-    var jpeg = canvas.toDataURL("image/jpeg", 0.92);
-    var b64 = jpeg.split(",")[1];
+  /* ================= PDF (canvas → JPEG → ছবি-ভিত্তিক PDF) =================
+   * v1.0.7 (অডিট #7): A4 পেজে ভাগ (595×842pt)। লম্বা canvas পেজ-উচ্চতার
+   * টুকরোয় কাটা হয়; ২য় পেজ থেকে উপরে ১ম পেজের হেডার-ব্যান্ড (শিরোনাম +
+   * টেবিলের হেডার সারি) আবার বসে — drawLinesCanvas canvas._headerPx-এ
+   * হেডারের নিচের সীমা জানিয়ে দেয়। পেজ-গণনার গণিত pdfPageSlices-এ। */
+  function canvasJpegBytes(cv) {
+    var b64 = cv.toDataURL("image/jpeg", 0.92).split(",")[1];
     var bin = atob(b64);
     var bytes = new Uint8Array(bin.length);
     for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    var W = 595, Hh = Math.max(200, Math.round(595 * canvas.height / canvas.width));
-    var objs = [];
-    function obj(n, body) { objs[n] = body; }
-    obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
-    obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
-    obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + W + " " + Hh + "] /Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>");
-    obj(5, "<< /Length 44 >>\nstream\nq\n" + W + " 0 0 " + Hh + " 0 0 cm\n/Im1 Do\nQ\nendstream");
+    return bytes;
+  }
+  function makePdfFromCanvas(canvas, opts) {
+    opts = opts || {};
+    var W = 595, PH = 842;
+    var pagePx = Math.round(canvas.width * PH / W);
+    var headerPx = opts.headerPx != null ? opts.headerPx : (canvas._headerPx || 0);
+    var slices = pdfPageSlices(canvas.height, pagePx, headerPx);
+    var pageImgs = slices.map(function (sl) {
+      var hPx = sl.h + (sl.header ? headerPx : 0);
+      var c = document.createElement("canvas");
+      c.width = canvas.width; c.height = hPx;
+      var cx = c.getContext("2d");
+      cx.fillStyle = "#FFFFFF"; cx.fillRect(0, 0, c.width, c.height);
+      var dy = 0;
+      if (sl.header) { cx.drawImage(canvas, 0, 0, canvas.width, headerPx, 0, 0, canvas.width, headerPx); dy = headerPx; }
+      cx.drawImage(canvas, 0, sl.y, canvas.width, sl.h, 0, dy, canvas.width, sl.h);
+      return { bytes: canvasJpegBytes(c), w: c.width, h: c.height, hPt: Math.round(W * c.height / c.width) };
+    });
+    /* অবজেক্ট: 1=Catalog, 2=Pages, তারপর প্রতি পেজে Page+Image+Contents */
     var enc = new TextEncoder();
     var parts = [], offsets = [0], pos = 0;
     function pushBytes(b) { parts.push(b); pos += b.length; }
     function pushStr(s) { pushBytes(enc.encode(s)); }
+    function pageObj(i) { return 3 + i * 3; }
+    function imgObj(i) { return 4 + i * 3; }
+    function contObj(i) { return 5 + i * 3; }
+    var totalObjs = 2 + pageImgs.length * 3;
     pushStr("%PDF-1.4\n");
-    [1, 2, 3].forEach(function (n) { offsets[n] = pos; pushStr(n + " 0 obj\n" + objs[n] + "\nendobj\n"); });
-    offsets[4] = pos;
-    pushStr("4 0 obj\n<< /Type /XObject /Subtype /Image /Width " + canvas.width + " /Height " + canvas.height +
-      " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length " + bytes.length + " >>\nstream\n");
-    pushBytes(bytes);
-    pushStr("\nendstream\nendobj\n");
-    offsets[5] = pos;
-    pushStr("5 0 obj\n" + objs[5] + "\nendobj\n");
+    offsets[1] = pos; pushStr("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    offsets[2] = pos;
+    pushStr("2 0 obj\n<< /Type /Pages /Kids [" + pageImgs.map(function (_, i) { return pageObj(i) + " 0 R"; }).join(" ") + "] /Count " + pageImgs.length + " >>\nendobj\n");
+    pageImgs.forEach(function (im, i) {
+      var yOff = PH - im.hPt;
+      var content = "q\n" + W + " 0 0 " + im.hPt + " 0 " + yOff + " cm\n/Im1 Do\nQ\n";
+      offsets[pageObj(i)] = pos;
+      pushStr(pageObj(i) + " 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + W + " " + PH + "] /Resources << /XObject << /Im1 " + imgObj(i) + " 0 R >> >> /Contents " + contObj(i) + " 0 R >>\nendobj\n");
+      offsets[imgObj(i)] = pos;
+      pushStr(imgObj(i) + " 0 obj\n<< /Type /XObject /Subtype /Image /Width " + im.w + " /Height " + im.h +
+        " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length " + im.bytes.length + " >>\nstream\n");
+      pushBytes(im.bytes);
+      pushStr("\nendstream\nendobj\n");
+      offsets[contObj(i)] = pos;
+      pushStr(contObj(i) + " 0 obj\n<< /Length " + content.length + " >>\nstream\n" + content + "endstream\nendobj\n");
+    });
     var xrefPos = pos;
-    var xref = "xref\n0 6\n0000000000 65535 f \n";
-    for (var n = 1; n <= 5; n++) xref += String(offsets[n]).padStart(10, "0") + " 00000 n \n";
-    pushStr(xref + "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n" + xrefPos + "\n%%EOF");
+    var xref = "xref\n0 " + (totalObjs + 1) + "\n0000000000 65535 f \n";
+    for (var n = 1; n <= totalObjs; n++) xref += String(offsets[n]).padStart(10, "0") + " 00000 n \n";
+    pushStr(xref + "trailer\n<< /Size " + (totalObjs + 1) + " /Root 1 0 R >>\nstartxref\n" + xrefPos + "\n%%EOF");
     var total = parts.reduce(function (a, b) { return a + b.length; }, 0);
     var out = new Uint8Array(total), off = 0;
     parts.forEach(function (p) { out.set(p, off); off += p.length; });
     return new Blob([out], { type: "application/pdf" });
   }
-  function drawLinesCanvas(title, lines, width) {
+  function drawLinesCanvas(title, lines, width, noLogo) {
     width = width || 1240;
     var scale = 2, lineH = 34, pad = 44;
-    var height = pad * 2 + 60 + lines.length * lineH + 40;
+    var height = pad * 2 + 96 + lines.length * lineH + 40;
     var canvas = document.createElement("canvas");
     canvas.width = width; canvas.height = height;
     var ctx = canvas.getContext("2d");
@@ -868,28 +1278,67 @@
     ctx.fillStyle = "#0B2A5B"; ctx.fillRect(0, 0, width, 10);
     ctx.fillStyle = "#EA6A00"; ctx.fillRect(0, 10, width, 4);
     ctx.fillStyle = "#0B2A5B"; ctx.font = "700 34px 'Hind Siliguri', sans-serif"; ctx.textAlign = "left";
-    ctx.fillText(title, pad, pad + 34);
+    var titleX = pad;
+    if (!noLogo && LOGO_IMG && LOGO_IMG.complete && LOGO_IMG.naturalWidth > 0) {
+      var lh = 64, lw = Math.round(lh * LOGO_IMG.naturalWidth / LOGO_IMG.naturalHeight);
+      ctx.drawImage(LOGO_IMG, pad, pad - 14, lw, lh);
+      titleX = pad + lw + 18;
+    }
+    /* লম্বা লেখা কলামে উপচে পড়বে না — মেপে "…" দিয়ে কাটা (অডিট #7) */
+    function fit(text, maxW) { return truncateToWidth(text, maxW, function (s) { return ctx.measureText(s).width; }); }
+    ctx.fillText(fit(title, width - titleX - pad), titleX, pad + 34);
+    ctx.font = "400 20px 'Hind Siliguri', sans-serif"; ctx.fillStyle = "#5B6B8C";
+    var shop = H.shopInfo(D());
+    ctx.fillText(fit((shop.name || "") + (shop.ph ? " • " + shop.ph : ""), width - titleX - pad), titleX, pad + 62);
     ctx.font = "400 24px 'Hind Siliguri', sans-serif";
-    var y = pad + 84;
+    var y = pad + 96;
+    var headerBottom = y - 6, linesSeen = 0;
     lines.forEach(function (ln) {
-      if (typeof ln === "string") { ctx.fillStyle = "#14213D"; ctx.fillText(ln, pad, y); }
+      linesSeen++;
+      if (typeof ln === "string") { ctx.fillStyle = "#14213D"; ctx.textAlign = "left"; ctx.fillText(fit(ln, width - pad * 2), pad, y); }
       else if (ln.sep) { ctx.strokeStyle = "#D9E3F5"; ctx.beginPath(); ctx.moveTo(pad, y - 18); ctx.lineTo(width - pad, y - 18); ctx.stroke(); y -= 8; return; }
+      else if (ln.cols) {
+        ctx.font = (ln.bold ? "700 " : "400 ") + "22px 'Hind Siliguri', sans-serif";
+        ctx.fillStyle = ln.bold ? "#0B2A5B" : "#14213D";
+        var cx = pad, avail = width - pad * 2;
+        ln.cols.forEach(function (c) {
+          var cw = Math.round(avail * (c.w || 0.2));
+          ctx.textAlign = c.align === "right" ? "right" : "left";
+          ctx.fillText(fit(String(c.t == null ? "" : c.t), cw - 10), c.align === "right" ? cx + cw - 6 : cx, y);
+          cx += cw;
+        });
+        ctx.font = "400 24px 'Hind Siliguri', sans-serif";
+        if (ln.bold) {
+          ctx.strokeStyle = "#D9E3F5"; ctx.beginPath(); ctx.moveTo(pad, y + 8); ctx.lineTo(width - pad, y + 8); ctx.stroke();
+          if (linesSeen <= 3) headerBottom = y + 12;
+        }
+      }
       else {
         ctx.fillStyle = ln.bold ? "#0B2A5B" : "#14213D";
         ctx.font = (ln.bold ? "700 " : "400 ") + "24px 'Hind Siliguri', sans-serif";
-        ctx.textAlign = "left"; ctx.fillText(String(ln.l || ""), pad, y);
-        if (ln.r != null) { ctx.textAlign = "right"; ctx.fillText(String(ln.r), width - pad, y); }
+        var avail2 = width - pad * 2;
+        var rTxt = ln.r != null ? fit(String(ln.r), avail2 * 0.45) : "";
+        var rW = rTxt ? ctx.measureText(rTxt).width : 0;
+        ctx.textAlign = "left"; ctx.fillText(fit(String(ln.l || ""), avail2 - rW - 14), pad, y);
+        if (ln.r != null) { ctx.textAlign = "right"; ctx.fillText(rTxt, width - pad, y); }
         ctx.font = "400 24px 'Hind Siliguri', sans-serif";
       }
       y += lineH;
     });
+    canvas._headerPx = headerBottom;
     ctx.fillStyle = "#5B6B8C"; ctx.font = "400 19px 'Hind Siliguri', sans-serif"; ctx.textAlign = "left";
     ctx.fillText(t("appName") + " • " + today(), pad, height - 24);
     return canvas;
   }
+  /* v1.0.11: লোগোর ছবি canvas "tainted" করলে (অদ্ভুত origin-এ) PDF
+   * পুরোপুরি ব্যর্থ না হয়ে লোগো ছাড়া আবার চেষ্টা হয়। */
+  function makePdfBlob(title, lines) {
+    try { return makePdfFromCanvas(drawLinesCanvas(title, lines)); }
+    catch (e) { return makePdfFromCanvas(drawLinesCanvas(title, lines, 1240, true)); }
+  }
   function pdfDownload(title, lines, filename) {
     try {
-      var blob = makePdfFromCanvas(drawLinesCanvas(title, lines));
+      var blob = makePdfBlob(title, lines);
       return N.saveFile(filename || (title + ".pdf"), blob, "application/pdf").then(function (r) {
         toast(r.ok ? "PDF সেভ হয়েছে: " + r.name : "PDF সেভ হয়নি", !r.ok);
         return r;
@@ -898,41 +1347,332 @@
   }
   function pdfShare(title, lines, filename, text) {
     try {
-      var blob = makePdfFromCanvas(drawLinesCanvas(title, lines));
+      var blob = makePdfBlob(title, lines);
       return N.shareFile(filename || (title + ".pdf"), blob, "application/pdf", title, text || "").then(function (r) {
         if (!r.ok) toast("শেয়ার হয়নি", true);
         return r;
       });
     } catch (e) { toast("PDF তৈরি হয়নি", true); return Promise.resolve({ ok: false }); }
   }
-  function printHTML(html) {
+  /* v1.0.6: সব প্রিন্ট/PDF-এ একই হেডার — ফুল লোগো + দোকানের নাম/ঠিকানা/মোবাইল */
+  var LOGO_IMG = null;
+  try { LOGO_IMG = new Image(); LOGO_IMG.src = "img/logo.png"; } catch (e) {}
+  function paperHeaderHTML(title, sub) {
+    var shop = H.shopInfo(D());
+    var showLogo = !settings().receipt || settings().receipt.showLogo !== false;
+    return '<div class="paper-head">' +
+      (showLogo ? '<img class="paper-logo" src="img/logo.png" alt="">' : "") +
+      '<div class="paper-shop"><div class="paper-shop-name">' + esc(shop.name || t("appName")) + "</div>" +
+      (shop.addr ? "<div>" + esc(shop.addr) + "</div>" : "") +
+      (shop.ph ? "<div>মোবাইল: " + esc(shop.ph) + "</div>" : "") + "</div>" +
+      '<div class="paper-meta">' + (title ? '<div class="paper-title">' + esc(title) + "</div>" : "") +
+      (sub ? "<div>" + esc(sub) + "</div>" : "") + "<div>" + esc(today()) + "</div></div></div>";
+  }
+  function paperWrap(title, sub, inner) {
+    return '<div class="paper">' + paperHeaderHTML(title, sub) + inner + "</div>";
+  }
+  function rangeSub(key) {
+    var r = key ? getRange(key) : App.range;
+    return "সময়কাল: " + (r.from || "শুরু") + " → " + (r.to || "আজ");
+  }
+  /* পণ্যের ছোট ছবি (না থাকলে 📦) */
+  function thumbHTML(image, cls) {
+    if (!feat("productImage")) return "";
+    return image ? '<img class="' + (cls || "thumb-sm") + '" src="' + esc(image) + '" alt="">'
+      : '<span class="' + (cls || "thumb-sm") + ' thumb-ph">📦</span>';
+  }
+  function prodThumbHTML(name, cls) {
+    var pr = H.prod(D(), name) || (D().k || []).find(function (x) { return H.nk(x.n) === H.nk(name); }) || null;
+    return thumbHTML(pr ? pr.image : "", cls);
+  }
+  /* ব্যাচের লাইন: "মেয়াদ 2027-03-01: ১২ পিস" */
+  function batchLinesHTML(batches, unit) {
+    var live = (batches || []).filter(function (b) { return Math.abs(b.qty) > 0.0001; });
+    if (!live.length) return "";
+    return live.map(function (b) {
+      var lb = b.expiryDate ? "মেয়াদ " + b.expiryDate : "তারিখ ছাড়া";
+      if (b.batch) lb += " (" + esc(b.batch) + ")";
+      return '<div class="small muted batch-line">' + esc(lb) + ": " + fmt(b.qty) + (unit ? " " + esc(unit) : "") + "</div>";
+    }).join("");
+  }
+  function xlsxDownload(filename, sheets) {
+    try {
+      var blob = root.XLSXW.makeXlsx(sheets);
+      return N.saveFile(filename, blob, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet").then(function (r) {
+        toast(r.ok ? "Excel সেভ হয়েছে: " + r.name : "Excel সেভ হয়নি", !r.ok);
+        return r;
+      });
+    } catch (e) { toast("Excel তৈরি হয়নি: " + (e && e.message || e), true); return Promise.resolve({ ok: false }); }
+  }
+  /* ================= প্রিন্ট (v1.0.7, অডিট #1/#8) =================
+   * ফোনে (native) HisabPrint প্লাগইন দিয়ে আসল Android প্রিন্ট; ওয়েবে
+   * window.print। প্লাগইন ব্যর্থ হলে PDF ফ্লোতে ফেরত (lines জানা থাকলে)।
+   * v1.0.8: লেবেল ছাপায় লেবেলের নিজের মাপের পেজ (native PrintAttributes
+   * media size + CSS @page) — আগে A4/Letter পেজে লেবেল ছোট হয়ে যেত। */
+  var LABEL_CSS_BASE = [
+    "*{box-sizing:border-box}body{margin:0;font-family:'Hind Siliguri',system-ui,sans-serif;color:#111;background:#fff}",
+    ".bc-label{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:1.2mm;overflow:hidden;break-inside:avoid;background:#fff}",
+    ".bc-label .bc-shop{font-size:2.1mm;color:#444;line-height:1.15;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+    ".bc-label .bc-name{font-weight:700;font-size:2.9mm;line-height:1.1;max-height:6.4mm;overflow:hidden;max-width:100%}",
+    ".bc-label .bc-price{font-weight:800;font-size:3.8mm;line-height:1.1}",
+    ".bc-label .bc-code{font-size:3mm;font-family:monospace}",
+    ".bc-label .bc-warn{font-size:2.4mm;font-weight:700;color:#b00020;line-height:1.15}",
+    ".bc-label svg{display:block;margin:0 auto}",
+    ".bc-label img.bc-img{display:block;margin:0 auto;image-rendering:pixelated}",
+    ".lbl-40x30 .bc-label{width:40mm;height:30mm}.lbl-50x30 .bc-label{width:50mm;height:30mm}.lbl-38x25 .bc-label{width:38mm;height:25mm}",
+    ".lbl-38x25 .bc-label .bc-name{font-size:2.5mm;max-height:5.5mm}.lbl-38x25 .bc-label .bc-price{font-size:3.3mm}.lbl-38x25 .bc-label .bc-shop{font-size:1.8mm}"
+  ].join("\n");
+  function labelCssFor(sizeKey, mode) {
+    var s = labelSizeOf(sizeKey);
+    if (mode === "a4") {
+      return "@page{size:A4;margin:10mm}\n" + LABEL_CSS_BASE + "\n" +
+        ".lbl-a4page{page-break-after:always}\n" +
+        ".lbl-a4page:last-child{page-break-after:auto}\n" +
+        ".lbl-a4table{border-collapse:separate;border-spacing:2mm;margin:0 auto}\n" +
+        ".lbl-a4table td.lbl-cell{padding:0;vertical-align:top}\n" +
+        ".lbl-mode-a4 .bc-label{border:0.25mm dashed #999;page-break-inside:avoid}\n" +
+        ".lbl-mode-a4 .bc-label svg,.lbl-mode-a4 .bc-label img.bc-img{width:" + (s.w - 4) + "mm;height:auto}";
+    }
+    return "@page{size:" + s.w + "mm " + s.h + "mm;margin:0}\n" + LABEL_CSS_BASE + "\n" +
+      "html,body{width:" + s.w + "mm}\n" +
+      ".lbl-page{width:" + s.w + "mm;height:" + s.h + "mm;page-break-after:always;overflow:hidden}\n" +
+      ".lbl-page:last-child{page-break-after:auto}\n" +
+      ".lbl-mode-printer .bc-label{width:" + s.w + "mm;height:" + s.h + "mm}\n" +
+      ".lbl-mode-printer .bc-label svg,.lbl-mode-printer .bc-label img.bc-img{width:" + (s.w - 4) + "mm;height:auto}";
+  }
+  function labelSizeOf(key) {
+    if (root.BC && root.BC.labelSizeOf) return root.BC.labelSizeOf(key);
+    var map = { "40x30": { w: 40, h: 30 }, "50x30": { w: 50, h: 30 }, "38x25": { w: 38, h: 25 } };
+    var k = String(key || "50x30");
+    return map[k] ? { key: k, w: map[k].w, h: map[k].h } : { key: "50x30", w: 50, h: 30 };
+  }
+  function labelPrintOpts(sizeKey, mode) {
+    var s = labelSizeOf(sizeKey);
+    if (mode === "a4") return { mediaWidthMils: 8268, mediaHeightMils: 11693, mediaName: "A4", margins: "default", monochrome: true, labelSize: s.key, labelMode: "a4" };
+    var media = (root.BC && root.BC.labelMedia) ? root.BC.labelMedia(s.key) : { widthMils: Math.round(s.w * 1000 / 25.4), heightMils: Math.round(s.h * 1000 / 25.4), name: "Label " + s.w + "x" + s.h + "mm" };
+    return { mediaWidthMils: media.widthMils, mediaHeightMils: media.heightMils, mediaName: media.name, margins: "none", monochrome: true, labelSize: s.key, labelMode: "printer" };
+  }
+  function labelPageInfo(count, sizeKey, mode) {
+    var s = labelSizeOf(sizeKey);
+    var pages = (root.BC && root.BC.labelPageCount) ? root.BC.labelPageCount(count, s.key, mode) : (mode === "a4" ? Math.ceil(count / 24) : count);
+    return { count: count, pages: pages, size: s.key, mode: mode === "a4" ? "a4" : "printer" };
+  }
+  var PRINT_CSS = [
+    "@page{size:A4;margin:12mm}",
+    "*{box-sizing:border-box}body{margin:0;font-family:'Hind Siliguri',system-ui,sans-serif;color:#111;background:#fff;font-size:14px}",
+    ".paper{background:#fff;color:#111;padding:6px;font-size:13px}",
+    ".paper h2{color:#0B2A5B}.paper h3{margin:10px 0 6px}",
+    ".paper-head{display:flex;gap:12px;align-items:center;border-bottom:2px solid #1b3fae;padding-bottom:8px;margin-bottom:10px}",
+    ".paper-logo{height:42px;width:auto;max-width:130px;object-fit:contain}",
+    ".paper-shop-name{font-weight:800;font-size:17px;color:#122a7a;line-height:1.25}",
+    ".paper-meta{font-size:12px;color:#444;line-height:1.4}.paper-title{font-weight:800;font-size:15px}",
+    ".paper.small{margin:0 auto;font-size:12.5px}.paper.small.pw-58{width:58mm;padding:2mm 5mm}.paper.small.pw-80{width:80mm;padding:2mm 4mm}",
+    "table{width:100%;border-collapse:collapse;font-size:12px}th,td{padding:5px 6px;border-bottom:1px solid #D9E3F5;text-align:left;vertical-align:top;word-break:break-word}",
+    "th{background:#EEF3FD;color:#333;font-size:12px}td.num,th.num{text-align:right;white-space:nowrap}tr.total td{font-weight:700;background:#EEF3FD}",
+    "thead{display:table-header-group}tr{break-inside:avoid}.scroll{overflow:visible}",
+    ".kv{display:flex;justify-content:space-between;gap:10px;padding:4px 0;border-bottom:1px dashed #D9E3F5}",
+    ".totals-bar{display:flex;flex-wrap:wrap;gap:6px 14px;justify-content:space-between;background:#eef1f8;border:1px solid #d7def2;border-radius:8px;padding:6px 10px;margin-top:8px;font-size:13px}",
+    ".cell-flex{display:flex;align-items:center;gap:5px}.thumb-xs{width:16px;height:16px;object-fit:cover;border-radius:4px}.thumb-sm{width:26px;height:26px;object-fit:cover;border-radius:6px}",
+    LABEL_CSS_BASE,
+    ".lbl-a4page{page-break-after:always}.lbl-a4page:last-child{page-break-after:auto}",
+    ".lbl-a4table{border-collapse:separate;border-spacing:2mm;margin:0 auto}.lbl-a4table td.lbl-cell{padding:0;vertical-align:top}",
+    ".lbl-mode-a4 .bc-label{border:0.25mm dashed #999;page-break-inside:avoid}",
+    ".lbl-page{page-break-after:always;overflow:hidden}.lbl-page:last-child{page-break-after:auto}",
+    ".muted{color:#5B6B8C}.small{font-size:12px}.empty{text-align:center;color:#5B6B8C;padding:16px}"
+  ].join("\n");
+  function logoDataUri() {
+    try {
+      if (LOGO_IMG && LOGO_IMG.complete && LOGO_IMG.naturalWidth > 0) {
+        var c = document.createElement("canvas");
+        c.width = LOGO_IMG.naturalWidth; c.height = LOGO_IMG.naturalHeight;
+        c.getContext("2d").drawImage(LOGO_IMG, 0, 0);
+        return c.toDataURL("image/png");
+      }
+    } catch (e) {}
+    return "";
+  }
+  function labelSizeClass() {
+    return "lbl-" + labelSizeOf(settings().labelSize).key;
+  }
+  function wrapLabelHTML(html) {
+    if (String(html).indexOf("bc-label") < 0) return html;
+    if (String(html).indexOf("lbl-wrap") >= 0) return html;
+    return '<div class="lbl-sheet ' + labelSizeClass() + '">' + html + "</div>";
+  }
+  function buildPrintDoc(html, title, opts) {
+    opts = opts || {};
+    var body = wrapLabelHTML(String(html || ""));
+    var uri = logoDataUri();
+    if (uri) body = body.split("img/logo.png").join(uri);
+    var css = opts.labelSize ? labelCssFor(opts.labelSize, opts.labelMode) : PRINT_CSS;
+    return "<!DOCTYPE html><html lang=\"bn\"><head><meta charset=\"utf-8\"><title>" + esc(title || t("appName")) +
+      "</title><style>" + css + "</style></head><body>" + body + "</body></html>";
+  }
+  function printHTML(html, opts) {
+    opts = opts || {};
+    var title = opts.title || t("appName");
+    if (printRoute(N.isNative ? N.isNative() : false) === "native" && N.printHTML) {
+      return N.printHTML(buildPrintDoc(html, title, opts), title, opts).then(function () { return { ok: true }; })
+        .catch(function () {
+          toast("প্রিন্ট হয়নি — PDF বানিয়ে দেওয়া হচ্ছে", true);
+          if (opts.linesFn) return pdfDownload(title, opts.linesFn(), opts.filename);
+          return printHTMLWeb(html, opts);
+        });
+    }
+    return printHTMLWeb(html, opts);
+  }
+  function printHTMLWeb(html, opts) {
+    opts = opts || {};
     var pa = $("#printArea");
-    pa.innerHTML = html;
+    pa.innerHTML = wrapLabelHTML(html);
+    /* ওয়েবে লেবেলের @page মাপ সাময়িক স্টাইলে বসে (প্রিন্ট শেষে সরিয়ে ফেলা হয়) */
+    var st = document.getElementById("printPageStyle");
+    if (st) st.remove();
+    if (opts.labelSize) {
+      st = document.createElement("style");
+      st.id = "printPageStyle";
+      st.textContent = labelCssFor(opts.labelSize, opts.labelMode);
+      document.head.appendChild(st);
+    }
     document.body.classList.add("printing");
     setTimeout(function () {
       try { root.print(); } catch (e) {}
-      setTimeout(function () { document.body.classList.remove("printing"); }, 600);
+      setTimeout(function () {
+        document.body.classList.remove("printing");
+        var s2 = document.getElementById("printPageStyle");
+        if (s2) s2.remove();
+      }, 600);
     }, 60);
+    return Promise.resolve({ ok: true });
   }
-  function reportActions(title, linesFn, htmlFn, filename) {
+  /* লেবেল ছাপার পছন্দ (v1.0.8): মাপ + লেবেল প্রিন্টার/A4 + কপি সংখ্যা।
+   * items: [{n, barcode, sp, priceText?}] — বারকোড ছাড়া আইটেম বাদ যায়। */
+  function printLabels(items, opts) {
+    opts = opts || {};
+    var list = (items || []).filter(function (x) { return x && String(x.barcode || "").trim(); });
+    if (!list.length) { toast("ছাপার মতো বারকোডওয়ালা পণ্য নেই", true); return Promise.resolve({ ok: false }); }
+    if (!root.BC || !root.BC.labelSheetHTML) { toast("বারকোড তৈরি হয়নি", true); return Promise.resolve({ ok: false }); }
+    /* v1.0.10: ছাপার আগে অবৈধ অটো বারকোড মেরামত (ক্রমিক রেখে নতুন
+     * চেক অঙ্ক) — বার ছাড়া লেবেল কখনো নীরবে ছাপা হবে না। মেরামতের
+     * পর পণ্যের তাজা কোড নেওয়া হয়; সেভ-না-করা কোডও (পণ্য এডিটের
+     * ঘর থেকে) ছাপার জন্য ঠিক করে নেওয়া হয়। */
+    /* v1.0.11: প্রস্তুতি (মেরামত) যেভাবেই ব্যর্থ হোক — সমলয় ছোঁড়া
+     * (sync throw) সহ — লেবেল ডায়ালগ খুলবেই। আগে repairBarcodes()
+     * সরাসরি ডাকা হতো; ভেতরের sync throw .catch-এ ধরা পড়ত না,
+     * ক্লিক নীরবে মরে যেত। এখন Promise.resolve().then দিয়ে ডাকা
+     * হয়, ব্যর্থতায় বার্তা দিয়ে অমেরামত কোডেই ডায়ালগ খোলে। */
+    var prep = Promise.resolve().then(function () {
+      return (can("stock", 2) && S.repairBarcodes) ? S.repairBarcodes() : null;
+    }).catch(function (err) {
+      toast("বারকোড মেরামত হয়নি — তবু লেবেল খুলছে: " + String(err && err.message || err), true);
+      return null;
+    });
+    return prep.then(function (repRes) {
+      try {
+        var repairedCount = repRes && repRes.count ? repRes.count : 0;
+        list = list.map(function (x) {
+          var prod = null;
+          if (x.id) prod = (D().k || []).find(function (p) { return p.id === x.id; });
+          if (!prod && x.n) prod = (D().k || []).find(function (p) { return H.nk(p.n) === H.nk(x.n); });
+          var code = prod ? (prod.barcode || "") : x.barcode;
+          var fixed = H.repairAutoBarcode ? H.repairAutoBarcode(code) : null;
+          return Object.assign({}, x, { barcode: fixed || code });
+        }).filter(function (x) { return String(x.barcode || "").trim(); });
+        if (!list.length) { toast("ছাপার মতো বারকোডওয়ালা পণ্য নেই", true); return { ok: false }; }
+        var invalid = list.filter(function (x) { return !(root.BC && typeof root.BC.ean13Valid === "function" && root.BC.ean13Valid(x.barcode)); });
+        return printLabelsDialog(list, opts, repairedCount, invalid);
+      } catch (err) {
+        toast("লেবেলের প্রস্তুতিতে সমস্যা — তবু খুলছে: " + String(err && err.message || err), true);
+        return printLabelsDialog(list, opts, 0, []);
+      }
+    });
+  }
+  function printLabelsDialog(list, opts, repairedCount, invalid) {
+    opts = opts || {};
+    var st = settings();
+    var size = labelSizeOf(opts.size || st.labelSize).key;
+    var mode = (opts.mode || st.labelMode) === "a4" ? "a4" : "printer";
+    var shop = "";
+    try { shop = H.shopInfo(D()).name || ""; } catch (e) {}
+    function infoHTML(copies) {
+      var info = labelPageInfo(list.length * copies, size, mode);
+      return "মোট <b>" + fmt(info.count) + "</b>টি লেবেল — " +
+        (mode === "a4" ? "A4-তে <b>" + fmt(info.pages) + "</b> পেজ (কেটে লাগাতে হবে)" : "লেবেল প্রিন্টারে <b>" + fmt(info.pages) + "</b> পেজ (প্রতি পেজে ১টা)");
+    }
+    return new Promise(function (resolve) {
+      openModal("<h3>🏷 লেবেল ছাপুন</h3>" +
+        '<p class="small muted">' + fmt(list.length) + "টি পণ্যের লেবেল ছাপা হবে।</p>" +
+        (repairedCount ? '<p class="small ok">✔ ' + fmt(repairedCount) + "টি ভুল বারকোড ছাপার আগে ঠিক করা হয়েছে।</p>" : "") +
+        (invalid.length ? '<p class="small warn-t">⚠ ' + fmt(invalid.length) + "টি পণ্যের বারকোড ঠিক নয় — ওই লেবেলগুলোতে বার আসবে না, সতর্ক লেখা থাকবে:</p>" +
+          '<p class="small">' + invalid.slice(0, 10).map(function (x) { return esc(x.n || "") + " (" + esc(x.barcode) + ")"; }).join("<br>") + (invalid.length > 10 ? "<br>আরো " + fmt(invalid.length - 10) + "টি…" : "") + "</p>" : "") +
+        '<label>লেবেলের মাপ<select id="lpSize">' +
+        [["50x30", "50×30 mm"], ["40x30", "40×30 mm"], ["38x25", "38×25 mm"]].map(function (o) {
+          return '<option value="' + o[0] + '"' + (size === o[0] ? " selected" : "") + ">" + o[1] + "</option>";
+        }).join("") + "</select></label>" +
+        '<label>কিসে ছাপবেন<select id="lpMode">' +
+        '<option value="printer"' + (mode === "printer" ? " selected" : "") + ">লেবেল প্রিন্টার (প্রতি পেজে ১টা লেবেল)</option>" +
+        '<option value="a4"' + (mode === "a4" ? " selected" : "") + ">A4 কাগজে (সারি সাজানো, কেটে লাগানো)</option>" +
+        "</select></label>" +
+        '<label>প্রতিটা পণ্যের কপি<input id="lpCopies" type="number" min="1" max="50" value="1"></label>' +
+        '<p class="small" id="lpInfo">' + infoHTML(1) + "</p>" +
+        '<div id="lpPreview" style="border:1px solid var(--border);border-radius:8px;padding:8px;overflow:auto;max-height:220px;background:#fff"></div>' +
+        '<div class="acts"><button class="btn" id="lpGo" type="button">🖨 ছাপুন</button>' +
+        '<button class="btn ghost" id="lpCancel" type="button">' + t("cancel") + "</button></div>",
+        function (m) {
+          function copies() { var c = Math.floor(numVal(m, "#lpCopies")); return c >= 1 && c <= 50 ? c : 1; }
+          function drawPreview() {
+            /* v1.0.11: পূর্বরূপের ভুলে ডায়ালগ মরবে না। */
+            try {
+              size = labelSizeOf(val(m, "#lpSize")).key;
+              mode = val(m, "#lpMode") === "a4" ? "a4" : "printer";
+              $("#lpInfo", m).innerHTML = infoHTML(copies());
+              var s = labelSizeOf(size);
+              $("#lpPreview", m).innerHTML = root.BC.labelHTML(list[0], { esc: esc, shopName: shop, priceText: list[0].priceText, size: s.key }) +
+                '<p class="small muted" style="text-align:center">পূর্বরূপ: প্রথম লেবেল (' + s.w + "×" + s.h + "mm)</p>";
+            } catch (e) { try { $("#lpPreview", m).innerHTML = '<p class="small warn-t">পূর্বরূপ দেখানো যায়নি — ছাপা চলবে।</p>'; } catch (e2) {} }
+          }
+          drawPreview();
+          $("#lpSize", m).onchange = drawPreview;
+          $("#lpMode", m).onchange = drawPreview;
+          $("#lpCopies", m).addEventListener("input", drawPreview);
+          $("#lpCancel", m).onclick = function () { closeModal(); resolve({ ok: false }); };
+          $("#lpGo", m).onclick = function () {
+            try {
+              var c = copies(), expanded = [];
+              list.forEach(function (p) { for (var i = 0; i < c; i++) expanded.push(p); });
+              var html = root.BC.labelSheetHTML(expanded, { esc: esc, shopName: shop, size: size, mode: mode });
+              var popts = labelPrintOpts(size, mode);
+              popts.title = "বারকোড লেবেল";
+              closeModal();
+              var save = (S.updateSettings) ? S.updateSettings({ labelSize: size, labelMode: mode }).catch(function () {}) : Promise.resolve();
+              save.then(function () { return printHTML(html, popts); }).then(function (r) { resolve(r); })
+                .catch(function (err) { toast("ছাপায় সমস্যা: " + String(err && err.message || err), true); resolve({ ok: false }); });
+            } catch (err) { toast("ছাপায় সমস্যা: " + String(err && err.message || err), true); }
+          };
+        });
+    });
+  }
+  function reportActions(title, linesFn, htmlFn, filename, xlsxFn) {
     return '<div class="acts noprint">' +
       '<button class="btn sm" data-act="pdf" type="button">⬇ ' + t("pdf") + "</button>" +
       '<button class="btn sm ghost" data-act="print" type="button">🖨 ' + t("print") + "</button>" +
+      (xlsxFn ? '<button class="btn sm ghost" data-act="xlsx" type="button">⬇ Excel</button>' : "") +
       (feat("pdfShare") ? '<button class="btn sm accent" data-act="share" type="button">↗ ' + t("share") + "</button>" : "") + "</div>";
   }
-  function bindReportActions(el, title, linesFn, htmlFn, filename) {
+  function bindReportActions(el, title, linesFn, htmlFn, filename, xlsxFn) {
     $all("[data-act]", el).forEach(function (b) {
       b.onclick = function () {
         var a = b.getAttribute("data-act");
         if (a === "pdf") pdfDownload(title, linesFn(), filename);
         else if (a === "share") pdfShare(title, linesFn(), filename, title);
-        else if (a === "print") printHTML(htmlFn());
+        else if (a === "print") printHTML(htmlFn(), { title: title, linesFn: linesFn, filename: filename });
+        else if (a === "xlsx" && xlsxFn) { var x = xlsxFn(); xlsxDownload(x.filename || "report.xlsx", x.sheets); }
       };
     });
   }
 
   /* ================= ইনভয়েস তালিকা (ক্রয়/বিক্রয়) ================= */
-  function invoiceListHTML(kind, list, q) {
+  function invoiceListRows(kind, list, q) {
     q = (q || "").trim();
     var rows = list.slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)) || String(b.no).localeCompare(String(a.no)); });
     if (q) {
@@ -941,19 +1681,105 @@
       bills.forEach(function (b) { ids[b.id] = 1; });
       rows = rows.filter(function (o) { return ids[o.id]; });
     }
+    return rows;
+  }
+  function invoiceListTotals(kind, rows) {
+    var tot = 0, due = 0;
+    rows.forEach(function (o) {
+      tot += kind === "s" ? H.st(o) + H.dlv(o) : H.st(o) + H.tc(o);
+      due += Math.abs(H.dueOfInvoice(D(), kind, o));
+    });
+    return { count: rows.length, total: tot, due: due, paid: tot - due };
+  }
+  function invoiceListTotalsHTML(kind, rows) {
+    var tt = invoiceListTotals(kind, rows);
+    return '<div class="totals-bar"><span>মোট ' + fmt(tt.count) + 'টি ইনভয়েজ</span><span>মোট: <b>' + money(tt.total) + '</b></span><span>পরিশোধিত: <b>' + money(tt.paid) + '</b></span><span>বকেয়া: <b>' + money(tt.due) + "</b></span></div>";
+  }
+  function invoiceListPaper(kind, rows) {
+    var tt = invoiceListTotals(kind, rows);
+    var title = kind === "s" ? "বিক্রয় ইনভয়েজের তালিকা" : "ক্রয় ইনভয়েজের তালিকা";
+    var head = [{ t: "নম্বর" }, { t: t("date") }, { t: kind === "s" ? "ক্রেতা" : "সরবরাহকারী" }];
+    if (kind === "s") head.push({ t: "ডেলিভারি" });
+    head.push({ t: t("total"), num: true }, { t: t("due"), num: true });
+    return paperWrap(title, "", tableHTML(head,
+      rows.map(function (o) {
+        var tot = kind === "s" ? H.st(o) + H.dlv(o) : H.st(o) + H.tc(o);
+        return "<tr><td>" + esc(o.no) + "</td><td>" + esc(o.d) + "</td><td>" + esc(o.who || "—") + "</td>" +
+          (kind === "s" ? "<td>" + esc(H.deliveryTextOf(D(), o)) + "</td>" : "") +
+          '<td class="num">' + money(tot) + '</td><td class="num">' + money(Math.abs(H.dueOfInvoice(D(), kind, o))) + "</td></tr>";
+      }),
+      '<tr class="total"><td colspan="' + (kind === "s" ? 4 : 3) + '">মোট (' + fmt(tt.count) + 'টি)</td><td class="num">' + money(tt.total) + '</td><td class="num">' + money(tt.due) + "</td></tr>"));
+  }
+  function invoiceListLines(kind, rows) {
+    var tt = invoiceListTotals(kind, rows);
+    var cols = kind === "s"
+      ? [{ t: "নম্বর", w: 0.15 }, { t: "তারিখ", w: 0.13 }, { t: "ক্রেতা", w: 0.24 }, { t: "ডেলিভারি", w: 0.18 }, { t: "মোট", w: 0.15, align: "right" }, { t: "বকেয়া", w: 0.15, align: "right" }]
+      : [{ t: "নম্বর", w: 0.18 }, { t: "তারিখ", w: 0.16 }, { t: "সরবরাহকারী", w: 0.3 }, { t: "মোট", w: 0.18, align: "right" }, { t: "বকেয়া", w: 0.18, align: "right" }];
+    var lines = [{ cols: cols, bold: true }];
+    rows.forEach(function (o) {
+      var tot = kind === "s" ? H.st(o) + H.dlv(o) : H.st(o) + H.tc(o);
+      var c = kind === "s"
+        ? [{ t: o.no, w: 0.15 }, { t: o.d, w: 0.13 }, { t: o.who || "—", w: 0.24 }, { t: H.deliveryTextOf(D(), o), w: 0.18 }, { t: money(tot), w: 0.15, align: "right" }, { t: money(Math.abs(H.dueOfInvoice(D(), kind, o))), w: 0.15, align: "right" }]
+        : [{ t: o.no, w: 0.18 }, { t: o.d, w: 0.16 }, { t: o.who || "—", w: 0.3 }, { t: money(tot), w: 0.18, align: "right" }, { t: money(Math.abs(H.dueOfInvoice(D(), kind, o))), w: 0.18, align: "right" }];
+      lines.push({ cols: c });
+    });
+    lines.push({ sep: true });
+    lines.push({ l: "মোট (" + fmt(tt.count) + "টি) — পরিশোধিত " + money(tt.paid), r: money(tt.total), bold: true });
+    lines.push({ l: "মোট বকেয়া", r: money(tt.due), bold: true });
+    return lines;
+  }
+  function invoiceListXlsx(kind, rows) {
+    var tt = invoiceListTotals(kind, rows);
+    var head = [{ v: "নম্বর", bold: true }, { v: "তারিখ", bold: true }, { v: kind === "s" ? "ক্রেতা" : "সরবরাহকারী", bold: true }, { v: "মোবাইল", bold: true }];
+    if (kind === "s") head.push({ v: "ডেলিভারির ধরন", bold: true }, { v: "কুরিয়ারে আটকে", bold: true });
+    head.push({ v: "মোট", bold: true }, { v: "পরিশোধিত", bold: true }, { v: "বকেয়া", bold: true });
+    var out = [[{ v: kind === "s" ? "বিক্রয় ইনভয়েজের তালিকা" : "ক্রয় ইনভয়েজের তালিকা", bold: true }], [], head];
+    rows.forEach(function (o) {
+      var tot = kind === "s" ? H.st(o) + H.dlv(o) : H.st(o) + H.tc(o);
+      var due = Math.abs(H.dueOfInvoice(D(), kind, o));
+      var row = [o.no, o.d, o.who || "", o.ph || ""];
+      if (kind === "s") row.push(H.deliveryTextOf(D(), o), H.deliveryBillState(D(), o).outstanding);
+      row.push(tot, tot - due, due);
+      out.push(row);
+    });
+    var totRow = [{ v: "মোট (" + tt.count + "টি)", bold: true }, "", "", ""];
+    if (kind === "s") totRow.push("", { v: rows.reduce(function (a, o) { return a + H.deliveryBillState(D(), o).outstanding; }, 0), bold: true });
+    totRow.push({ v: tt.total, bold: true }, { v: tt.paid, bold: true }, { v: tt.due, bold: true });
+    out.push(totRow);
+    return { filename: kind === "s" ? "sales-list.xlsx" : "purchase-list.xlsx", sheets: [{ name: kind === "s" ? "বিক্রয়" : "ক্রয়", rows: out, widths: kind === "s" ? [16, 14, 26, 16, 22, 14, 14, 14, 14] : [16, 14, 26, 16, 14, 14, 14] }] };
+  }
+  /* বড় তালিকা ধাপে ধাপে (v1.0.7, অডিট ঙ): প্রথম ৫০, তারপর "আরো দেখুন";
+   * মোটের হিসাব সবসময় সব সারির উপর (invoiceListTotalsHTML আলাদা)। */
+  var INV_PAGE = 50;
+  var invShown = { p: INV_PAGE, s: INV_PAGE };
+  var invLastQ = { p: null, s: null };
+  function invoiceListHTML(kind, list, q) {
+    q = q || "";
+    if (invLastQ[kind] !== q) { invLastQ[kind] = q; invShown[kind] = INV_PAGE; }
+    var rows = invoiceListRows(kind, list, q);
     if (!rows.length) return '<p class="empty">' + t("noData") + "</p>";
     var canCost = flag("cost") || isOwner();
-    return rows.map(function (o) {
+    var shown = rows.slice(0, invShown[kind] || INV_PAGE);
+    return shown.map(function (o) {
       var due = H.dueOfInvoice(D(), kind, o);
       var tot = kind === "s" ? H.st(o) + H.dlv(o) : H.st(o) + H.tc(o);
       var profit = kind === "s" && canCost ? H.invoiceProfit(D(), o) : null;
+      var dst = kind === "s" ? H.deliveryBillState(D(), o) : null;
+      var badge = Math.abs(due) > 0.004
+        ? (dst && dst.account && dst.outstanding > 0.004
+          ? '<span class="badge warn">🚚 আটকে ' + money(dst.outstanding) + "</span>"
+          : '<span class="badge warn">' + t("due") + " " + money(Math.abs(due)) + "</span>")
+        : '<span class="badge ok">পরিশোধিত</span>';
       return '<div class="list-item" data-inv="' + o.id + '"><div class="grow">' +
         '<div class="t1">' + esc(o.no) + " — " + esc(o.who || "—") + "</div>" +
         '<div class="t2">' + esc(o.d) + (o.ph ? " • " + esc(o.ph) : "") + " • মোট " + money(tot) +
+        (kind === "s" ? " • 🚚 " + esc(H.deliveryTextOf(D(), o)) : "") +
         (profit != null ? ' • <span class="' + (profit >= 0 ? "ok" : "bad") + '">লাভ ' + money(profit) + "</span>" : "") + "</div></div>" +
-        (Math.abs(due) > 0.004 ? '<span class="badge warn">' + t("due") + " " + money(Math.abs(due)) + "</span>" : '<span class="badge ok">পরিশোধিত</span>') +
+        badge +
         "</div>";
-    }).join("");
+    }).join("") + (rows.length > shown.length
+      ? '<button type="button" class="btn ghost block" data-inv-more="' + kind + '">আরো দেখুন (' + fmt(rows.length - shown.length) + "টি বাকি)</button>"
+      : "");
   }
   function invoiceDetail(kind, id) {
     var o = (kind === "s" ? D().s : D().p).find(function (x) { return x.id === id; });
@@ -976,9 +1802,13 @@
       (rd.retV ? kv("রিটার্ন", "−" + money(rd.retV)) : "") +
       (rd.payment ? kv("প্রদেয়", money(rd.payment.total - rd.payment.retV)) + kv("পরিশোধিত", money(rd.payment.paid)) +
         kv(t("due"), money(Math.abs(rd.payment.due)), Math.abs(rd.payment.due) > 0.004 ? "warn-t" : "ok") : "") +
+      (kind === "s" ? kv("ডেলিভারির ধরন", esc(H.deliveryTextOf(D(), o))) +
+        (rd.payment && rd.payment.stuck > 0.004 ? kv("কুরিয়ারের কাছে আটকে আছে", money(rd.payment.stuck), "warn-t") : "") +
+        (rd.payment && rd.payment.courierSettled > 0.004 ? kv("কুরিয়ার থেকে পেয়েছি", money(rd.payment.courierSettled), "ok") : "") : "") +
       (rd.internal ? kv("লাভ/ক্ষতি", money(rd.internal.profit), rd.internal.profit >= 0 ? "ok" : "bad") : "") +
       '<div class="acts">' +
       '<button class="btn sm" id="ivView" type="button">🧾 ' + t("invoice") + "</button>" +
+      (kind === "s" && canSettleDelivery() && H.deliveryBillState(D(), o).outstanding > 0.004 ? '<button class="btn sm accent" id="ivSettle" type="button">🚚 টাকা পেলাম</button>' : "") +
       (canW && Math.abs(due) > 0.004 ? '<button class="btn sm accent" id="ivPay" type="button">' + (kind === "s" ? t("receiveMoney") : t("payMoney")) + "</button>" : "") +
       (can("ret", 2) ? '<button class="btn sm ghost" id="ivRet" type="button">↩ ' + t("returnBtn") + "</button>" : "") +
       (canE ? '<button class="btn sm ghost" id="ivEdit" type="button">✎ ' + t("edit") + "</button>" : "") +
@@ -986,6 +1816,7 @@
       "</div>";
     openModal(html, function (m) {
       $("#ivView", m).onclick = function () { closeModal(); go("invoice", { kind: kind, id: id }); };
+      var stl = $("#ivSettle", m); if (stl) stl.onclick = function () { closeModal(); deliverySettleDialog(o); };
       var p = $("#ivPay", m); if (p) p.onclick = function () { closeModal(); paymentDialog(kind, o); };
       var r = $("#ivRet", m); if (r) r.onclick = function () { closeModal(); returnDialog(kind, o); };
       var e = $("#ivEdit", m); if (e) e.onclick = function () { closeModal(); go(kind === "s" ? "saleForm" : "purchaseForm", { editId: id }); };
@@ -1011,6 +1842,61 @@
         $("#payGo", m).onclick = function () {
           S.addPayment(kind, o.id, { d: val(m, "#payD"), amount: numVal(m, "#payA"), medium: val(m, "#payM") })
             .then(function (res) { if (showResult(res)) { closeModal(); rerender(); scheduleReminders(); } });
+        };
+      });
+  }
+  /* v1.0.10: ডেলিভারি হিসাব — কুরিয়ার/ডেলিভারি ম্যান থেকে টাকা প্রাপ্তি।
+   * প্রাপ্তি বিলের প্রাপ্তি হিসেবে বসে: ক্রেতার বকেয়া মেলে, ক্যাশ বাড়ে। */
+  function canViewDelivery() { return can("ledger", 1) || can("report", 1) || can("money", 1) || can("sale", 1); }
+  function canSettleDelivery() { return can("money", 2) || can("ledger", 2) || can("sale", 2); }
+  function deliverySettleDialog(sale) {
+    var dst = H.deliveryBillState(D(), sale);
+    if (!dst.account) { toast("এই বিল কুরিয়ার হিসাবের আওতায় নেই", true); return; }
+    if (dst.outstanding <= 0.004) { toast("এই বিলে আটকে থাকা টাকা নেই", true); return; }
+    openModal("<h3>🚚 টাকা পেলাম — " + esc(sale.no) + "</h3>" +
+      kv("কুরিয়ার/ডেলিভারি ম্যান", esc(dst.account.label)) +
+      kv("ক্রেতা", esc(sale.who || "—")) +
+      kv("বিলের মোট", money(dst.total)) +
+      (dst.courierSettled > 0.004 ? kv("আগে পেয়েছি", money(dst.courierSettled)) : "") +
+      kv("আটকে আছে", money(dst.outstanding), "warn-t") +
+      '<label>' + t("date") + '<input type="date" id="dsD" value="' + today() + '"></label>' +
+      '<label>কত টাকা পেলেন (৳)<input type="number" id="dsA" min="0" step="any" value="' + dst.outstanding + '"></label>' +
+      '<label>কোথায় পেলেন<select id="dsM">' + mediumOptions("নগদ") + "</select></label>" +
+      '<label>বিবরণ (ঐচ্ছিক)<input id="dsNote" placeholder="যেমন: কুরিয়ার অফিস থেকে"></label>' +
+      '<div class="acts"><button class="btn ghost" id="dsCancel" type="button">' + t("cancel") + '</button><button class="btn accent" id="dsGo" type="button">টাকা পেলাম ✔</button></div>',
+      function (m) {
+        $("#dsCancel", m).onclick = closeModal;
+        $("#dsGo", m).onclick = function () {
+          var amt = numVal(m, "#dsA");
+          if (!(amt > 0)) { toast("টাকার অঙ্ক দিন", true); return; }
+          if (amt > dst.outstanding + 0.004) { toast("আটকে থাকা টাকার (" + money(dst.outstanding) + ") বেশি নেওয়া যাবে না", true); return; }
+          S.addDeliverySettlement({ saleId: sale.id, d: val(m, "#dsD") || today(), amount: amt, medium: val(m, "#dsM"), note: val(m, "#dsNote") })
+            .then(function (res) {
+              if (showResult(res, "টাকা পাওয়া গেছে ✔ বিলের বকেয়া মিলেছে")) { closeModal(); rerender(); scheduleReminders(); }
+            });
+        };
+      });
+  }
+  function deliveryLumpDialog(account) {
+    openModal("<h3>🚚 একসাথে টাকা পেলাম — " + esc(account.label) + "</h3>" +
+      kv("আটকে থাকা বিল", fmt(account.pendingCount) + "টি") +
+      kv("মোট আটকে আছে", money(account.pendingAmount), "warn-t") +
+      '<p class="small muted">টাকা পুরনো বিল থেকে আগে মেলানো হবে (বিল ধরে ধরে হিসাব থাকবে)।</p>' +
+      '<label>' + t("date") + '<input type="date" id="dlD" value="' + today() + '"></label>' +
+      '<label>কত টাকা পেলেন (৳)<input type="number" id="dlA" min="0" step="any" value="' + account.pendingAmount + '"></label>' +
+      '<label>কোথায় পেলেন<select id="dlM">' + mediumOptions("নগদ") + "</select></label>" +
+      '<label>বিবরণ (ঐচ্ছিক)<input id="dlNote"></label>' +
+      '<div class="acts"><button class="btn ghost" id="dlCancel" type="button">' + t("cancel") + '</button><button class="btn accent" id="dlGo" type="button">টাকা পেলাম ✔</button></div>',
+      function (m) {
+        $("#dlCancel", m).onclick = closeModal;
+        $("#dlGo", m).onclick = function () {
+          var amt = numVal(m, "#dlA");
+          if (!(amt > 0)) { toast("টাকার অঙ্ক দিন", true); return; }
+          if (amt > account.pendingAmount + 0.004) { toast("আটকে থাকা মোটের (" + money(account.pendingAmount) + ") বেশি নেওয়া যাবে না", true); return; }
+          S.addDeliveryLumpSettlement({ accountKey: account.key, d: val(m, "#dlD") || today(), amount: amt, medium: val(m, "#dlM"), note: val(m, "#dlNote") })
+            .then(function (res) {
+              if (showResult(res, "টাকা পাওয়া গেছে ✔ " + fmt((res.allocations || []).length) + "টি বিলে মেলানো হয়েছে")) { closeModal(); rerender(); scheduleReminders(); }
+            });
         };
       });
   }
@@ -1105,8 +1991,11 @@
         box.innerHTML = '<div class="sg-empty">' + (q ? "কিছু পাওয়া যায়নি" : "কোনো সাজেশন নেই") + "</div>";
       } else {
         box.innerHTML = items.map(function (it, i) {
-          return '<button type="button" data-sg="' + i + '" class="' + (i === hi ? "on" : "") + '"><span class="sg-lb">' + esc(it.label) + "</span>" +
-            (it.meta ? '<span class="sg-meta">' + esc(it.meta) + "</span>" : "") + "</button>";
+          return '<button type="button" data-sg="' + i + '" class="' + (i === hi ? "on" : "") + '">' +
+            (it.imgSlot ? (it.img ? '<img class="sg-img" src="' + esc(it.img) + '" alt="">' : '<span class="sg-img thumb-ph">📦</span>') : "") +
+            '<span class="sg-lb">' + esc(it.label) + "</span>" +
+            (it.meta ? '<span class="sg-meta">' + esc(it.meta) + "</span>" : "") +
+            (it.badge ? it.badge : "") + "</button>";
         }).join("");
       }
       box.className = "prod-suggest";
@@ -1154,7 +2043,7 @@
           var left = e ? e.left : 0;
           var price = pr && num(pr.sp) > 0 ? money(pr.sp) : (e && e.avg ? money(e.avg) : "");
           var meta = "স্টক: " + fmt(left) + (pr && pr.unit ? " " + pr.unit : "") + (price ? " • দাম: " + price : "");
-          return { label: n, meta: meta, value: n, product: pr };
+          return { label: n, meta: meta, badge: stockBadgeHTML(left, pr ? pr.min : 0), value: n, product: pr, img: pr ? (pr.image || "") : "", imgSlot: feat("productImage") };
         });
       },
       onPick: function (it) { if (opts.onPick) opts.onPick(it); }
@@ -1205,14 +2094,17 @@
   function itemRowHTML(kind, it, idx) {
     it = it || { i: "", q: "", u: "", d: 0 };
     var stock = it.i ? H.stockOf(D(), it.i, writeBranch()) : null;
+    var isP = kind === "p";
     return '<div class="item-row" data-item="' + idx + '">' +
-      '<div class="row"><label style="flex:2 1 180px">পণ্য<input data-f="i" value="' + esc(it.i) + '" placeholder="পণ্যের নাম" autocomplete="off"></label>' +
+      '<div class="row"><span data-thumb="1">' + (it.i ? prodThumbHTML(it.i, "thumb-sm") : "") + '</span><label style="flex:2 1 180px">পণ্য<input data-f="i" value="' + esc(it.i) + '" placeholder="পণ্যের নাম" autocomplete="off"></label>' +
       (feat("barcode") ? '<button type="button" class="btn ghost sm rm" data-scan="1" title="' + t("barcode") + '">▦</button>' : "") +
       '<button type="button" class="btn ghost sm rm" data-rm="1">✕</button></div>' +
       '<div class="row"><label>' + t("qty") + '<input data-f="q" type="number" min="0" step="any" value="' + esc(it.q) + '"></label>' +
       '<label>' + t("unitPrice") + '<input data-f="u" type="number" min="0" step="any" value="' + esc(it.u) + '"></label>' +
       '<label>' + t("discount") + '<input data-f="dv" type="number" min="0" step="any" value="' + esc(it.dv != null ? it.dv : (it.d || "")) + '"></label>' +
       '<label>ধরন<select data-f="du"><option value="৳"' + (it.du === "%" ? "" : " selected") + ">৳</option><option value=\"%\"" + (it.du === "%" ? " selected" : "") + ">%</option></select></label></div>" +
+      (isP && feat("expiry") ? '<div class="row"><label>মেয়াদ শেষের তারিখ *<input data-f="exp" type="date" value="' + esc(it.exp || "") + '"></label>' +
+        '<label>ব্যাচ নম্বর (ঐচ্ছিক)<input data-f="bt" value="' + esc(it.bt || "") + '" placeholder="যেমন: B-12"></label></div>' : "") +
       '<div class="small" data-meta="1">' + (stock != null ? "স্টক: " + fmt(stock) : "") + '</div><div class="small bad" data-warn="1"></div></div>';
   }
   function costRowHTML(c, idx) {
@@ -1225,7 +2117,7 @@
   function readItems(el) {
     return $all("[data-item]", el).map(function (row) {
       var g = function (f) { var n = row.querySelector('[data-f="' + f + '"]'); return n ? n.value : ""; };
-      return H.makeLineItem(H.nm(g("i")), num(g("q")), num(g("u")), num(g("dv")), g("du") === "%");
+      return H.makeLineItem(H.nm(g("i")), num(g("q")), num(g("u")), num(g("dv")), g("du") === "%", { exp: g("exp"), bt: g("bt") });
     }).filter(function (x) { return x.i && x.q > 0; });
   }
   function readCosts(el) {
@@ -1261,6 +2153,7 @@
       '<div class="row"><label>' + t("discount") + '<input type="number" id="' + prefix + 'Dv" min="0" step="any" value="' + esc(cur.dc != null ? cur.dc : "") + '"></label>' +
       '<label>' + t("discountType") + '<select id="' + prefix + 'Du"><option value="৳">' + t("taka") + '</option><option value="%">' + t("percent") + "</option></select></label></div>" +
       (isS && feat("deliveryCharge") ? '<label>' + t("deliveryCharge") + '<input type="number" id="sDlv" min="0" step="any" value="' + esc(cur.dlv || "") + '"></label>' : "") +
+      (isS ? deliveryFieldHTML(cur) : "") +
       '<label>' + t("dueDate") + '<input type="date" id="' + prefix + 'Due" value="' + esc(cur.dueDate || "") + '"></label>' +
       (st.editing ? "" :
         '<div class="row"><label>' + (isS ? "প্রাপ্ত টাকা (৳)" : "পরিশোধ করেছেন (৳)") + '<input type="number" id="' + prefix + 'Paid" min="0" step="any" value="' + esc(cur.paid != null ? cur.paid : "") + '"></label>' +
@@ -1271,6 +2164,73 @@
       '<div id="' + prefix + 'Msg" class="bad small"></div>' +
       '<button type="button" class="btn block accent" id="' + prefix + 'Save">' + (isS ? "বিক্রয় ইনভয়েজ সংরক্ষণ" : "ক্রয় ইনভয়েজ সংরক্ষণ") + "</button>" +
       (st.editing ? '<div class="acts"><button type="button" class="btn ghost" id="' + prefix + 'CancelEdit">' + t("cancel") + "</button></div>" : "");
+  }
+  /* v1.0.10: বিক্রয় ফর্মে ডেলিভারির ধরন (বাধ্যতামূলক)। অপশন সেটিংস
+   * থেকে; ডেলিভারি ম্যান বাছলে নামের ঘর আসে; মুছে ফেলা অপশনের পুরনো
+   * ইনভয়েজে স্ন্যাপশট লেবেল অপশন হিসেবে থেকে যায়। */
+  function deliveryFieldHTML(cur) {
+    cur = cur || {};
+    var opts = H.deliveryOptionsOf(D());
+    var selId = cur.deliveryMethod ? String(cur.deliveryMethod) : "";
+    var snap = cur.deliveryMethodLabel ? String(cur.deliveryMethodLabel) : "";
+    var hasSel = opts.some(function (o) { return o.id === selId; });
+    var selOpt = opts.find(function (o) { return o.id === selId; });
+    var needsName = selOpt ? selOpt.needsName : (!hasSel && snap ? !!(cur.deliveryNeedsName || cur.deliveryMan) : false);
+    var options = '<option value="">— ডেলিভারির ধরন বাছুন —</option>' +
+      (!hasSel && snap ? '<option value="__snapshot" selected data-cod="' + (cur.deliveryCod ? "1" : "") + '">' + esc(snap) + "</option>" : "") +
+      opts.map(function (o) {
+        return '<option value="' + esc(o.id) + '" data-needs-name="' + (o.needsName ? "1" : "") + '" data-cod="' + (o.cod ? "1" : "") + '"' + (o.id === selId ? " selected" : "") + ">" + esc(o.label) + "</option>";
+      }).join("");
+    return '<div class="row"><label>ডেলিভারির ধরন *<select id="sDelivery">' + options + "</select></label>" +
+      '<label id="sDeliveryManWrap"' + (needsName ? "" : ' style="display:none"') + '>ডেলিভারি ম্যানের নাম<input id="sDeliveryMan" value="' + esc(cur.deliveryMan || "") + '" placeholder="নাম লিখুন"></label>' +
+      (isOwner() ? '<label>&nbsp;<button type="button" class="btn ghost sm" id="sDeliveryAdd">＋ নতুন ধরন</button></label>' : "") + "</div>" +
+      '<p class="small muted" id="sDeliveryHint"></p>';
+  }
+  function bindDeliveryField(el, st, onChange) {
+    var sel = $("#sDelivery", el); if (!sel) return;
+    var wrap = $("#sDeliveryManWrap", el);
+    function syncMan() {
+      var opt = sel.options[sel.selectedIndex];
+      var needs = opt && (opt.getAttribute("data-needs-name") === "1" ||
+        (opt.value === "__snapshot" && st.cur && (st.cur.deliveryNeedsName || st.cur.deliveryMan)));
+      if (wrap) wrap.style.display = needs ? "" : "none";
+      var hint = $("#sDeliveryHint", el);
+      if (hint) {
+        if (!opt || !opt.value) hint.textContent = "ডেলিভারি কিভাবে হয়েছে বাছুন — না বাছলে সেভ হবে না।";
+        else if (opt.getAttribute("data-cod") === "1") hint.textContent = "বাকি টাকা ক্রেতার বকেয়াতেই থাকবে; কুরিয়ার/ডেলিভারি ম্যানের হিসাবেও আটকে থাকা হিসেবে দেখা যাবে। টাকা পেলে ডেলিভারি হিসাব থেকে বিল ধরে মেলাবেন।";
+        else hint.textContent = "দোকান থেকে সরাসরি বিক্রি — বাকি থাকলে ক্রেতার বকেয়া হিসেবেই থাকবে।";
+      }
+      if (onChange) onChange();
+    }
+    sel.addEventListener("change", syncMan); syncMan();
+    var add = $("#sDeliveryAdd", el);
+    if (add) add.onclick = function () {
+      openModal("<h3>নতুন ডেলিভারির ধরন</h3>" +
+        '<label>ধরনের নাম<input id="ndLabel" placeholder="যেমন: পাঠাও কুরিয়ার"></label>' +
+        '<div class="switch-row"><div class="grow">নাম লিখতে হবে (ডেলিভারি ম্যানের মতো)</div><label class="switch"><input type="checkbox" id="ndNeedsName"><span class="tr"></span></label></div>' +
+        '<div class="switch-row"><div class="grow">COD টাকা কুরিয়ারের কাছে আটকে থাকবে</div><label class="switch"><input type="checkbox" id="ndCod" checked><span class="tr"></span></label></div>' +
+        '<div class="acts"><button class="btn" id="ndSave" type="button">যোগ করুন</button><button class="btn ghost" id="ndCancel" type="button">বাতিল</button></div>',
+        function (m) {
+          $("#ndCancel", m).onclick = closeModal;
+          $("#ndSave", m).onclick = function () {
+            var label = val(m, "#ndLabel").trim();
+            if (!label) { toast("ধরনের নাম দিন", true); return; }
+            var opts = H.deliveryOptionsOf(D());
+            opts.push({ id: "", label: label, needsName: $("#ndNeedsName", m).checked, cod: $("#ndCod", m).checked });
+            S.saveDeliveryOptions(opts).then(function (res) {
+              if (!res.ok) { toast((res.errors || []).map(function (x) { return x.msg; }).join(" "), true); return; }
+              closeModal();
+              var newOpt = res.options[res.options.length - 1];
+              var o = document.createElement("option");
+              o.value = newOpt.id; o.textContent = newOpt.label;
+              if (newOpt.needsName) o.setAttribute("data-needs-name", "1");
+              if (newOpt.cod) o.setAttribute("data-cod", "1");
+              sel.appendChild(o); sel.value = newOpt.id; syncMan();
+              toast("ডেলিভারির ধরন যোগ হয়েছে ✔");
+            }).catch(function (e) { toast(String(e && e.message || e), true); });
+          };
+        });
+    };
   }
   function bindInvoiceForm(el, kind, st, onDone) {
     var isS = kind === "s", prefix = st.prefix;
@@ -1302,10 +2262,24 @@
       } else {
         html += '<div class="line"><span>ক্রয় খরচ</span><b>' + money(tot.tc) + '</b></div><div class="line grand"><span>মোট ব্যয় (প্রদেয়)</span><b>' + money(tot.purchasePayable) + "</b></div>";
       }
+      /* v1.0.7: দাম ০ হলে সারাংশে সতর্ক লাইন (কেনা দাম জানা না থাকলেও) */
+      var zwarns = H.zeroPriceWarnings(D(), d, kind);
+      if (zwarns.length) html += zwarns.map(function (w) { return '<div class="line"><span class="warn-t">⚠ ' + esc(w.msg) + "</span></div>"; }).join("");
       if (!st.editing) {
         var paid = numVal(el, "#" + prefix + "Paid");
         var payable = isS ? tot.salePayable : tot.purchasePayable;
-        html += '<div class="line"><span>বাকি থাকবে</span><b>' + money(Math.max(0, payable - paid)) + "</b></div>";
+        var remLabel = "বাকি থাকবে";
+        if (isS) {
+          var dsel = $("#sDelivery", el);
+          var dopt = dsel && dsel.options[dsel.selectedIndex];
+          if (dopt && dopt.getAttribute("data-cod") === "1") remLabel = "কুরিয়ারের কাছে আটকে থাকবে (ক্রেতার বকেয়া)";
+        }
+        html += '<div class="line"><span>' + remLabel + '</span><b>' + money(Math.max(0, payable - paid)) + "</b></div>";
+      } else if (isS) {
+        var curDue = H.dueOfInvoice(D(), "s", st.editing);
+        var dst = H.deliveryBillState(D(), st.editing);
+        html += '<div class="line"><span>বর্তমান বকেয়া</span><b>' + money(Math.abs(curDue)) + "</b></div>" +
+          (dst.account && dst.outstanding > 0.004 ? '<div class="line"><span>কুরিয়ারের কাছে আটকে আছে (' + esc(dst.account.label) + ')</span><b>' + money(dst.outstanding) + "</b></div>" : "");
       }
       $("#" + prefix + "Sum", el).innerHTML = html;
       $all("[data-item]", el).forEach(function (row) {
@@ -1313,6 +2287,8 @@
         var meta = row.querySelector("[data-meta]"), warn = row.querySelector("[data-warn]");
         var name = H.canon(nameInp.value, H.prodNames(D()));
         var known = H.prodNames(D()).some(function (n) { return H.nk(n) === H.nk(nameInp.value); });
+        var th = row.querySelector("[data-thumb]");
+        if (th) th.innerHTML = name && known ? prodThumbHTML(name, "thumb-sm") : "";
         if (name && known) {
           var left = H.stockOf(D(), name, writeBranch());
           var pr = H.prod(D(), name);
@@ -1322,6 +2298,7 @@
         } else { meta.textContent = ""; warn.textContent = ""; }
       });
     }
+    if (isS) bindDeliveryField(el, st, refresh);
     function bindRow(row) {
       $all("input,select", row).forEach(function (inp) { inp.addEventListener("input", refresh); inp.addEventListener("change", refresh); });
       var rm = row.querySelector("[data-rm]");
@@ -1346,6 +2323,10 @@
           var pr = H.prod(D(), H.canon(nameInp.value, H.prodNames(D()))) || (D().k || []).find(function (x) { return H.nk(x.n) === H.nk(nameInp.value); });
           var u = row.querySelector('[data-f="u"]');
           if (pr && isS && !num(u.value) && pr.sp) u.value = pr.sp;
+          var expInp = row.querySelector('[data-f="exp"]');
+          if (expInp && pr && pr.expiryDate && !expInp.value) expInp.value = pr.expiryDate;
+          var btInp = row.querySelector('[data-f="bt"]');
+          if (btInp && pr && pr.batch && !btInp.value) btInp.value = pr.batch;
           refresh();
         });
       }
@@ -1386,6 +2367,52 @@
         branchId: val(el, "#" + prefix + "Branch") || writeBranch()
       };
       if (isS) input.dlv = d.dlv;
+      /* v1.0.10: ডেলিভারির ধরন বাধ্যতামূলক — না বাছলে সেভ আটকায় */
+      if (isS) {
+        var dsel2 = $("#sDelivery", el);
+        var dval = dsel2 ? dsel2.value : "";
+        var msgEl = $("#" + prefix + "Msg", el);
+        if (!dval) {
+          msgEl.textContent = "ডেলিভারির ধরন বাছুন — বিক্রয় ইনভয়েজে ডেলিভারি কিভাবে হয়েছে তা দেওয়া বাধ্যতামূলক।";
+          toast("ডেলিভারির ধরন বাছুন", true);
+          if (dsel2) dsel2.focus();
+          return;
+        }
+        if (dval === "__snapshot") {
+          input.deliveryMethod = st.cur.deliveryMethod || "";
+          input.deliveryMethodLabel = st.cur.deliveryMethodLabel || "";
+          input.deliveryNeedsName = !!(st.cur.deliveryNeedsName || st.cur.deliveryMan);
+          input.deliveryCod = !!st.cur.deliveryCod;
+        } else {
+          input.deliveryMethod = dval;
+          var dopt2 = H.deliveryOptionById(D(), dval);
+          input.deliveryMethodLabel = dopt2 ? dopt2.label : "";
+          input.deliveryNeedsName = dopt2 ? dopt2.needsName : false;
+          input.deliveryCod = dopt2 ? dopt2.cod : false;
+        }
+        input.deliveryMan = val(el, "#sDeliveryMan").trim();
+        if (input.deliveryNeedsName && !input.deliveryMan) {
+          msgEl.textContent = "ডেলিভারি ম্যানের নাম লিখুন।";
+          toast("ডেলিভারি ম্যানের নাম লিখুন", true);
+          var manInp = $("#sDeliveryMan", el); if (manInp) manInp.focus();
+          return;
+        }
+      }
+      /* v1.0.7 সুরক্ষা: ভবিষ্যৎ তারিখ ও দাম ০ হলে নিশ্চিতকরণ (নীরবে নয়) */
+      var guards = Promise.resolve(true);
+      if (input.d > today()) {
+        guards = guards.then(function (ok) { return ok ? confirmDlg("তারিখ ভবিষ্যতের (" + input.d + ") — ঠিক আছে?") : false; });
+      }
+      var zw = H.zeroPriceWarnings(D(), d, kind);
+      var bcw = isS && feat("belowCostWarn") ? H.belowCostWarnings(D(), d) : [];
+      if (zw.length && !bcw.length) {
+        guards = guards.then(function (ok) {
+          return ok ? confirmDlg("দাম ০ টাকা — নিশ্চিত?\n" + zw.map(function (w) { return w.msg; }).join("\n")) : false;
+        });
+      }
+      guards.then(function (ok) { if (ok) doSaveInvoice(input); });
+    };
+    function doSaveInvoice(input) {
       var btn = $("#" + prefix + "Save", el); btn.disabled = true;
       var p;
       if (st.editing) {
@@ -1410,7 +2437,7 @@
           $("#" + prefix + "Msg", el).textContent = ((res.errors || []).map(function (x) { return x.msg; }).join(" "));
         }
       }).catch(function (e) { btn.disabled = false; toast(String(e && e.message || e), true); });
-    };
+    }
     refresh();
   }
 
@@ -1420,12 +2447,19 @@
       (feat("purchaseOrders") && can("orders", 1) ? '<button class="btn ghost" id="pPO" type="button">📋 ' + t("purchaseOrders") + "</button>" : "") +
       (can("stock", 2) ? '<button class="btn ghost" id="pImport" type="button">⬆ Excel/CSV</button>' : "") + "</div>" +
       '<label>বিল নম্বর / নাম / মোবাইল দিয়ে খুঁজুন<input id="pQ" type="search" placeholder="P-0001 / নাম / 017…"></label>' +
-      '<div class="card"><h3>ক্রয় ইনভয়েজের তালিকা</h3><div id="pList">' + invoiceListHTML("p", D().p) + "</div></div>";
+      '<div class="card"><h3>ক্রয় ইনভয়েজের তালিকা</h3><div id="pList">' + invoiceListHTML("p", D().p) + "</div>" +
+      '<div id="pTotals">' + invoiceListTotalsHTML("p", invoiceListRows("p", D().p, "")) + "</div></div>" +
+      reportActions("ক্রয় ইনভয়েজের তালিকা", null, null, null, true);
     var n = $("#pNew", el); if (n) n.onclick = function () { go("purchaseForm", {}); };
     var po = $("#pPO", el); if (po) po.onclick = function () { go("purchaseOrders", {}); };
     var im = $("#pImport", el); if (im) im.onclick = function () { go("importProducts", {}); };
+    function pRows() { return invoiceListRows("p", D().p, val(el, "#pQ")); }
+    bindReportActions(el, "ক্রয় ইনভয়েজের তালিকা", function () { return invoiceListLines("p", pRows()); },
+      function () { return invoiceListPaper("p", pRows()); }, "purchase-list.pdf",
+      function () { return invoiceListXlsx("p", pRows()); });
     $("#pQ", el).addEventListener("input", function (e) {
       $("#pList", el).innerHTML = invoiceListHTML("p", D().p, e.target.value);
+      $("#pTotals", el).innerHTML = invoiceListTotalsHTML("p", pRows());
       bindInvList(el, "p");
     });
     bindInvList(el, "p");
@@ -1434,6 +2468,16 @@
     $all("[data-inv]", el).forEach(function (n) {
       n.onclick = function () { invoiceDetail(kind, n.getAttribute("data-inv")); };
     });
+    var more = el.querySelector('[data-inv-more="' + kind + '"]');
+    if (more) more.onclick = function () {
+      invShown[kind] = (invShown[kind] || INV_PAGE) + INV_PAGE;
+      var listEl = kind === "s" ? $("#sList", el) : $("#pList", el);
+      var qEl = kind === "s" ? $("#sQ2", el) : $("#pQ", el);
+      if (listEl) {
+        listEl.innerHTML = invoiceListHTML(kind, kind === "s" ? D().s : D().p, qEl ? qEl.value : "");
+        bindInvList(el, kind);
+      }
+    };
   }
   screen("purchaseForm", function (p) { return p && p.editId ? "ক্রয় এডিট" : t("newPurchase"); }, function (el, params) {
     if (!can("purchase", 2)) { el.innerHTML = '<div class="alert bad">ক্রয় করার অনুমতি নেই।</div>'; return; }
@@ -1448,13 +2492,20 @@
       (feat("challans") && can("orders", 1) ? '<button class="btn ghost" id="sCh" type="button">🚚 ' + t("challans") + "</button>" : "") +
       (feat("webOrders") && can("orders", 1) ? '<button class="btn ghost" id="sWeb" type="button">🌐 ' + t("webOrders") + "</button>" : "") + "</div>" +
       '<label>বিল নম্বর / নাম / মোবাইল দিয়ে খুঁজুন<input id="sQ2" type="search" placeholder="S-0001 / নাম / 018…"></label>' +
-      '<div class="card"><h3>বিক্রয় ইনভয়েজের তালিকা</h3><div id="sList">' + invoiceListHTML("s", D().s) + "</div></div>";
+      '<div class="card"><h3>বিক্রয় ইনভয়েজের তালিকা</h3><div id="sList">' + invoiceListHTML("s", D().s) + "</div>" +
+      '<div id="sTotals">' + invoiceListTotalsHTML("s", invoiceListRows("s", D().s, "")) + "</div></div>" +
+      reportActions("বিক্রয় ইনভয়েজের তালিকা", null, null, null, true);
     var n = $("#sNew", el); if (n) n.onclick = function () { go("saleForm", {}); };
     var q = $("#sQ", el); if (q) q.onclick = function () { go("quotations", {}); };
     var ch = $("#sCh", el); if (ch) ch.onclick = function () { go("challans", {}); };
     var w = $("#sWeb", el); if (w) w.onclick = function () { go("webOrders", {}); };
+    function sRows() { return invoiceListRows("s", D().s, val(el, "#sQ2")); }
+    bindReportActions(el, "বিক্রয় ইনভয়েজের তালিকা", function () { return invoiceListLines("s", sRows()); },
+      function () { return invoiceListPaper("s", sRows()); }, "sales-list.pdf",
+      function () { return invoiceListXlsx("s", sRows()); });
     $("#sQ2", el).addEventListener("input", function (e) {
       $("#sList", el).innerHTML = invoiceListHTML("s", D().s, e.target.value);
+      $("#sTotals", el).innerHTML = invoiceListTotalsHTML("s", sRows());
       bindInvList(el, "s");
     });
     bindInvList(el, "s");
@@ -1476,6 +2527,7 @@
     lines.push({ l: "নম্বর: " + rd.no, r: "তারিখ: " + rd.d });
     lines.push({ l: (kind === "s" ? "ক্রেতা" : "সরবরাহকারী") + ": " + rd.who, r: rd.ph });
     if (rd.ad && rd.ad !== "—") lines.push("ঠিকানা: " + rd.ad);
+    if (kind === "s" && rd.deliveryText) lines.push({ l: "ডেলিভারির ধরন", r: rd.deliveryText });
     lines.push({ sep: true });
     rd.lines.forEach(function (l) {
       lines.push({ l: l.name + "  ×" + fmt(l.q) + (l.unit ? " " + l.unit : "") + "  @" + money(l.u), r: money(l.total) });
@@ -1489,7 +2541,9 @@
     lines.push({ l: "সর্বমোট", r: money(rd.grandTotal), bold: true });
     if (rd.payment) {
       lines.push({ l: "পরিশোধিত", r: money(rd.payment.paid) });
+      if (rd.payment.courierSettled > 0.004) lines.push({ l: "কুরিয়ার থেকে প্রাপ্তি", r: money(rd.payment.courierSettled) });
       lines.push({ l: t("due"), r: money(Math.abs(rd.payment.due)), bold: Math.abs(rd.payment.due) > 0.004 });
+      if (rd.payment.stuck > 0.004) lines.push({ l: "কুরিয়ারের কাছে আটকে আছে", r: money(rd.payment.stuck) });
     }
     var foot = (settings().receipt || {}).footerText;
     if (foot) lines.push(foot);
@@ -1498,17 +2552,16 @@
   function invoicePaperHTML(kind, o) {
     var rd = H.receiptData(D(), kind, o, {});
     var small = rd.receiptType === "small" || (settings().receipt || {}).type === "small";
-    return '<div class="paper' + (small ? " small" : "") + '">' +
-      "<h2>" + esc(rd.shop.name) + "</h2>" +
-      (rd.shop.addr ? "<p>" + esc(rd.shop.addr) + "</p>" : "") +
-      (rd.shop.ph ? "<p>মোবাইল: " + esc(rd.shop.ph) + "</p>" : "") +
-      "<h3>" + esc(rd.title) + "</h3>" +
+    var pw = String((settings().receipt || {}).paperWidth || "80") === "58" ? " pw-58" : " pw-80";
+    return '<div class="paper' + (small ? " small" + pw : "") + '">' +
+      paperHeaderHTML(rd.title, "") +
       kv("নম্বর", esc(rd.no)) + kv(t("date"), esc(rd.d)) +
       kv(kind === "s" ? "ক্রেতা" : "সরবরাহকারী", esc(rd.who)) + kv(t("mobile"), esc(rd.ph)) +
       (rd.ad && rd.ad !== "—" ? kv(t("address"), esc(rd.ad)) : "") +
+      (kind === "s" && rd.deliveryText ? kv("ডেলিভারির ধরন", esc(rd.deliveryText)) : "") +
       tableHTML([{ t: t("productsHead") }, { t: t("qty"), num: true }, { t: t("unitPrice"), num: true }, { t: t("lineTotal"), num: true }],
         rd.lines.map(function (l) {
-          return "<tr><td>" + esc(l.name) + '</td><td class="num">' + fmt(l.q) + (l.unit ? " " + esc(l.unit) : "") + '</td><td class="num">' + money(l.u) + '</td><td class="num">' + money(l.total) + "</td></tr>";
+          return '<tr><td><span class="cell-flex">' + prodThumbHTML(l.name, "thumb-xs") + "<span>" + esc(l.name) + '</span></span></td><td class="num">' + fmt(l.q) + (l.unit ? " " + esc(l.unit) : "") + '</td><td class="num">' + money(l.u) + '</td><td class="num">' + money(l.total) + "</td></tr>";
         })) +
       kv("পণ্যের মোট", money(rd.subtotal)) +
       (rd.discount ? kv(t("discount"), "−" + money(rd.discount)) : "") +
@@ -1516,7 +2569,10 @@
       (kind === "p" ? rd.costs.map(function (c) { return kv(c.n, money(c.a)); }).join("") : "") +
       (rd.retV ? kv("রিটার্ন", "−" + money(rd.retV)) : "") +
       '<div class="kv"><span><b>সর্বমোট</b></span><b>' + money(rd.grandTotal) + "</b></div>" +
-      (rd.payment ? kv("পরিশোধিত", money(rd.payment.paid)) + kv(t("due"), money(Math.abs(rd.payment.due))) : "") +
+      (rd.payment ? kv("পরিশোধিত", money(rd.payment.paid)) +
+        (rd.payment.courierSettled > 0.004 ? kv("কুরিয়ার থেকে প্রাপ্তি", money(rd.payment.courierSettled)) : "") +
+        kv(t("due"), money(Math.abs(rd.payment.due))) +
+        (rd.payment.stuck > 0.004 ? kv("কুরিয়ারের কাছে আটকে আছে", money(rd.payment.stuck)) : "") : "") +
       ((settings().receipt || {}).footerText ? "<p>" + esc(settings().receipt.footerText) + "</p>" : "") +
       "</div>";
   }
@@ -1535,11 +2591,12 @@
       (o.ph && feat("sms") ? '<button class="btn ghost" id="invSms" type="button">SMS</button>' : "") +
       "</div>" +
       '<div class="acts noprint">' +
+      (kind === "s" && canSettleDelivery() && H.deliveryBillState(D(), o).outstanding > 0.004 ? '<button class="btn accent" id="invSettle" type="button">🚚 টাকা পেলাম</button>' : "") +
       (canW && Math.abs(due) > 0.004 ? '<button class="btn accent" id="invPay" type="button">' + (kind === "s" ? t("receiveMoney") : t("payMoney")) + "</button>" : "") +
       (can("ret", 2) ? '<button class="btn ghost" id="invRet" type="button">↩ ' + t("returnBtn") + "</button>" : "") +
       '<button class="btn ghost" id="invBack" type="button">' + t("back") + "</button></div>";
     $("#invPdf", el).onclick = function () { pdfDownload(o.no, invoiceLines(kind, o), o.no + ".pdf"); };
-    $("#invPrint", el).onclick = function () { printHTML(invoicePaperHTML(kind, o)); };
+    $("#invPrint", el).onclick = function () { printHTML(invoicePaperHTML(kind, o), { title: o.no, linesFn: function () { return invoiceLines(kind, o); }, filename: o.no + ".pdf" }); };
     var sh = $("#invShare", el);
     if (sh) sh.onclick = function () { pdfShare(o.no, invoiceLines(kind, o), o.no + ".pdf", o.no + " — " + (o.who || "")); };
     var wa = $("#invWa", el);
@@ -1556,6 +2613,7 @@
       root.location.href = "sms:" + H.phoneIntl(o.ph) + "?body=" + encodeURIComponent(txt);
     };
     var pay = $("#invPay", el); if (pay) pay.onclick = function () { paymentDialog(kind, o); };
+    var stl2 = $("#invSettle", el); if (stl2) stl2.onclick = function () { deliverySettleDialog(o); };
     var ret = $("#invRet", el); if (ret) ret.onclick = function () { returnDialog(kind, o); };
     $("#invBack", el).onclick = function () { back(); };
   });
@@ -1568,6 +2626,7 @@
       ["reportPL", "📈", t("profitLoss"), "আয়, ব্যয় ও নিট লাভ"],
       ["reportPosition", "🏦", t("position"), "সম্পদ, দেনা ও নিট সম্পদ"],
       ["reportSales", "🧾", t("salesReport"), "ইনভয়েজভিত্তিক আয়-ব্যয়"],
+      ["deliveryAccounts", "🚚", "ডেলিভারি হিসাব", "কুরিয়ারে আটকে থাকা টাকা"],
       ["reportPurchases", "🛒", t("purchaseReport"), "ক্রয়ের ইনভয়েজ ও বকেয়া"],
       ["reportProducts", "🏆", t("productProfit"), "কোন পণ্যে কত লাভ"],
       ["reportStock", "📦", t("stockReport"), "স্টক ও মূল্যায়ন"]
@@ -1600,16 +2659,27 @@
     lines.push({ l: "বর্তমান স্টকের মূল্য (তথ্য)", r: money(pl.stockVal) });
     return lines;
   }
-  function plHTML(pl) {
+  function plHTML(pl, key) {
     var rows = plLines(pl).filter(function (l) { return typeof l === "object" && !l.sep; }).map(function (l) {
       return "<tr" + (l.bold ? ' class="total"' : "") + "><td>" + esc(l.l) + '</td><td class="num">' + esc(l.r) + "</td></tr>";
     });
-    return '<div class="paper"><h2>' + t("profitLoss") + "</h2><p>" + esc(H.shopInfo(D()).name) + "</p>" +
-      tableHTML([{ t: "খাত" }, { t: t("amount"), num: true }], rows) + "</div>";
+    return paperWrap(t("profitLoss"), rangeSub(key),
+      tableHTML([{ t: "খাত" }, { t: t("amount"), num: true }], rows));
   }
-  function renderPLInto(el, title) {
-    var pl = H.profitLoss(D(), App.range.from, App.range.to, { branchId: branchId() });
-    var mc = H.monthlyComparison(D(), App.range.from, App.range.to, { branchId: branchId() });
+  function linesXlsx(title, lines, filename, key) {
+    var out = [[{ v: title, bold: true }], [{ v: rangeSub(key) }], []];
+    (lines || []).forEach(function (l) {
+      if (typeof l === "string") { out.push([l]); return; }
+      if (l.sep) { out.push([]); return; }
+      if (l.cols) { out.push(l.cols.map(function (c) { return l.bold ? { v: c.t, bold: true } : c.t; })); return; }
+      out.push([l.bold ? { v: l.l, bold: true } : l.l, l.bold ? { v: l.r, bold: true } : l.r]);
+    });
+    return { filename: filename, sheets: [{ name: title.slice(0, 28), rows: out, widths: [42, 20, 20, 20, 20] }] };
+  }
+  function renderPLInto(el, key) {
+    var r = getRange(key);
+    var pl = H.profitLoss(D(), r.from, r.to, { branchId: branchId() });
+    var mc = H.monthlyComparison(D(), r.from, r.to, { branchId: branchId() });
     el.querySelector("#repBody").innerHTML =
       '<div class="card">' + plHTML(pl).replace('class="paper"', 'class="paper" style="border:0;padding:0"') + "</div>" +
       '<div class="card"><h3>মাসভিত্তিক তুলনা</h3>' +
@@ -1621,16 +2691,18 @@
     return pl;
   }
   screen("reportRange", "rangeReport", function (el) {
-    el.innerHTML = rangeBar("rr") + '<div id="repBody"></div>' + reportActions(t("rangeReport"));
-    var pl = renderPLInto(el);
-    bindRange(el, "rr", function () { pl = renderPLInto(el); });
-    bindReportActions(el, t("rangeReport"), function () { return plLines(pl); }, function () { return plHTML(pl); }, "range-report.pdf");
+    el.innerHTML = rangeBar("rr") + '<div id="repBody"></div>' + reportActions(t("rangeReport"), null, null, null, true);
+    var pl = renderPLInto(el, "rr");
+    bindRange(el, "rr", function () { pl = renderPLInto(el, "rr"); });
+    bindReportActions(el, t("rangeReport"), function () { return plLines(pl); }, function () { return plHTML(pl, "rr"); }, "range-report.pdf",
+      function () { return linesXlsx(t("rangeReport"), plLines(pl), "range-report.xlsx", "rr"); });
   });
   screen("reportPL", "profitLoss", function (el) {
-    el.innerHTML = rangeBar("pl") + '<div id="repBody"></div>' + reportActions(t("profitLoss"));
-    var pl = renderPLInto(el);
-    bindRange(el, "pl", function () { pl = renderPLInto(el); });
-    bindReportActions(el, t("profitLoss"), function () { return plLines(pl); }, function () { return plHTML(pl); }, "profit-loss.pdf");
+    el.innerHTML = rangeBar("pl") + '<div id="repBody"></div>' + reportActions(t("profitLoss"), null, null, null, true);
+    var pl = renderPLInto(el, "pl");
+    bindRange(el, "pl", function () { pl = renderPLInto(el, "pl"); });
+    bindReportActions(el, t("profitLoss"), function () { return plLines(pl); }, function () { return plHTML(pl, "pl"); }, "profit-loss.pdf",
+      function () { return linesXlsx(t("profitLoss"), plLines(pl), "profit-loss.xlsx", "pl"); });
   });
   screen("reportPosition", "position", function (el) {
     var pos = H.businessPosition(D(), null, { branchId: branchId() });
@@ -1652,19 +2724,20 @@
         { l: "সঞ্চিত লাভ/ক্ষতি", r: money(pos.result), bold: true }
       ]);
     function html() {
-      return '<div class="paper"><h2>' + t("position") + "</h2><p>" + esc(H.shopInfo(D()).name) + " • " + esc(pos.asOf) + "</p>" +
+      return paperWrap(t("position"), "তারিখ: " + pos.asOf,
         tableHTML([{ t: "খাত" }, { t: t("amount"), num: true }], lines.filter(function (l) { return !l.sep; }).map(function (l) {
           return "<tr" + (l.bold ? ' class="total"' : "") + "><td>" + esc(l.l) + '</td><td class="num">' + esc(l.r) + "</td></tr>";
-        })) + "</div>";
+        })));
     }
-    el.innerHTML = '<div class="card">' + html().replace('class="paper"', 'class="paper" style="border:0;padding:0"') + "</div>" + reportActions(t("position"));
-    bindReportActions(el, t("position"), function () { return lines; }, html, "business-position.pdf");
+    el.innerHTML = '<div class="card">' + html().replace('class="paper"', 'class="paper" style="border:0;padding:0"') + "</div>" + reportActions(t("position"), null, null, null, true);
+    bindReportActions(el, t("position"), function () { return lines; }, html, "business-position.pdf",
+      function () { return linesXlsx(t("position"), lines, "business-position.xlsx"); });
   });
   screen("reportCashflow", "cashflow", function (el) {
-    el.innerHTML = rangeBar("cf") + '<div id="repBody"></div>' + reportActions(t("cashflow"));
+    el.innerHTML = rangeBar("cf") + '<div id="repBody"></div>' + reportActions(t("cashflow"), null, null, null, true);
     var cf = null;
     function draw() {
-      cf = H.cashFlow(D(), App.range.from, App.range.to, { branchId: branchId() });
+      var rCf = getRange("cf"); cf = H.cashFlow(D(), rCf.from, rCf.to, { branchId: branchId() });
       el.querySelector("#repBody").innerHTML =
         '<div class="grid2"><div class="stat"><div class="lb">মোট জমা</div><div class="vl">' + money(cf.totalIn) + '</div></div>' +
         '<div class="stat"><div class="lb">মোট খরচ</div><div class="vl">' + money(cf.totalOut) + '</div></div>' +
@@ -1674,7 +2747,7 @@
         tableHTML([{ t: "ধরন" }, { t: "জমা", num: true }, { t: "খরচ", num: true }, { t: "নিট", num: true }],
           (cf.byKind || []).map(function (k) {
             return "<tr><td>" + esc(k.label) + '</td><td class="num">' + money(k.in) + '</td><td class="num">' + money(k.out) + '</td><td class="num">' + money(k.net) + "</td></tr>";
-          })) + "</div>" +
+          }), '<tr class="total"><td>মোট</td><td class="num">' + money(cf.totalIn) + '</td><td class="num">' + money(cf.totalOut) + '</td><td class="num">' + money(cf.net) + "</td></tr>") + "</div>" +
         '<div class="card"><h3>মাধ্যম অনুযায়ী</h3>' +
         tableHTML([{ t: t("medium") }, { t: "শুরু", num: true }, { t: "জমা", num: true }, { t: "খরচ", num: true }, { t: "শেষ", num: true }],
           (cf.byMedium || []).map(function (m) {
@@ -1687,24 +2760,50 @@
     }
     draw();
     bindRange(el, "cf", draw);
-    bindReportActions(el, t("cashflow"), function () {
-      var lines = [{ l: "মোট জমা", r: money(cf.totalIn) }, { l: "মোট খরচ", r: money(cf.totalOut) }, { l: "নিট", r: money(cf.net), bold: true }, { l: "শেষ জের", r: money(cf.closing), bold: true }, { sep: true }];
-      (cf.byKind || []).forEach(function (k) { lines.push({ l: k.label, r: money(k.net) }); });
+    function cfLines() {
+      var lines = [{ l: "শুরুর জের", r: money(cf.opening) }, { l: "মোট জমা", r: money(cf.totalIn) }, { l: "মোট খরচ", r: money(cf.totalOut) }, { l: "নিট", r: money(cf.net), bold: true }, { l: "শেষ জের", r: money(cf.closing), bold: true }, { sep: true },
+        { cols: [{ t: "ধরন", w: 0.4 }, { t: "জমা", w: 0.2, align: "right" }, { t: "খরচ", w: 0.2, align: "right" }, { t: "নিট", w: 0.2, align: "right" }], bold: true }];
+      (cf.byKind || []).forEach(function (k) { lines.push({ cols: [{ t: k.label, w: 0.4 }, { t: money(k.in), w: 0.2, align: "right" }, { t: money(k.out), w: 0.2, align: "right" }, { t: money(k.net), w: 0.2, align: "right" }] }); });
+      lines.push({ sep: true });
+      lines.push({ cols: [{ t: "মাধ্যম", w: 0.28 }, { t: "শুরু", w: 0.18, align: "right" }, { t: "জমা", w: 0.18, align: "right" }, { t: "খরচ", w: 0.18, align: "right" }, { t: "শেষ", w: 0.18, align: "right" }], bold: true });
+      (cf.byMedium || []).forEach(function (m) { lines.push({ cols: [{ t: m.medium, w: 0.28 }, { t: money(m.opening), w: 0.18, align: "right" }, { t: money(m.in), w: 0.18, align: "right" }, { t: money(m.out), w: 0.18, align: "right" }, { t: money(m.closing), w: 0.18, align: "right" }] }); });
       return lines;
-    }, function () { return '<div class="paper"><h2>' + t("cashflow") + "</h2>" + kv("মোট জমা", money(cf.totalIn)) + kv("মোট খরচ", money(cf.totalOut)) + kv("শেষ জের", money(cf.closing)) + "</div>"; }, "cashflow.pdf");
+    }
+    function cfPaper() {
+      return paperWrap(t("cashflow"), rangeSub("cf"),
+        tableHTML([{ t: "খাত" }, { t: t("amount"), num: true }], [
+          "<tr><td>শুরুর জের</td><td class=\"num\">" + money(cf.opening) + "</td></tr>",
+          "<tr><td>মোট জমা</td><td class=\"num\">" + money(cf.totalIn) + "</td></tr>",
+          "<tr><td>মোট খরচ</td><td class=\"num\">" + money(cf.totalOut) + "</td></tr>",
+          "<tr class=\"total\"><td>নিট</td><td class=\"num\">" + money(cf.net) + "</td></tr>",
+          "<tr class=\"total\"><td>শেষ জের</td><td class=\"num\">" + money(cf.closing) + "</td></tr>"
+        ]) +
+        "<h3>ধরন অনুযায়ী</h3>" +
+        tableHTML([{ t: "ধরন" }, { t: "জমা", num: true }, { t: "খরচ", num: true }, { t: "নিট", num: true }],
+          (cf.byKind || []).map(function (k) { return "<tr><td>" + esc(k.label) + '</td><td class="num">' + money(k.in) + '</td><td class="num">' + money(k.out) + '</td><td class="num">' + money(k.net) + "</td></tr>"; }),
+          '<tr class="total"><td>মোট</td><td class="num">' + money(cf.totalIn) + '</td><td class="num">' + money(cf.totalOut) + '</td><td class="num">' + money(cf.net) + "</td></tr>") +
+        "<h3>মাধ্যম অনুযায়ী</h3>" +
+        tableHTML([{ t: t("medium") }, { t: "শুরু", num: true }, { t: "জমা", num: true }, { t: "খরচ", num: true }, { t: "শেষ", num: true }],
+          (cf.byMedium || []).map(function (m) { return "<tr><td>" + esc(m.medium) + '</td><td class="num">' + money(m.opening) + '</td><td class="num">' + money(m.in) + '</td><td class="num">' + money(m.out) + '</td><td class="num">' + money(m.closing) + "</td></tr>"; })) +
+        "<h3>কার্যক্রম অনুযায়ী</h3>" +
+        kv("পরিচালন (বিক্রি/ক্রয়/খরচ)", money(cf.operating.net)) + kv("বিনিয়োগ (সম্পদ)", money(cf.investing.net)) + kv("অর্থায়ন (ঋণ/বিনিয়োগ)", money(cf.financing.net)));
+    }
+    bindReportActions(el, t("cashflow"), cfLines, cfPaper, "cashflow.pdf",
+      function () { return linesXlsx(t("cashflow"), cfLines(), "cashflow.xlsx", "cf"); });
   });
   screen("reportProducts", "productProfit", function (el) {
-    el.innerHTML = rangeBar("pp") + '<div id="repBody"></div>' + reportActions(t("productProfit"));
+    el.innerHTML = rangeBar("pp") + '<div id="repBody"></div>' + reportActions(t("productProfit"), null, null, null, true);
     var rows = [];
     function draw() {
-      rows = H.productProfit(D(), App.range.from, App.range.to, { branchId: branchId() });
-      var top = H.topProducts(D(), App.range.from, App.range.to, { by: "rq", limit: 10, branchId: branchId() });
+      var rPp = getRange("pp"); rows = H.productProfit(D(), rPp.from, rPp.to, { branchId: branchId() });
+      var top = H.topProducts(D(), rPp.from, rPp.to, { by: "rq", limit: 10, branchId: branchId() });
       el.querySelector("#repBody").innerHTML =
         '<div class="card"><h3>পণ্যভিত্তিক লাভ</h3>' +
         tableHTML([{ t: t("productsHead") }, { t: "বিক্রি", num: true }, { t: "আয়", num: true }, { t: "ক্রয়মূল্য", num: true }, { t: "লাভ", num: true }, { t: "মার্জিন", num: true }],
           rows.map(function (r) {
-            return "<tr><td>" + esc(r.name) + '</td><td class="num">' + fmt(r.rq) + '</td><td class="num">' + money(r.rv) + '</td><td class="num">' + money(r.cogs) + '</td><td class="num">' + money(r.gp) + '</td><td class="num">' + fmt(r.margin) + "%</td></tr>";
-          })) + "</div>" +
+            return '<tr><td><span class="cell-flex">' + prodThumbHTML(r.name, "thumb-xs") + "<span>" + esc(r.name) + '</span></span></td><td class="num">' + fmt(r.rq) + '</td><td class="num">' + money(r.rv) + '</td><td class="num">' + money(r.cogs) + '</td><td class="num">' + money(r.gp) + '</td><td class="num">' + fmt(r.margin) + "%</td></tr>";
+          }),
+          '<tr class="total"><td>মোট</td><td class="num">' + fmt(rows.reduce(function (a, r) { return a + num(r.rq); }, 0)) + '</td><td class="num">' + money(rows.reduce(function (a, r) { return a + num(r.rv); }, 0)) + '</td><td class="num">' + money(rows.reduce(function (a, r) { return a + num(r.cogs); }, 0)) + '</td><td class="num">' + money(rows.reduce(function (a, r) { return a + num(r.gp); }, 0)) + '</td><td class="num"></td></tr>') + "</div>" +
         '<div class="card"><h3>সবচেয়ে বেশি বিক্রিত</h3>' +
         tableHTML([{ t: "#" }, { t: t("productsHead") }, { t: "বিক্রি", num: true }, { t: "লাভ", num: true }],
           top.map(function (r, i) {
@@ -1713,24 +2812,53 @@
     }
     draw();
     bindRange(el, "pp", draw);
-    bindReportActions(el, t("productProfit"), function () {
-      return rows.map(function (r) { return { l: r.name + " ×" + fmt(r.rq), r: money(r.gp) }; });
-    }, function () { return '<div class="paper"><h2>' + t("productProfit") + "</h2>" + rows.map(function (r) { return kv(r.name, money(r.gp)); }).join("") + "</div>"; }, "product-profit.pdf");
+    function ppLines() {
+      var lines = [{ cols: [{ t: "পণ্য", w: 0.34 }, { t: "বিক্রি", w: 0.12, align: "right" }, { t: "আয়", w: 0.18, align: "right" }, { t: "ক্রয়মূল্য", w: 0.18, align: "right" }, { t: "লাভ", w: 0.18, align: "right" }], bold: true }];
+      rows.forEach(function (r) { lines.push({ cols: [{ t: r.name, w: 0.34 }, { t: fmt(r.rq), w: 0.12, align: "right" }, { t: money(r.rv), w: 0.18, align: "right" }, { t: money(r.cogs), w: 0.18, align: "right" }, { t: money(r.gp), w: 0.18, align: "right" }] }); });
+      lines.push({ sep: true });
+      lines.push({ l: "মোট লাভ", r: money(rows.reduce(function (a, r) { return a + num(r.gp); }, 0)), bold: true });
+      return lines;
+    }
+    function ppPaper() {
+      return paperWrap(t("productProfit"), rangeSub("pp"),
+        tableHTML([{ t: t("productsHead") }, { t: "বিক্রি", num: true }, { t: "আয়", num: true }, { t: "ক্রয়মূল্য", num: true }, { t: "লাভ", num: true }, { t: "মার্জিন", num: true }],
+          rows.map(function (r) { return '<tr><td><span class="cell-flex">' + prodThumbHTML(r.name, "thumb-xs") + "<span>" + esc(r.name) + '</span></span></td><td class="num">' + fmt(r.rq) + '</td><td class="num">' + money(r.rv) + '</td><td class="num">' + money(r.cogs) + '</td><td class="num">' + money(r.gp) + '</td><td class="num">' + fmt(r.margin) + "%</td></tr>"; }),
+          '<tr class="total"><td>মোট</td><td class="num">' + fmt(rows.reduce(function (a, r) { return a + num(r.rq); }, 0)) + '</td><td class="num">' + money(rows.reduce(function (a, r) { return a + num(r.rv); }, 0)) + '</td><td class="num">' + money(rows.reduce(function (a, r) { return a + num(r.cogs); }, 0)) + '</td><td class="num">' + money(rows.reduce(function (a, r) { return a + num(r.gp); }, 0)) + '</td><td class="num"></td></tr>'));
+    }
+    bindReportActions(el, t("productProfit"), ppLines, ppPaper, "product-profit.pdf", function () {
+      var out = [[{ v: t("productProfit"), bold: true }], [{ v: rangeSub("pp") }], [],
+        [{ v: "পণ্য", bold: true }, { v: "বিক্রি", bold: true }, { v: "আয়", bold: true }, { v: "ক্রয়মূল্য", bold: true }, { v: "লাভ", bold: true }, { v: "মার্জিন %", bold: true }]];
+      rows.forEach(function (r) { out.push([r.name, num(r.rq), num(r.rv), num(r.cogs), num(r.gp), num(r.margin)]); });
+      out.push([{ v: "মোট", bold: true }, { v: rows.reduce(function (a, r) { return a + num(r.rq); }, 0), bold: true }, { v: rows.reduce(function (a, r) { return a + num(r.rv); }, 0), bold: true }, { v: rows.reduce(function (a, r) { return a + num(r.cogs); }, 0), bold: true }, { v: rows.reduce(function (a, r) { return a + num(r.gp); }, 0), bold: true }, ""]);
+      return { filename: "product-profit.xlsx", sheets: [{ name: "পণ্যভিত্তিক লাভ", rows: out, widths: [34, 12, 16, 16, 16, 12] }] };
+    });
   });
   screen("reportSales", "salesReport", function (el) {
-    el.innerHTML = rangeBar("sr") + '<div id="repBody"></div>' + reportActions(t("salesReport"));
+    el.innerHTML = rangeBar("sr") +
+      '<label>ডেলিভারির ধরন<select id="srDelivery"><option value="">সব ধরন</option>' +
+      H.deliveryOptionsOf(D()).map(function (o) { return '<option value="' + esc(o.id) + '">' + esc(o.label) + "</option>"; }).join("") +
+      '<option value="__none">ধরন ছাড়া (পুরনো)</option></select></label>' +
+      '<div id="repBody"></div>' + reportActions(t("salesReport"), null, null, null, true);
     var sr = null, pl = null;
     function draw() {
-      sr = H.saleReport(D(), App.range.from, App.range.to, { branchId: branchId() });
-      pl = H.profitLoss(D(), App.range.from, App.range.to, { branchId: branchId() });
+      var rSr = getRange("sr");
+      var dsel = val(el, "#srDelivery");
+      sr = H.saleReport(D(), rSr.from, rSr.to, { branchId: branchId(), deliveryMethod: dsel || undefined });
+      pl = H.profitLoss(D(), rSr.from, rSr.to, { branchId: branchId() });
       var srets = (pl.returns || []).filter(function (r) { return r.k === "s"; });
       el.querySelector("#repBody").innerHTML =
         '<div class="card"><h3>বিক্রয় ইনভয়েজভিত্তিক আয়-ব্যয়</h3>' +
-        tableHTML([{ t: "নম্বর" }, { t: t("date") }, { t: "ক্রেতা" }, { t: "আয়", num: true }, { t: "ব্যয়", num: true }, { t: "লাভ", num: true }],
+        tableHTML([{ t: "নম্বর" }, { t: t("date") }, { t: "ক্রেতা" }, { t: "ডেলিভারি" }, { t: "আয়", num: true }, { t: "ব্যয়", num: true }, { t: "লাভ", num: true }],
           (sr.rows || []).map(function (r) {
-            return '<tr data-inv="' + r.id + '"><td>' + esc(r.no) + "</td><td>" + esc(r.d) + "</td><td>" + esc(r.who) + '</td><td class="num">' + money(r.income + (r.dlv || 0)) + '</td><td class="num">' + money(r.totalCost) + '</td><td class="num">' + money(r.profit) + "</td></tr>";
+            return '<tr data-inv="' + r.id + '"><td>' + esc(r.no) + "</td><td>" + esc(r.d) + "</td><td>" + esc(r.who) + "</td><td>" + esc(r.deliveryText) + '</td><td class="num">' + money(r.income + (r.dlv || 0)) + '</td><td class="num">' + money(r.totalCost) + '</td><td class="num">' + money(r.profit) + "</td></tr>";
           }),
-          '<tr class="total"><td colspan="3">' + t("total") + '</td><td class="num">' + money(sr.rev) + '</td><td class="num">' + money(sr.cogs + sr.sc) + '</td><td class="num">' + money(sr.profit) + "</td></tr>") + "</div>" +
+          '<tr class="total"><td colspan="4">' + t("total") + '</td><td class="num">' + money(sr.rev) + '</td><td class="num">' + money(sr.cogs + sr.sc) + '</td><td class="num">' + money(sr.profit) + "</td></tr>") + "</div>" +
+        '<div class="card"><h3>ডেলিভারি অনুযায়ী মোট</h3>' +
+        tableHTML([{ t: "কুরিয়ার/ডেলিভারি ম্যান" }, { t: "বিল", num: true }, { t: "মোট বিক্রি", num: true }, { t: "ডেলিভারি চার্জ", num: true }, { t: "লাভ", num: true }, { t: "আটকে আছে", num: true }, { t: "পেয়েছি", num: true }],
+          (sr.byDelivery || []).map(function (g) {
+            return "<tr><td>" + esc(g.label) + '</td><td class="num">' + fmt(g.count) + '</td><td class="num">' + money(g.amount) + '</td><td class="num">' + money(g.dlv) + '</td><td class="num">' + money(g.profit) + '</td><td class="num">' + money(g.stuck) + '</td><td class="num">' + money(g.settled) + "</td></tr>";
+          }),
+          '<tr class="total"><td>মোট</td><td class="num">' + fmt((sr.byDelivery || []).reduce(function (a, g) { return a + g.count; }, 0)) + '</td><td class="num">' + money((sr.byDelivery || []).reduce(function (a, g) { return a + g.amount; }, 0)) + '</td><td class="num">' + money((sr.byDelivery || []).reduce(function (a, g) { return a + g.dlv; }, 0)) + '</td><td class="num">' + money(sr.profit) + '</td><td class="num">' + money((sr.byDelivery || []).reduce(function (a, g) { return a + g.stuck; }, 0)) + '</td><td class="num">' + money((sr.byDelivery || []).reduce(function (a, g) { return a + g.settled; }, 0)) + "</td></tr>") + "</div>" +
         (srets.length ? '<div class="card"><h3>বিক্রয় রিটার্ন রিপোর্ট</h3>' +
           tableHTML([{ t: "নম্বর" }, { t: t("date") }, { t: "ক্রেতা" }, { t: "মূল্য", num: true }],
             srets.map(function (r) {
@@ -1740,15 +2868,44 @@
     }
     draw();
     bindRange(el, "sr", draw);
-    bindReportActions(el, t("salesReport"), function () {
-      return (sr.rows || []).map(function (r) { return { l: r.no + " " + r.who, r: money(r.profit) }; });
-    }, function () { return '<div class="paper"><h2>' + t("salesReport") + "</h2>" + (sr.rows || []).map(function (r) { return kv(r.no + " " + r.who, money(r.profit)); }).join("") + "</div>"; }, "sales-report.pdf");
+    $("#srDelivery", el).addEventListener("change", draw);
+    function srLines() {
+      var lines = [{ cols: [{ t: "নম্বর", w: 0.14 }, { t: "তারিখ", w: 0.12 }, { t: "ক্রেতা", w: 0.22 }, { t: "ডেলিভারি", w: 0.18 }, { t: "আয়", w: 0.12, align: "right" }, { t: "ব্যয়", w: 0.11, align: "right" }, { t: "লাভ", w: 0.11, align: "right" }], bold: true }];
+      (sr.rows || []).forEach(function (r) { lines.push({ cols: [{ t: r.no, w: 0.14 }, { t: r.d, w: 0.12 }, { t: r.who, w: 0.22 }, { t: r.deliveryText, w: 0.18 }, { t: money(r.income + (r.dlv || 0)), w: 0.12, align: "right" }, { t: money(r.totalCost), w: 0.11, align: "right" }, { t: money(r.profit), w: 0.11, align: "right" }] }); });
+      lines.push({ sep: true });
+      lines.push({ l: "মোট — আয় " + money(sr.rev) + " • ব্যয় " + money(sr.cogs + sr.sc), r: money(sr.profit), bold: true });
+      lines.push({ sep: true });
+      lines.push({ l: "ডেলিভারি অনুযায়ী মোট", r: "", bold: true });
+      (sr.byDelivery || []).forEach(function (g) {
+        lines.push({ l: g.label + " (" + fmt(g.count) + "টি বিল)", r: money(g.amount) });
+        lines.push({ l: "  আটকে আছে / পেয়েছি", r: money(g.stuck) + " / " + money(g.settled) });
+      });
+      return lines;
+    }
+    function srPaper() {
+      return paperWrap(t("salesReport"), rangeSub("sr"),
+        tableHTML([{ t: "নম্বর" }, { t: t("date") }, { t: "ক্রেতা" }, { t: "ডেলিভারি" }, { t: "আয়", num: true }, { t: "ব্যয়", num: true }, { t: "লাভ", num: true }],
+          (sr.rows || []).map(function (r) { return "<tr><td>" + esc(r.no) + "</td><td>" + esc(r.d) + "</td><td>" + esc(r.who) + "</td><td>" + esc(r.deliveryText) + '</td><td class="num">' + money(r.income + (r.dlv || 0)) + '</td><td class="num">' + money(r.totalCost) + '</td><td class="num">' + money(r.profit) + "</td></tr>"; }),
+          '<tr class="total"><td colspan="4">' + t("total") + '</td><td class="num">' + money(sr.rev) + '</td><td class="num">' + money(sr.cogs + sr.sc) + '</td><td class="num">' + money(sr.profit) + "</td></tr>") +
+        "<h3>ডেলিভারি অনুযায়ী মোট</h3>" +
+        tableHTML([{ t: "কুরিয়ার/ডেলিভারি ম্যান" }, { t: "বিল", num: true }, { t: "মোট বিক্রি", num: true }, { t: "ডেলিভারি চার্জ", num: true }, { t: "লাভ", num: true }, { t: "আটকে আছে", num: true }, { t: "পেয়েছি", num: true }],
+          (sr.byDelivery || []).map(function (g) { return "<tr><td>" + esc(g.label) + '</td><td class="num">' + fmt(g.count) + '</td><td class="num">' + money(g.amount) + '</td><td class="num">' + money(g.dlv) + '</td><td class="num">' + money(g.profit) + '</td><td class="num">' + money(g.stuck) + '</td><td class="num">' + money(g.settled) + "</td></tr>"; })));
+    }
+    bindReportActions(el, t("salesReport"), srLines, srPaper, "sales-report.pdf", function () {
+      var out = [[{ v: t("salesReport"), bold: true }], [{ v: rangeSub("sr") }], [],
+        [{ v: "নম্বর", bold: true }, { v: "তারিখ", bold: true }, { v: "ক্রেতা", bold: true }, { v: "ডেলিভারির ধরন", bold: true }, { v: "আয়", bold: true }, { v: "ব্যয়", bold: true }, { v: "লাভ", bold: true }, { v: "আটকে আছে", bold: true }, { v: "কুরিয়ার থেকে পেয়েছি", bold: true }]];
+      (sr.rows || []).forEach(function (r) { out.push([r.no, r.d, r.who, r.deliveryText, num(r.income) + num(r.dlv), num(r.totalCost), num(r.profit), num(r.stuck), num(r.courierSettled)]); });
+      out.push([{ v: "মোট", bold: true }, "", "", "", { v: num(sr.rev), bold: true }, { v: num(sr.cogs) + num(sr.sc), bold: true }, { v: num(sr.profit), bold: true }, { v: (sr.byDelivery || []).reduce(function (a, g) { return a + g.stuck; }, 0), bold: true }, { v: (sr.byDelivery || []).reduce(function (a, g) { return a + g.settled; }, 0), bold: true }]);
+      out.push([], [{ v: "ডেলিভারি অনুযায়ী মোট", bold: true }], [{ v: "কুরিয়ার/ডেলিভারি ম্যান", bold: true }, { v: "বিল", bold: true }, { v: "মোট বিক্রি", bold: true }, { v: "ডেলিভারি চার্জ", bold: true }, { v: "লাভ", bold: true }, { v: "আটকে আছে", bold: true }, { v: "পেয়েছি", bold: true }]);
+      (sr.byDelivery || []).forEach(function (g) { out.push([g.label, g.count, num(g.amount), num(g.dlv), num(g.profit), num(g.stuck), num(g.settled)]); });
+      return { filename: "sales-report.xlsx", sheets: [{ name: "বিক্রয় রিপোর্ট", rows: out, widths: [16, 14, 26, 22, 16, 16, 16, 14, 16] }] };
+    });
   });
   screen("reportPurchases", "purchaseReport", function (el) {
-    el.innerHTML = rangeBar("pr") + '<div id="repBody"></div>' + reportActions(t("purchaseReport"));
+    el.innerHTML = rangeBar("pr") + '<div id="repBody"></div>' + reportActions(t("purchaseReport"), null, null, null, true);
     var pr = null;
     function draw() {
-      pr = H.purchaseReport(D(), App.range.from, App.range.to, { branchId: branchId() });
+      var rPr = getRange("pr"); pr = H.purchaseReport(D(), rPr.from, rPr.to, { branchId: branchId() });
       el.querySelector("#repBody").innerHTML =
         '<div class="grid2"><div class="stat"><div class="lb">মোট ক্রয়</div><div class="vl">' + money(pr.total) + '</div><div class="sub">' + fmt(pr.count) + 'টি ইনভয়েজ</div></div>' +
         '<div class="stat"><div class="lb">পরিশোধিত</div><div class="vl">' + money(pr.paid) + '</div></div>' +
@@ -1769,21 +2926,171 @@
     }
     draw();
     bindRange(el, "pr", draw);
-    bindReportActions(el, t("purchaseReport"), function () {
-      var lines = [{ l: "মোট ক্রয়", r: money(pr.total), bold: true }, { l: "পরিশোধিত", r: money(pr.paid) }, { l: "বকেয়া", r: money(pr.due), bold: true }, { sep: true }];
-      (pr.rows || []).forEach(function (r) { lines.push({ l: r.no + " " + r.who, r: money(r.total) }); });
+    function prLines() {
+      var lines = [{ l: "মোট ক্রয় (" + fmt(pr.count) + "টি)", r: money(pr.total), bold: true }, { l: "পরিশোধিত", r: money(pr.paid) }, { l: "বকেয়া", r: money(pr.due), bold: true }, { l: "ক্রয় রিটার্ন", r: money(pr.returnsTotal) }, { sep: true },
+        { cols: [{ t: "নম্বর", w: 0.15 }, { t: "তারিখ", w: 0.13 }, { t: "সরবরাহকারী", w: 0.24 }, { t: "মোট", w: 0.16, align: "right" }, { t: "পরিশোধিত", w: 0.16, align: "right" }, { t: "বকেয়া", w: 0.16, align: "right" }], bold: true }];
+      (pr.rows || []).forEach(function (r) { lines.push({ cols: [{ t: r.no, w: 0.15 }, { t: r.d, w: 0.13 }, { t: r.who, w: 0.24 }, { t: money(r.total), w: 0.16, align: "right" }, { t: money(r.paid), w: 0.16, align: "right" }, { t: money(r.due), w: 0.16, align: "right" }] }); });
       return lines;
-    }, function () {
-      return '<div class="paper"><h2>' + t("purchaseReport") + "</h2><p>" + esc(H.shopInfo(D()).name) + "</p>" +
-        tableHTML([{ t: "নম্বর" }, { t: t("date") }, { t: "সরবরাহকারী" }, { t: t("total"), num: true }, { t: t("paid"), num: true }, { t: t("due"), num: true }],
-          (pr.rows || []).map(function (r) { return "<tr><td>" + esc(r.no) + "</td><td>" + esc(r.d) + "</td><td>" + esc(r.who) + '</td><td class="num">' + money(r.total) + '</td><td class="num">' + money(r.paid) + '</td><td class="num">' + money(r.due) + "</td></tr>"; })) + "</div>";
-    }, "purchase-report.pdf");
+    }
+    function prPaper() {
+      return paperWrap(t("purchaseReport"), rangeSub("pr"),
+        tableHTML([{ t: "নম্বর" }, { t: t("date") }, { t: "সরবরাহকারী" }, { t: "পণ্য", num: true }, { t: "খরচ", num: true }, { t: t("total"), num: true }, { t: t("paid"), num: true }, { t: t("due"), num: true }],
+          (pr.rows || []).map(function (r) { return "<tr><td>" + esc(r.no) + "</td><td>" + esc(r.d) + "</td><td>" + esc(r.who) + '</td><td class="num">' + money(r.items) + '</td><td class="num">' + money(r.costs) + '</td><td class="num">' + money(r.total) + '</td><td class="num">' + money(r.paid) + '</td><td class="num">' + money(r.due) + "</td></tr>"; }),
+          '<tr class="total"><td colspan="3">' + t("total") + '</td><td class="num">' + money(pr.items) + '</td><td class="num">' + money(pr.costs) + '</td><td class="num">' + money(pr.total) + '</td><td class="num">' + money(pr.paid) + '</td><td class="num">' + money(pr.due) + "</td></tr>"));
+    }
+    bindReportActions(el, t("purchaseReport"), prLines, prPaper, "purchase-report.pdf", function () {
+      var out = [[{ v: t("purchaseReport"), bold: true }], [{ v: rangeSub("pr") }], [],
+        [{ v: "নম্বর", bold: true }, { v: "তারিখ", bold: true }, { v: "সরবরাহকারী", bold: true }, { v: "পণ্য", bold: true }, { v: "খরচ", bold: true }, { v: "মোট", bold: true }, { v: "পরিশোধিত", bold: true }, { v: "বকেয়া", bold: true }]];
+      (pr.rows || []).forEach(function (r) { out.push([r.no, r.d, r.who, num(r.items), num(r.costs), num(r.total), num(r.paid), num(r.due)]); });
+      out.push([{ v: "মোট", bold: true }, "", "", { v: num(pr.items), bold: true }, { v: num(pr.costs), bold: true }, { v: num(pr.total), bold: true }, { v: num(pr.paid), bold: true }, { v: num(pr.due), bold: true }]);
+      return { filename: "purchase-report.xlsx", sheets: [{ name: "ক্রয় রিপোর্ট", rows: out, widths: [16, 14, 26, 14, 14, 14, 14, 14] }] };
+    });
   });
   screen("reportStock", "stockReport", function (el) { go("stock", {}, true); });
 
+  /* ================= ডেলিভারি হিসাব (v1.0.10) =================
+   * ক্রেতার বকেয়া ক্রেতার কাছেই থাকে; এই পেজ একই বকেয়ার কুরিয়ারভিত্তিক
+   * দৃশ্য (দ্বিগুণ গণনা নেই)। "টাকা পেলাম" বিল ধরে ধরে মেলে। */
+  screen("deliveryAccounts", "deliveryAccounts", function (el) {
+    if (!canViewDelivery()) { el.innerHTML = '<div class="alert bad">ডেলিভারি হিসাব দেখার অনুমতি নেই।</div>'; return; }
+    var da = H.deliveryAccounts(D(), { branchId: branchId() });
+    el.innerHTML =
+      '<div class="grid2"><div class="stat accent"><div class="lb">মোট আটকে আছে</div><div class="vl">' + money(da.totalStuck) + '</div><div class="sub">' + fmt(da.totalPendingCount) + 'টি বিল</div></div>' +
+      '<div class="stat"><div class="lb">মোট পেয়েছি</div><div class="vl">' + money(da.totalSettled) + '</div><div class="sub">কুরিয়ার/ডেলিভারি ম্যান থেকে</div></div></div>' +
+      '<p class="small muted">ক্রেতার বকেয়া ক্রেতার হিসাবেই আছে — এখানে শুধু দেখা যাচ্ছে কোন কুরিয়ার/ডেলিভারি ম্যানের কাছে কত টাকা আটকে আছে। টাকা পেলে বিল ধরে "টাকা পেলাম" দিলে ওই বিলের বকেয়া মিলবে।</p>' +
+      (da.accounts.length ? da.accounts.map(function (a) {
+        return '<div class="list-item" data-dacct="' + esc(a.key) + '"><div class="grow">' +
+          '<div class="t1">🚚 ' + esc(a.label) + '</div>' +
+          '<div class="t2">' + esc(a.subtitle || "") + " • আটকে থাকা বিল " + fmt(a.pendingCount) + "টি • পেয়েছি " + money(a.settledAmount) + "</div></div>" +
+          (a.pendingAmount > 0.004 ? '<span class="badge warn">আটকে ' + money(a.pendingAmount) + "</span>" : '<span class="badge ok">মেলানো</span>') +
+          "</div>";
+      }).join("") : '<p class="empty">কুরিয়ারের কোনো বিল নেই। বিক্রয় ইনভয়েজে ডেলিভারির ধরন বাছলেই বিল এখানে আসবে।</p>');
+    $all("[data-dacct]", el).forEach(function (n) {
+      n.onclick = function () { go("deliveryAccount", { key: n.getAttribute("data-dacct") }); };
+    });
+  });
+  screen("deliveryAccount", function (p) {
+    var a = p && p.key ? H.deliveryAccountDetail(D(), p.key, { branchId: branchId() }) : null;
+    return a ? "🚚 " + a.label : "ডেলিভারি হিসাব";
+  }, function (el, params) {
+    if (!canViewDelivery()) { el.innerHTML = '<div class="alert bad">ডেলিভারি হিসাব দেখার অনুমতি নেই।</div>'; return; }
+    var acct = H.deliveryAccountDetail(D(), params.key, { branchId: branchId() });
+    if (!acct) { el.innerHTML = '<div class="alert bad">ডেলিভারি হিসাব পাওয়া যায়নি।</div>'; return; }
+    var canSettle = canSettleDelivery();
+    var canDelSettle = canSettle && (flag("del") || isOwner());
+    function settleMini(list) {
+      if (!list || !list.length) return "";
+      return '<div class="small muted">' + list.map(function (x) {
+        return "পেয়েছি " + money(x.amount) + " (" + esc(x.d) + ", " + esc(x.medium) + ")";
+      }).join("<br>") + "</div>";
+    }
+    el.innerHTML =
+      '<div class="grid2"><div class="stat accent"><div class="lb">আটকে আছে</div><div class="vl">' + money(acct.pendingAmount) + '</div><div class="sub">' + fmt(acct.pendingCount) + 'টি বিল</div></div>' +
+      '<div class="stat"><div class="lb">মোট পেয়েছি</div><div class="vl">' + money(acct.settledAmount) + '</div><div class="sub">' + esc(acct.subtitle || "") + "</div></div></div>" +
+      (canSettle && acct.pendingAmount > 0.004 ? '<button class="btn block accent" id="daLump" type="button">🚚 একসাথে টাকা পেলাম</button>' : "") +
+      '<div class="card"><h3>আটকে থাকা বিল</h3>' +
+      (acct.pending.length ? acct.pending.map(function (b) {
+        return '<div class="list-item" data-dbill="' + esc(b.saleId) + '"><div class="grow">' +
+          '<div class="t1">' + esc(b.no) + " — " + esc(b.who || "—") + "</div>" +
+          '<div class="t2">' + esc(b.d) + (b.ph ? " • " + esc(b.ph) : "") + " • বিলের মোট " + money(b.total) +
+          (b.courierSettled > 0.004 ? " • পেয়েছি " + money(b.courierSettled) : "") + "</div>" + settleMini(b.settlements) + "</div>" +
+          '<span class="badge warn">বাকি ' + money(b.outstanding) + "</span>" +
+          (canSettle ? '<button type="button" class="btn sm accent" data-dsettle="' + esc(b.saleId) + '">টাকা পেলাম</button>' : "") +
+          "</div>";
+      }).join("") : '<p class="empty">আটকে থাকা বিল নেই 🎉</p>') + "</div>" +
+      '<div class="card"><h3>মেলানো বিল</h3>' +
+      (acct.settledBills.length ? acct.settledBills.map(function (b) {
+        return '<div class="list-item" data-dbill="' + esc(b.saleId) + '"><div class="grow">' +
+          '<div class="t1">' + esc(b.no) + " — " + esc(b.who || "—") + "</div>" +
+          '<div class="t2">বিল ' + esc(b.d) + " • পেয়েছি " + money(b.settledAmount) + " (" + esc(b.lastDate) + ", " + esc(b.lastMedium) + ")" +
+          (b.refundDue > 0.004 ? ' • <span class="bad">ফেরত দিতে হবে ' + money(b.refundDue) + "</span>" : "") + "</div>" + settleMini(b.settlements) + "</div>" +
+          '<span class="badge ok">মেলানো ✔</span></div>';
+      }).join("") : '<p class="empty">মেলানো বিল নেই।</p>') + "</div>" +
+      '<div class="card"><h3>প্রাপ্তির ইতিহাস</h3>' +
+      (acct.settlements.length ? acct.settlements.map(function (x) {
+        return '<div class="list-item"><div class="grow"><div class="t1">' + esc(x.no || "") + " — " + money(x.amount) + "</div>" +
+          '<div class="t2">' + esc(x.d) + " • " + esc(x.medium) + (x.note ? " • " + esc(x.note) : "") + "</div></div>" +
+          (canDelSettle ? '<button type="button" class="btn sm danger" data-dsettle-del="' + esc(x.id) + '">মুছুন</button>' : "") + "</div>";
+      }).join("") : '<p class="empty">প্রাপ্তির এন্ট্রি নেই।</p>') + "</div>" +
+      reportActions("ডেলিভারি হিসাব — " + acct.label, null, null, null, true);
+    var lump = $("#daLump", el);
+    if (lump) lump.onclick = function () { deliveryLumpDialog(acct); };
+    $all("[data-dbill]", el).forEach(function (n) {
+      n.onclick = function () { invoiceDetail("s", n.getAttribute("data-dbill")); };
+    });
+    $all("[data-dsettle]", el).forEach(function (b) {
+      b.onclick = function (e) {
+        e.stopPropagation();
+        var sale = (D().s || []).find(function (s) { return s.id === b.getAttribute("data-dsettle"); });
+        if (sale) deliverySettleDialog(sale);
+      };
+    });
+    $all("[data-dsettle-del]", el).forEach(function (b) {
+      b.onclick = function () {
+        confirmDlg("এই প্রাপ্তির এন্ট্রি মুছবেন? বিলের বকেয়া আবার ফিরে আসবে এবং ক্যাশ থেকে টাকা কমবে।").then(function (ok) {
+          if (!ok) return;
+          S.del("dsettle", b.getAttribute("data-dsettle-del")).then(function (res) {
+            if (showResult(res, "প্রাপ্তি মুছে ফেলা হয়েছে")) rerender();
+          });
+        });
+      };
+    });
+    function daLines() {
+      var lines = [
+        { l: "কুরিয়ার/ডেলিভারি ম্যান", r: acct.label, bold: true },
+        { l: "মোট আটকে আছে (" + fmt(acct.pendingCount) + "টি বিল)", r: money(acct.pendingAmount), bold: true },
+        { l: "মোট পেয়েছি", r: money(acct.settledAmount) },
+        { sep: true },
+        { l: "আটকে থাকা বিল", r: "", bold: true },
+        { cols: [{ t: "বিল", w: 0.16 }, { t: "তারিখ", w: 0.14 }, { t: "ক্রেতা", w: 0.28 }, { t: "মোট", w: 0.14, align: "right" }, { t: "পেয়েছি", w: 0.14, align: "right" }, { t: "বাকি", w: 0.14, align: "right" }], bold: true }
+      ];
+      acct.pending.forEach(function (b) {
+        lines.push({ cols: [{ t: b.no, w: 0.16 }, { t: b.d, w: 0.14 }, { t: b.who || "—", w: 0.28 }, { t: money(b.total), w: 0.14, align: "right" }, { t: money(b.courierSettled), w: 0.14, align: "right" }, { t: money(b.outstanding), w: 0.14, align: "right" }] });
+      });
+      lines.push({ sep: true });
+      lines.push({ l: "মেলানো বিল", r: "", bold: true });
+      acct.settledBills.forEach(function (b) {
+        lines.push({ cols: [{ t: b.no, w: 0.16 }, { t: b.lastDate, w: 0.14 }, { t: b.who || "—", w: 0.28 }, { t: money(b.total), w: 0.14, align: "right" }, { t: money(b.settledAmount), w: 0.14, align: "right" }, { t: b.lastMedium, w: 0.14, align: "right" }] });
+      });
+      lines.push({ sep: true });
+      lines.push({ l: "প্রাপ্তির ইতিহাস", r: "", bold: true });
+      acct.settlements.forEach(function (x) {
+        lines.push({ l: (x.no || "") + " — " + x.d + " (" + x.medium + ")", r: money(x.amount) });
+      });
+      return lines;
+    }
+    function daPaper() {
+      return paperWrap("ডেলিভারি হিসাব — " + acct.label, "তারিখ: " + today(),
+        kv("মোট আটকে আছে", money(acct.pendingAmount)) + kv("মোট পেয়েছি", money(acct.settledAmount)) +
+        "<h3>আটকে থাকা বিল</h3>" +
+        tableHTML([{ t: "বিল" }, { t: t("date") }, { t: "ক্রেতা" }, { t: t("total"), num: true }, { t: "পেয়েছি", num: true }, { t: "বাকি", num: true }],
+          acct.pending.map(function (b) { return "<tr><td>" + esc(b.no) + "</td><td>" + esc(b.d) + "</td><td>" + esc(b.who || "—") + '</td><td class="num">' + money(b.total) + '</td><td class="num">' + money(b.courierSettled) + '</td><td class="num">' + money(b.outstanding) + "</td></tr>"; }),
+          '<tr class="total"><td colspan="5">মোট আটকে আছে</td><td class="num">' + money(acct.pendingAmount) + "</td></tr>") +
+        "<h3>মেলানো বিল</h3>" +
+        tableHTML([{ t: "বিল" }, { t: "প্রাপ্তির তারিখ" }, { t: "ক্রেতা" }, { t: t("total"), num: true }, { t: "পেয়েছি", num: true }, { t: t("medium") }],
+          acct.settledBills.map(function (b) { return "<tr><td>" + esc(b.no) + "</td><td>" + esc(b.lastDate) + "</td><td>" + esc(b.who || "—") + '</td><td class="num">' + money(b.total) + '</td><td class="num">' + money(b.settledAmount) + "</td><td>" + esc(b.lastMedium) + "</td></tr>"; })) +
+        "<h3>প্রাপ্তির ইতিহাস</h3>" +
+        tableHTML([{ t: "বিল" }, { t: t("date") }, { t: t("medium") }, { t: t("amount"), num: true }],
+          acct.settlements.map(function (x) { return "<tr><td>" + esc(x.no || "") + "</td><td>" + esc(x.d) + "</td><td>" + esc(x.medium) + '</td><td class="num">' + money(x.amount) + "</td></tr>"; }),
+          '<tr class="total"><td colspan="3">মোট পেয়েছি</td><td class="num">' + money(acct.settledAmount) + "</td></tr>"));
+    }
+    bindReportActions(el, "ডেলিভারি হিসাব — " + acct.label, daLines, daPaper, "delivery-statement.pdf", function () {
+      var out = [[{ v: "ডেলিভারি হিসাব — " + acct.label, bold: true }], [{ v: "তারিখ: " + today() }], [],
+        [{ v: "আটকে থাকা বিল", bold: true }], [{ v: "বিল", bold: true }, { v: "তারিখ", bold: true }, { v: "ক্রেতা", bold: true }, { v: "মোট", bold: true }, { v: "পেয়েছি", bold: true }, { v: "বাকি", bold: true }]];
+      acct.pending.forEach(function (b) { out.push([b.no, b.d, b.who || "", num(b.total), num(b.courierSettled), num(b.outstanding)]); });
+      out.push([{ v: "মোট আটকে আছে", bold: true }, "", "", "", "", { v: num(acct.pendingAmount), bold: true }]);
+      out.push([], [{ v: "মেলানো বিল", bold: true }], [{ v: "বিল", bold: true }, { v: "প্রাপ্তির তারিখ", bold: true }, { v: "ক্রেতা", bold: true }, { v: "মোট", bold: true }, { v: "পেয়েছি", bold: true }, { v: "মাধ্যম", bold: true }]);
+      acct.settledBills.forEach(function (b) { out.push([b.no, b.lastDate, b.who || "", num(b.total), num(b.settledAmount), b.lastMedium]); });
+      out.push([], [{ v: "প্রাপ্তির ইতিহাস", bold: true }], [{ v: "বিল", bold: true }, { v: "তারিখ", bold: true }, { v: "মাধ্যম", bold: true }, { v: "টাকা", bold: true }]);
+      acct.settlements.forEach(function (x) { out.push([x.no || "", x.d, x.medium, num(x.amount)]); });
+      out.push([{ v: "মোট পেয়েছি", bold: true }, "", "", { v: num(acct.settledAmount), bold: true }]);
+      return { filename: "delivery-statement.xlsx", sheets: [{ name: "ডেলিভারি হিসাব", rows: out, widths: [16, 14, 26, 14, 14, 14] }] };
+    });
+  });
+
   /* ================= আরো ================= */
-  function moreGroups() {
-    return [
+  screen("more", "more", function (el) {
+    var groups = [
       ["পণ্য ও স্টক", [
         ["products", "📦", t("products"), "ছবি, বারকোড, মেয়াদসহ", can("stock", 1)],
         ["stock", "📊", t("stockReport"), "স্টক ও মূল্যায়ন", can("stock", 1)],
@@ -1795,6 +3102,7 @@
         ["fixed", "📌", t("fixed"), "মাসিক নির্ধারিত খরচ", can("expense", 1)],
         ["returns", "↩", t("returns"), "ক্রয়/বিক্রয় রিটার্ন", can("ret", 1)],
         ["money", "💰", t("money"), "জমা, উত্তোলন, পাওনা-দেনা", can("money", 1)],
+        ["deliveryAccounts", "🚚", "ডেলিভারি হিসাব", "কুরিয়ারে আটকে থাকা টাকা", canViewDelivery()],
         ["cashbook", "📖", t("cashbook"), "দিনের টাকার হিসাব", can("money", 1)],
         ["wallets", "📱", t("wallets"), "bKash / Nagad / ব্যাংক", can("money", 1)],
         ["bankRecon", "🏦", t("bankRecon"), "স্টেটমেন্ট মেলানো", feat("bankRecon") && can("money", 1)],
@@ -1828,9 +3136,6 @@
         ["settings", "⚙", t("settings"), "ফিচার, ভাষা, লক, রোল", true]
       ]]
     ];
-  }
-  screen("more", "more", function (el) {
-    var groups = moreGroups();
     el.innerHTML = groups.map(function (g) {
       var items = g[1].filter(function (it) { return it[4]; });
       if (!items.length) return "";
@@ -1874,17 +3179,27 @@
       '<label>' + t("numStyle") + '<select id="setNum"><option value="en-IN"' + (st.numLocale !== "bn-BD" ? " selected" : "") + '>ইংরেজি (1, 2, 3)</option><option value="bn-BD"' + (st.numLocale === "bn-BD" ? " selected" : "") + ">বাংলা (১, ২, ৩)</option></select></label>" +
       '<label>' + t("theme") + '<select id="setTheme"><option value="light"' + (st.theme === "light" ? " selected" : "") + ">" + t("light") + '</option><option value="dark"' + (st.theme === "dark" ? " selected" : "") + ">" + t("dark") + '</option><option value="system"' + (st.theme === "system" || !st.theme ? " selected" : "") + ">" + t("system") + "</option></select></label>" +
       '<label>' + t("receiptType") + '<select id="setReceipt"><option value="a4"' + ((st.receipt || {}).type !== "small" ? " selected" : "") + ">" + t("bigInvoice") + '</option><option value="small"' + ((st.receipt || {}).type === "small" ? " selected" : "") + ">" + t("smallReceipt") + "</option></select></label>" +
+      '<label>ছোট রসিদের কাগজ<select id="setPaperWidth"><option value="80"' + (String((st.receipt || {}).paperWidth || "80") !== "58" ? " selected" : "") + '>80mm প্রিন্টার</option><option value="58"' + (String((st.receipt || {}).paperWidth || "80") === "58" ? " selected" : "") + ">58mm প্রিন্টার</option></select></label>" +
+      '<label>বারকোড লেবেলের মাপ<select id="setLabelSize">' +
+      [["50x30", "50×30 mm"], ["40x30", "40×30 mm"], ["38x25", "38×25 mm"]].map(function (o) {
+        return '<option value="' + o[0] + '"' + (String(st.labelSize || "50x30") === o[0] ? " selected" : "") + ">" + o[1] + "</option>";
+      }).join("") + "</select></label>" +
+      '<label>লেবেল ছাপার ধরন<select id="setLabelMode">' +
+      '<option value="printer"' + (String(st.labelMode || "printer") !== "a4" ? " selected" : "") + ">লেবেল প্রিন্টার (প্রতি পেজে ১টা)</option>" +
+      '<option value="a4"' + (String(st.labelMode || "printer") === "a4" ? " selected" : "") + ">A4 কাগজে (কেটে লাগানো)</option>" +
+      "</select></label>" +
       '<label>রসিদের নিচের লেখা<input id="setReceiptFoot" value="' + esc((st.receipt || {}).footerText || "") + '"></label>' +
       '<button class="btn block" id="setSave1" type="button">' + t("save") + "</button></div>" +
       '<div class="card"><h3>🔒 ' + t("pinTitle") + "</h3>" +
-      '<p class="small muted">' + (lock.enabled ? "PIN লক চালু আছে।" : "PIN লক বন্ধ আছে। ফিঙ্গারপ্রিন্ট প্লাগইন এই বিল্ডে নেই — PIN-ই লক।") + "</p>" +
+      '<p class="small muted">' + (lock.enabled ? "PIN লক চালু আছে।" : "PIN লক বন্ধ আছে।") + "</p>" +
       '<label>নতুন PIN (৪–৮ অঙ্ক)<input id="setPin" inputmode="numeric" type="password"></label>' +
       '<div class="acts"><button class="btn" id="setPinGo" type="button">PIN বসান</button>' +
-      (lock.enabled ? '<button class="btn danger" id="setPinOff" type="button">PIN বন্ধ করুন</button>' : "") + "</div></div>" +
+      (lock.enabled ? '<button class="btn danger" id="setPinOff" type="button">PIN বন্ধ করুন</button>' : "") + "</div>" +
+      (lock.enabled ? '<div class="switch-row"><div class="grow">ফিঙ্গারপ্রিন্ট দিয়ে খুলুন</div><label class="switch"><input type="checkbox" id="setBio"' + (lock.biometric ? " checked" : "") + '><span class="tr"></span></label></div><p class="small muted" id="setBioNote"></p>' : "") + "</div>" +
       '<div class="card"><h3>🔔 নোটিফিকেশন ও ব্যাকআপ</h3>' +
       '<div class="switch-row"><div class="grow">দিনের সারসংক্ষেপ নোটিফিকেশন</div><label class="switch"><input type="checkbox" id="setDsOn"' + (ds.on !== false ? " checked" : "") + '><span class="tr"></span></label></div>' +
       '<label>সারসংক্ষেপের সময়<input type="time" id="setDsTime" value="' + esc(ds.time || "21:00") + '"></label>' +
-      '<div class="switch-row"><div class="grow">প্রতিদিন অটো ব্যাকআপ</div><label class="switch"><input type="checkbox" id="setAbOn"' + (ab.on ? " checked" : "") + '><span class="tr"></span></label></div>' +
+      '<div class="switch-row"><div class="grow">প্রতিদিন অটো ব্যাকআপ (ফোনে সেভ)</div><label class="switch"><input type="checkbox" id="setAbOn"' + (ab.on ? " checked" : "") + '><span class="tr"></span></label></div>' +
       '<label>মেয়াদ সতর্কতা (দিন আগে)<input type="number" id="setExpDays" min="1" value="' + esc(st.expiryWarnDays || 30) + '"></label>' +
       '<button class="btn block" id="setSave2" type="button">' + t("save") + "</button></div>" +
       (N.isNative && N.isNative() ? "" : '<div class="alert info">💻 আপনি ওয়েবসাইট (PC) থেকে ব্যবহার করছেন। নোটিফিকেশন (বকেয়া রিমাইন্ডার ও দিনের সারসংক্ষেপ) শুধু ফোন অ্যাপে আসে — ওয়েবসাইটে বকেয়া রিমাইন্ডার পেজে তালিকা দেখা যাবে। অটো ব্যাকআপ চালু থাকলে ফাইলটি ডাউনলোড হবে। বারকোড স্ক্যানে ওয়েবক্যামেরা থাকলে চলবে; না থাকলে নম্বর হাতে লিখুন। বাকি সব কাজ এখানেই হবে, ডাটা ফোনের সাথে সিঙ্ক হয়।</div>') +
@@ -1893,9 +3208,14 @@
       '<label>API key (থাকলে)<input id="setWebKey" value="' + esc(wa.key || "") + '"></label>' +
       '<button class="btn block" id="setSave3" type="button">' + t("save") + "</button></div>" +
       (feat("multiUser") ? '<div class="card"><h3>👥 ' + t("users") + '</h3><button class="btn block ghost" id="setUsers" type="button">' + t("users") + "</button></div>" : "") +
+      '<div class="card"><h3>🚚 ডেলিভারির ধরন</h3>' +
+      '<p class="small muted">বিক্রয় ইনভয়েজে কোন কোন ধরনে ডেলিভারি হয় তা এখান থেকে বদলান। "COD আটকে থাকবে" চালু থাকলে ওই ধরনের বিলের বকেয়া ডেলিভারি হিসাবে আটকে থাকা হিসেবে দেখা যাবে। কোনো ধরন মুছলেও পুরনো ইনভয়েজে নাম ঠিকই থাকবে।</p>' +
+      '<div id="dlvOptList"></div>' +
+      (owner ? '<button class="btn block" id="addDlvOpt" type="button">＋ নতুন ধরন</button>' +
+        '<button class="btn block accent" id="svDlvOpt" type="button">ডেলিভারির ধরন সংরক্ষণ করুন</button>' : '<p class="small muted">শুধু মালিক ডেলিভারির ধরন বদলাতে পারেন।</p>') + "</div>" +
       '<div class="card"><h3>🏪 ' + t("shopInfo") + '</h3><button class="btn block ghost" id="setShop" type="button">' + t("shopInfo") + "</button>" +
       (S.MULTI ? '<div class="acts"><button class="btn danger" id="setOut" type="button">' + t("logout") + "</button></div>" : "") + "</div>" +
-      '<p class="small muted" style="text-align:center">' + t("appName") + " • " + t("version") + (N.isNative && N.isNative() ? " 1.0.5</p>" : " 1.0.5 (PC ওয়েব)</p>");
+      '<p class="small muted" style="text-align:center">' + t("appName") + " • " + t("version") + (N.isNative && N.isNative() ? " 1.0.11</p>" : " 1.0.10 (PC ওয়েব)</p>");
     $all("[data-feat]", el).forEach(function (inp) {
       inp.onchange = function () {
         var k = inp.getAttribute("data-feat");
@@ -1910,7 +3230,8 @@
     $("#setSave1", el).onclick = function () {
       S.updateSettings({
         lang: val(el, "#setLang"), numLocale: val(el, "#setNum"), theme: val(el, "#setTheme"),
-        receipt: { type: val(el, "#setReceipt"), footerText: val(el, "#setReceiptFoot") }
+        receipt: { type: val(el, "#setReceipt"), footerText: val(el, "#setReceiptFoot"), paperWidth: val(el, "#setPaperWidth") || "80" },
+        labelSize: val(el, "#setLabelSize") || "50x30", labelMode: val(el, "#setLabelMode") || "printer"
       }).then(function () { applyTheme(); toast(t("saved")); rerender(); });
     };
     $("#setPinGo", el).onclick = function () {
@@ -1921,6 +3242,24 @@
     };
     var off = $("#setPinOff", el);
     if (off) off.onclick = function () { S.clearPin().then(function () { toast("PIN বন্ধ হয়েছে"); rerender(); }); };
+    var bio = $("#setBio", el);
+    if (bio) {
+      N.biometricAvailable().then(function (av) {
+        var note = $("#setBioNote", el);
+        if (!av && note) note.textContent = "এই ফোনে ফিঙ্গারপ্রিন্ট পাওয়া যাচ্ছে না (ফোনের সেটিংসে ফিঙ্গারপ্রিন্ট যোগ করা থাকতে হবে)।";
+        if (!av) bio.disabled = true;
+      });
+      bio.onchange = function () {
+        if (bio.checked) {
+          N.biometricAuth("ফিঙ্গারপ্রিন্ট চালু করতে নিশ্চিত করুন").then(function (r) {
+            if (r.ok) S.updateSettings({ appLock: { biometric: true } }).then(function () { toast("ফিঙ্গারপ্রিন্ট চালু হয়েছে ✔"); });
+            else { bio.checked = false; toast("ফিঙ্গারপ্রিন্ট মেলেনি — চালু হয়নি", true); }
+          });
+        } else {
+          S.updateSettings({ appLock: { biometric: false } }).then(function () { toast("ফিঙ্গারপ্রিন্ট বন্ধ হয়েছে"); });
+        }
+      };
+    }
     $("#setSave2", el).onclick = function () {
       S.updateSettings({
         daySummary: { on: $("#setDsOn", el).checked, time: val(el, "#setDsTime") || "21:00" },
@@ -1933,6 +3272,42 @@
         .then(function () { toast(t("saved")); });
     };
     var u = $("#setUsers", el); if (u) u.onclick = function () { go("users", {}); };
+    /* ডেলিভারির ধরনের তালিকা (v1.0.10) */
+    var dlvState = H.deliveryOptionsOf(D()).map(function (o) { return { id: o.id, label: o.label, needsName: !!o.needsName, cod: o.cod !== false }; });
+    function drawDlvOpts() {
+      var host = $("#dlvOptList", el);
+      if (!host) return;
+      host.innerHTML = dlvState.map(function (o, i) {
+        return '<div class="card" style="margin:8px 0;padding:10px">' +
+          '<label>ধরনের নাম<input data-dlv-label="' + i + '" value="' + esc(o.label) + '"' + (owner ? "" : " disabled") + "></label>" +
+          '<div class="switch-row"><div class="grow">নাম লিখতে হবে (ডেলিভারি ম্যানের মতো)</div><label class="switch"><input type="checkbox" data-dlv-name="' + i + '"' + (o.needsName ? " checked" : "") + (owner ? "" : " disabled") + '><span class="tr"></span></label></div>' +
+          '<div class="switch-row"><div class="grow">COD টাকা আটকে থাকবে (ডেলিভারি হিসাবে)</div><label class="switch"><input type="checkbox" data-dlv-cod="' + i + '"' + (o.cod ? " checked" : "") + (owner ? "" : " disabled") + '><span class="tr"></span></label></div>' +
+          (owner ? '<button type="button" class="btn sm danger" data-dlv-del="' + i + '">মুছুন</button>' : "") +
+          "</div>";
+      }).join("") || '<p class="empty">কোনো ধরন নেই — অন্তত একটা ধরন থাকতেই হবে।</p>';
+      $all("[data-dlv-label]", host).forEach(function (inp) { inp.oninput = function () { dlvState[Number(inp.getAttribute("data-dlv-label"))].label = inp.value; }; });
+      $all("[data-dlv-name]", host).forEach(function (inp) { inp.onchange = function () { dlvState[Number(inp.getAttribute("data-dlv-name"))].needsName = inp.checked; }; });
+      $all("[data-dlv-cod]", host).forEach(function (inp) { inp.onchange = function () { dlvState[Number(inp.getAttribute("data-dlv-cod"))].cod = inp.checked; }; });
+      $all("[data-dlv-del]", host).forEach(function (b) {
+        b.onclick = function () {
+          if (dlvState.length <= 1) { toast("অন্তত একটা ধরন থাকতেই হবে", true); return; }
+          dlvState.splice(Number(b.getAttribute("data-dlv-del")), 1);
+          drawDlvOpts();
+        };
+      });
+    }
+    drawDlvOpts();
+    var addDlv = $("#addDlvOpt", el);
+    if (addDlv) addDlv.onclick = function () { dlvState.push({ id: "", label: "", needsName: false, cod: true }); drawDlvOpts(); };
+    var svDlv = $("#svDlvOpt", el);
+    if (svDlv) svDlv.onclick = function () {
+      S.saveDeliveryOptions(dlvState).then(function (res) {
+        if (showResult(res, "ডেলিভারির ধরন সংরক্ষিত হয়েছে ✔")) {
+          dlvState = H.deliveryOptionsOf(D()).map(function (o) { return { id: o.id, label: o.label, needsName: !!o.needsName, cod: o.cod !== false }; });
+          drawDlvOpts();
+        }
+      });
+    };
     $("#setShop", el).onclick = function () { go("shopInfo", {}); };
     var out = $("#setOut", el);
     if (out) out.onclick = function () { S.signOut().then(function () { App.unlocked = false; }); };
@@ -2084,15 +3459,6 @@
       }
     } catch (e) {}
     $("#backBtn").onclick = handleBack;
-    var rb = $("#refreshBtn");
-    if (rb) rb.onclick = function () {
-      rb.disabled = true;
-      S.refreshFromCloud().then(function (r) {
-        rb.disabled = false;
-        if (r && r.ok) { rerender(); toast(t("refreshed")); }
-        else toast((r && r.error) || t("failed"), true);
-      }).catch(function () { rb.disabled = false; toast(t("failed"), true); });
-    };
     $("#themeBtn").onclick = function () {
       var cur = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
       S.updateSettings({ theme: cur }).then(function () { applyTheme(); rerender(); });
@@ -2161,7 +3527,7 @@
     if (S.MULTI) {
       gateLoading();
       S.initFirebase({ onOfferMigrate: function (offer) {
-        confirmDlg("এই ডিভাইসে আগের " + fmt(offer.count) + "টি রেকর্ড আছে। ক্লাউডে তুলবেন?").then(function (ok) {
+        confirmDlg("এই ফোনে আগের " + fmt(offer.count) + "টি রেকর্ড আছে। ক্লাউডে তুলবেন?").then(function (ok) {
           if (ok) S.migrateLocal(offer.data).then(function (r) { toast(r.ok ? "তোলা হয়েছে ✔" : "তোলা হয়নি", !r.ok); });
         });
       } }).then(function (r) {
@@ -2177,13 +3543,23 @@
     can: can, flag: flag, feat: feat, isOwner: isOwner, branchId: branchId, writeBranch: writeBranch,
     $: $, $all: $all, val: val, numVal: numVal, toast: toast, showResult: showResult,
     confirmDlg: confirmDlg, openModal: openModal, closeModal: closeModal,
-    rangeBar: rangeBar, bindRange: bindRange, tableHTML: tableHTML, kv: kv,
+    closeAllModals: closeAllModals, modalOpen: modalOpen, modalDepth: modalDepth,
+    rangeBar: rangeBar, bindRange: bindRange, getRange: getRange, setRange: setRange,
+    tableHTML: tableHTML, kv: kv,
+    stockStateOf: stockStateOf, stockBadgeHTML: stockBadgeHTML,
+    backupStatus: backupStatus, markBackupDone: markBackupDone,
+    wrapLabelHTML: wrapLabelHTML, buildPrintDoc: buildPrintDoc,
+    printLabels: printLabels, labelPrintOpts: labelPrintOpts, labelCssFor: labelCssFor, labelPageInfo: labelPageInfo, labelSizeOf: labelSizeOf,
+    showBarcodeAssignSummary: showBarcodeAssignSummary,
     go: go, back: back, rerender: rerender, screen: screen,
     mediumOptions: mediumOptions, branchOptions: branchOptions, headOptions: headOptions,
     invoiceDetail: invoiceDetail, paymentDialog: paymentDialog, returnDialog: returnDialog,
     invoiceListHTML: invoiceListHTML, bindInvList: bindInvList,
     pdfDownload: pdfDownload, pdfShare: pdfShare, printHTML: printHTML,
     reportActions: reportActions, bindReportActions: bindReportActions,
+    paperHeaderHTML: paperHeaderHTML, paperWrap: paperWrap, rangeSub: rangeSub,
+    thumbHTML: thumbHTML, prodThumbHTML: prodThumbHTML, batchLinesHTML: batchLinesHTML,
+    xlsxDownload: xlsxDownload, linesXlsx: linesXlsx,
     scanBarcode: scanBarcode, openProductByBarcode: openProductByBarcode,
     partyPickerHTML: partyPickerHTML, bindPartyPicker: bindPartyPicker,
     bindSuggest: bindSuggest, bindProductSuggest: bindProductSuggest, hideAllSuggests: hideAllSuggests,

@@ -301,7 +301,10 @@
     return (D.history || []).slice().sort(function (a, b) { return String(b.ts || "").localeCompare(String(a.ts || "")); });
   }
 
-  /* ---------------- মোছা (cascadeসহ) ---------------- */
+  /* ---------------- মোছা (cascadeসহ) ----------------
+   * v1.0.7: মাস লক H.deleteRecord-এ যাচাই হয় — মূল রেকর্ড বা cascade-এর
+   * (পরিশোধ/রিটার্ন) যেকোনোটি লক করা মাসে পড়লে {ok:false, code:"month-locked",
+   * error} ফেরত আসে, কিছুই মোছা হয় না। */
   function del(kind, id, opts) {
     opts = opts || {};
     var record = (D[kind] || []).find(function (x) { return x.id === id; });
@@ -497,13 +500,36 @@
     var v = H.validateEntry(D, entry, { user: currentUser() });
     return v.ok ? v : fail(v);
   }
+  /* v1.0.7: একই মোবাইলে অন্য নামে পক্ষ তৈরি আটকানো — মোবাইল আগের পক্ষের সঙ্গে
+   * মিললে (নাম আলাদা) হিসাব আগের পক্ষেই যোগ হয় (বকেয়া দুই লেজারে ভাগ হয় না);
+   * ফলাফলে dup-mobile সতর্কতা যায় যাতে UI জানাতে পারে। আলাদা পক্ষই চাইলে
+   * input.forceParty=true পাঠাতে হবে। */
+  function dupMobileReuse(kind, who, ph, force) {
+    if (force || !ph || !H.nm(who || "")) return null;
+    var ex = H.partyByMobile(D, ph, kind);
+    if (!ex || H.nk(ex.name) === H.nk(who)) return null;
+    /* এই নামের পক্ষই যদি ওই মোবাইলে আগে থেকে থাকে (force করে তৈরি আলাদা পক্ষ),
+     * তাহলে সেটাই উদ্দিষ্ট পক্ষ — অন্য পক্ষে সরানো হবে না */
+    var target = H.normPhone(ph), nkWho = H.nk(who);
+    var sameNameExists =
+      (D.parties || []).some(function (p) { return H.nk(p.name) === nkWho && H.normPhone(p.ph) === target; }) ||
+      (D[kind] || []).some(function (o) { return H.nk(o.who || "") === nkWho && H.normPhone(o.ph) === target; }) ||
+      (D.khata || []).some(function (e) { return e.k === kind && H.nk(e.who || "") === nkWho && H.normPhone(e.ph) === target; });
+    return sameNameExists ? null : ex;
+  }
+  function dupMobileWarning(kind, ex) {
+    return { code: "dup-mobile", msg: "এই মোবাইল নম্বরে আগের " + (kind === "p" ? "সরবরাহকারী" : "ক্রেতা") + " «" + ex.name + "» আছেন — হিসাব সেই পক্ষেই যোগ হয়েছে।", existing: ex };
+  }
+  function withPartyWarning(warnings, warn) { return warn ? (warnings || []).concat([warn]) : (warnings || []); }
   function addPurchase(input) {
+    var dupEx = dupMobileReuse("p", input.who, input.ph, input.forceParty);
+    if (dupEx) input = Object.assign({}, input, { who: dupEx.name });
     var v = validateOrFail(Object.assign({ kind: "p" }, input));
     if (!v.ok) return Promise.resolve(v);
     var built = H.buildPurchase(D, input, { code: myCode() });
     return syncRecords([{ k: "p", record: built.invoice }].concat(built.txs.map(function (t) { return { k: "t", record: t }; })))
       .then(function () { return logCreate("p", built.invoice); })
-      .then(function () { emit("change", { op: "addPurchase" }); return { ok: true, warnings: v.warnings, invoice: built.invoice, txs: built.txs }; });
+      .then(function () { emit("change", { op: "addPurchase" }); return { ok: true, warnings: withPartyWarning(v.warnings, dupEx ? dupMobileWarning("p", dupEx) : null), partyReused: dupEx || undefined, invoice: built.invoice, txs: built.txs }; });
   }
   function editPurchase(id, input) {
     var o = (D.p || []).find(function (x) { return x.id === id; });
@@ -512,20 +538,23 @@
     if (!v.ok) return Promise.resolve(v);
     var before = H.clone(o);
     var items = H.cleanItems(input.items, D), costs = H.cleanCosts(input.costs);
-    o.d = input.d || o.d; o.who = H.canon(input.who || "", H.partyNames(D.p)); o.ph = H.nm(input.ph || ""); o.ad = H.nm(input.ad || "");
+    var dupExP = dupMobileReuse("p", input.who, input.ph, input.forceParty);
+    o.d = input.d || o.d; o.who = dupExP ? dupExP.name : H.canon(input.who || "", H.partyNames(D.p)); o.ph = H.nm(input.ph || ""); o.ad = H.nm(input.ad || "");
     o.items = items; o.costs = costs;
     o.dc = input.dc != null ? H.num(input.dc) : H.invoiceDiscount(input.dv, input.du === "%", H.tv(o));
     if (input.dueDate !== undefined) o.dueDate = input.dueDate;
     return put("p", o).then(function () { return logEdit("p", before, o); })
-      .then(function () { emit("change", { op: "editPurchase" }); return { ok: true, warnings: v.warnings, invoice: o }; });
+      .then(function () { emit("change", { op: "editPurchase" }); return { ok: true, warnings: withPartyWarning(v.warnings, dupExP ? dupMobileWarning("p", dupExP) : null), partyReused: dupExP || undefined, invoice: o }; });
   }
   function addSale(input) {
+    var dupEx = dupMobileReuse("s", input.who, input.ph, input.forceParty);
+    if (dupEx) input = Object.assign({}, input, { who: dupEx.name });
     var v = validateOrFail(Object.assign({ kind: "s" }, input));
     if (!v.ok) return Promise.resolve(v);
-    var built = H.buildSale(D, input, { code: myCode() });
+    var built = H.buildSale(D, input, { code: myCode() }); /* buildSale লাইনে ব্যাচ-বরাদ্দ (ba) বসায় */
     return syncRecords([{ k: "s", record: built.invoice }].concat(built.txs.map(function (t) { return { k: "t", record: t }; })))
       .then(function () { return logCreate("s", built.invoice); })
-      .then(function () { emit("change", { op: "addSale" }); return { ok: true, warnings: v.warnings, invoice: built.invoice, txs: built.txs }; });
+      .then(function () { emit("change", { op: "addSale" }); return { ok: true, warnings: withPartyWarning(v.warnings, dupEx ? dupMobileWarning("s", dupEx) : null), partyReused: dupEx || undefined, invoice: built.invoice, txs: built.txs }; });
   }
   function editSale(id, input) {
     var o = (D.s || []).find(function (x) { return x.id === id; });
@@ -534,17 +563,21 @@
     if (!v.ok) return Promise.resolve(v);
     var before = H.clone(o);
     var items = H.cleanItems(input.items, D), costs = H.cleanCosts(input.costs);
-    o.d = input.d || o.d; o.who = H.canon(input.who || "", H.partyNames(D.s)); o.ph = H.nm(input.ph || ""); o.ad = H.nm(input.ad || "");
+    var dupExS = dupMobileReuse("s", input.who, input.ph, input.forceParty);
+    o.d = input.d || o.d; o.who = dupExS ? dupExS.name : H.canon(input.who || "", H.partyNames(D.s)); o.ph = H.nm(input.ph || ""); o.ad = H.nm(input.ad || "");
     o.items = items; o.costs = costs;
     o.dc = input.dc != null ? H.num(input.dc) : H.invoiceDiscount(input.dv, input.du === "%", H.tv(o));
     if (input.dlv !== undefined) { if (H.num(input.dlv) > 0) o.dlv = H.num(input.dlv); else delete o.dlv; }
     if (input.dueDate !== undefined) o.dueDate = input.dueDate;
+    /* v1.0.10: ডেলিভারির ধরন (বাধ্যতামূলক — validateEntry যাচাই করেছে) */
+    H.applyDeliveryToSale(D, o, input);
+    H.attachSaleAllocations(D, o); /* v1.0.7: এডিটের পর ব্যাচ-বরাদ্দ নতুন অবস্থান অনুযায়ী */
     var costRes = H.rebuildSaleCostTx(D, o, input.scm);
     var jobs = [put("s", o)];
     costRes.removed.forEach(function (t) { jobs.push(cdel("t", t.id)); });
     if (costRes.tx) jobs.push(cput("t", costRes.tx));
     return Promise.all(jobs).then(function () { return logEdit("s", before, o); })
-      .then(function () { emit("change", { op: "editSale" }); return { ok: true, warnings: v.warnings, invoice: o }; });
+      .then(function () { emit("change", { op: "editSale" }); return { ok: true, warnings: withPartyWarning(v.warnings, dupExS ? dupMobileWarning("s", dupExS) : null), partyReused: dupExS || undefined, invoice: o }; });
   }
   function addReturn(k, invoiceId, input) {
     var inv = (k === "s" ? D.s : D.p).find(function (x) { return x.id === invoiceId; });
@@ -623,6 +656,24 @@
     return put("a", a).then(function () { return logCreate("a", a); })
       .then(function () { emit("change", { op: "addAdjustment" }); return { ok: true, warnings: v.warnings, adjustment: a }; });
   }
+  /* v1.0.9: ব্যবহৃত ক্রমিকের পরেরটা সেটিংসে সংরক্ষণ — সর্বোচ্চ পণ্য
+   * মুছে ফেললেও ক্রমিক পুনরায় ব্যবহৃত হবে না। */
+  function noteBarcodeSerialUsed(code) {
+    var s = H.barcodeSerial ? H.barcodeSerial(code || "") : null;
+    if (!s) return Promise.resolve();
+    var next = (+s) + 1;
+    if ((Math.floor(H.num(D.settings.barcodeSerialNext)) || 0) >= next) return Promise.resolve();
+    D.settings.barcodeSerialNext = next;
+    return saveSettings();
+  }
+  function noteMaxBarcodeSerial(codes) {
+    var best = "";
+    (codes || []).forEach(function (c) {
+      var s = H.barcodeSerial ? H.barcodeSerial(c || "") : null;
+      if (s && (!best || +s > +(H.barcodeSerial(best) || 0))) best = c;
+    });
+    return best ? noteBarcodeSerialUsed(best) : Promise.resolve();
+  }
   function saveProduct(input) {
     var n = H.nm(input.n || "");
     if (!n) return Promise.resolve({ ok: false, errors: [{ code: "no-name", msg: "পণ্যের নাম দিন।" }], warnings: [] });
@@ -631,8 +682,19 @@
     var fields = {
       unit: H.nm(input.unit || ""), sp: H.num(input.sp), min: H.num(input.min),
       barcode: H.nm(input.barcode || ""), image: input.image || "", expiryDate: input.expiryDate || "",
-      batch: H.nm(input.batch || ""), batches: input.batches || [], altUnit: H.nm(input.altUnit || ""), conversion: H.num(input.conversion)
+      batch: H.nm(input.batch || ""), batches: input.batches || [], altUnit: H.nm(input.altUnit || ""), conversion: H.num(input.conversion),
+      batchSplits: Array.isArray(input.batchSplits) ? input.batchSplits : null
     };
+    /* v1.0.9: বারকোড খালি থাকলে পরের ক্রমিকের 894 বারকোড নিজে বসে
+     * (নতুন পণ্য ও এডিট দুটোতেই; প্যাকেটের কোড থাকলে ছোঁয়া হয় না)।
+     * v1.0.10: ভুল চেক অঙ্কের অটো কোড সেভের সময়ই মেরামত হয়। */
+    var autoBarcode = "";
+    var repairedBc = H.repairAutoBarcode ? H.repairAutoBarcode(fields.barcode) : null;
+    if (repairedBc) fields.barcode = repairedBc;
+    if (!H.normBarcode(fields.barcode)) {
+      autoBarcode = H.genBarcode(D);
+      if (autoBarcode) fields.barcode = autoBarcode;
+    }
     if (input.id) {
       var q = (D.k || []).find(function (x) { return x.id === input.id; });
       if (!q) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "পণ্য পাওয়া যায়নি।" }], warnings: [] });
@@ -644,14 +706,219 @@
         ren.changed.forEach(function (c) { jobs.push(cput(c.k, c.record)); });
         jobs.push(logRaw("পণ্য", before.n, "নাম বদল", [["নাম", before.n, ren.target]]));
       }
+      if (fields.batchSplits == null) fields.batchSplits = q.batchSplits || [];
       Object.assign(q, fields);
       jobs.push(put("k", q));
       return Promise.all(jobs).then(function () { return logEdit("k", before, q); })
-        .then(function () { emit("change", { op: "saveProduct" }); return { ok: true, warnings: [], product: q }; });
+        .then(function () { return noteBarcodeSerialUsed(autoBarcode); })
+        .then(function () { emit("change", { op: "saveProduct" }); return { ok: true, warnings: [], product: q, autoBarcode: autoBarcode }; });
     }
+    if (fields.batchSplits == null) fields.batchSplits = [];
     var rec = Object.assign({ id: H.uid(), n: H.canon(n, H.prodNames(D)) }, fields);
     return put("k", rec).then(function () { return logCreate("k", rec); })
-      .then(function () { emit("change", { op: "saveProduct" }); return { ok: true, warnings: [], product: rec }; });
+      .then(function () { return noteBarcodeSerialUsed(autoBarcode); })
+      .then(function () { emit("change", { op: "saveProduct" }); return { ok: true, warnings: [], product: rec, autoBarcode: autoBarcode }; });
+  }
+  /* v1.0.7: পুরনো 880 বারকোড এক চাপে 894-এ বদল (ক্রমিক একই, চেক অঙ্ক নতুন)।
+   * ফেরত: {ok, count, list:[{id, oldCode, newCode}]} */
+  /* v1.0.10: পুরনো বারকোডের alias সংরক্ষণ — কোড বদলালেও (মেরামত/
+   * সিরিয়ালে সাজানো) আগের ছাপা লেবেল স্ক্যানে সঠিক পণ্য খুলবে। */
+  function mergeBarcodeAliases(pairs) {
+    var cur = Object.assign({}, H.barcodeAliasesOf ? H.barcodeAliasesOf(D) : (D.settings.barcodeAliases || {}));
+    var n = 0;
+    (pairs || []).forEach(function (pr) {
+      if (!pr || !pr.oldCode || !pr.id) return;
+      var oc = H.normBarcode(pr.oldCode);
+      if (oc && cur[oc] !== pr.id) { cur[oc] = pr.id; n++; }
+      var info = H.autoBarcodeInfo ? H.autoBarcodeInfo(oc) : null;
+      if (info && cur["ser:" + info.serial] !== pr.id) { cur["ser:" + info.serial] = pr.id; n++; }
+    });
+    if (!n) return Promise.resolve();
+    D.settings.barcodeAliases = cur;
+    return saveSettings();
+  }
+  /* v1.0.10: সব অটো বারকোড সিরিয়ালে সাজানো (১, ২, ৩…)। প্যাকেটের
+   * কোড বদলায় না; পুরনো→নতুন ম্যাপ ইতিহাসে থাকে (প্রতি পণ্যের এডিট
+   * লগ); ক্রমিক কাউন্টার N+1-এ রিসেট হয়। */
+  function renumberBarcodes() {
+    var plan = H.planBarcodeRenumber(D);
+    if (!plan.count) return Promise.resolve({ ok: true, count: 0, changedCount: 0, list: [], nextSerial: 1 });
+    var jobs = [];
+    plan.changed.forEach(function (it) {
+      var p = (D.k || []).find(function (x) { return x.id === it.id; });
+      if (!p) return;
+      var before = H.clone(p);
+      p.barcode = it.newCode;
+      jobs.push(put("k", p).then(function () { return logEdit ? logEdit("k", before, p) : null; }));
+    });
+    return Promise.all(jobs).then(function () {
+      return mergeBarcodeAliases(plan.changed.map(function (x) { return { oldCode: x.oldCode, id: x.id }; }));
+    }).then(function () {
+      D.settings.barcodeSerialNext = plan.nextSerial;
+      return saveSettings();
+    }).then(function () {
+      /* পুরনো→নতুন ম্যাপ ইতিহাসে (প্রতি পণ্যের সারি) */
+      var ch = plan.changed.map(function (x) { return [x.n || x.id, x.oldCode, x.newCode]; });
+      ch.push(["সব কোড সিরিয়ালে সাজানো", "", String(plan.count) + "টি পণ্য (বদলেছে " + plan.changedCount + "টি), পরের ক্রমিক " + plan.nextSerial]);
+      return logRaw("পণ্য", "বারকোড", "এডিট", ch);
+    }).then(function () {
+      emit("change", { op: "renumberBarcodes" });
+      return { ok: true, count: plan.count, changedCount: plan.changedCount, list: plan.list, changed: plan.changed, nextSerial: plan.nextSerial };
+    });
+  }
+  function regenerateBarcodes894() {
+    var list = H.regenerateBarcodes894(D);
+    if (!list.length) return Promise.resolve({ ok: true, count: 0, list: [] });
+    var jobs = [];
+    list.forEach(function (it) {
+      var p = (D.k || []).find(function (x) { return x.id === it.id; });
+      if (!p) return;
+      p.barcode = it.newCode;
+      jobs.push(put("k", p));
+    });
+    return Promise.all(jobs).then(function () {
+      return mergeBarcodeAliases(list.map(function (x) { return { oldCode: x.oldCode, id: x.id }; }));
+    }).then(function () {
+      return logRaw("পণ্য", "বারকোড", "এডিট", [["880 → 894", "", String(list.length) + "টি পণ্য"]]);
+    }).then(function () { return noteMaxBarcodeSerial(list.map(function (x) { return x.newCode; })); })
+      .then(function () { emit("change", { op: "regenerateBarcodes894" }); return { ok: true, count: list.length, list: list }; });
+  }
+  /* v1.0.10: অবৈধ অটো বারকোড মেরামত (ক্রমিক রেখে 894 + নতুন চেক অঙ্ক)।
+   * প্যাকেটের কোড ছোঁয়া হয় না — বার ছাপা যাবে না এমন প্যাকেট কোডের
+   * তালিকা invalidPacket-এ ফেরত যায় (মালিককে সতর্ক করার জন্য)।
+   * ফেরত: {ok, count, list:[{id,n,oldCode,newCode,reason}], invalidPacket} */
+  function repairBarcodes() {
+    /* v1.0.11: sync throw নয় — ব্যর্থতা rejected promise হিসেবে যাবে
+     * যাতে ডাকার জায়গার .catch বার্তা দেখাতে পারে। */
+    var plan;
+    try { plan = H.planBarcodeRepairs(D); } catch (e) { return Promise.reject(e); }
+    if (!plan.repairs.length) return Promise.resolve({ ok: true, count: 0, list: [], repairs: [], invalidPacket: plan.invalidPacket });
+    var jobs = [];
+    plan.repairs.forEach(function (it) {
+      var p = (D.k || []).find(function (x) { return x.id === it.id; });
+      if (!p) return;
+      p.barcode = it.newCode;
+      jobs.push(put("k", p));
+    });
+    return Promise.all(jobs).then(function () {
+      return mergeBarcodeAliases(plan.repairs.map(function (x) { return { oldCode: x.oldCode, id: x.id }; }));
+    }).then(function () {
+      return logRaw("পণ্য", "বারকোড", "এডিট", [["বারকোড মেরামত", "", String(plan.repairs.length) + "টি পণ্য"]]);
+    }).then(function () { return noteMaxBarcodeSerial(plan.repairs.map(function (x) { return x.newCode; })); })
+      .then(function () { emit("change", { op: "repairBarcodes" }); return { ok: true, count: plan.repairs.length, list: plan.repairs, repairs: plan.repairs, invalidPacket: plan.invalidPacket }; });
+  }
+  /* v1.0.10: ডেলিভারির ধরনের অপশন সংরক্ষণ (মালিক যোগ/এডিট/মুছতে পারে)।
+   * লেবেল খালি বা একই নাম দুইবার হলে বাতিল। মুছে ফেলা অপশনের পুরনো
+   * ইনভয়েজে লেবেল স্ন্যাপশট থেকে যায় (ইনভয়েজের ক্ষেত্র বদলায় না)। */
+  function saveDeliveryOptions(list) {
+    if (!Array.isArray(list) || !list.length) return Promise.resolve({ ok: false, errors: [{ code: "no-options", msg: "কমপক্ষে একটি ডেলিভারির ধরন থাকতে হবে।" }], warnings: [] });
+    var seen = {}, seenId = {}, out = [];
+    for (var i = 0; i < list.length; i++) {
+      var o = list[i] || {};
+      var label = H.nm(o.label || "");
+      if (!label) return Promise.resolve({ ok: false, errors: [{ code: "no-label", msg: "ডেলিভারির ধরনের নাম দিন।" }], warnings: [] });
+      var key = H.nk(label);
+      if (seen[key]) return Promise.resolve({ ok: false, errors: [{ code: "duplicate", msg: "«" + label + "» ধরনটি দুইবার আছে।" }], warnings: [] });
+      seen[key] = 1;
+      var id = String(o.id || "").trim();
+      if (!id || seenId[id]) id = "d" + Date.now().toString(36) + i;
+      seenId[id] = 1;
+      var cod = o.cod !== undefined ? !!o.cod : !(id === "shop" || H.nk(label) === "শপসেল");
+      out.push({ id: id, label: label, needsName: !!o.needsName, cod: cod });
+    }
+    return updateSettings({ deliveryOptions: out }).then(function () {
+      emit("change", { op: "saveDeliveryOptions" });
+      return { ok: true, options: out };
+    });
+  }
+  /* v1.0.10: কুরিয়ার/ডেলিভারি ম্যান থেকে টাকা প্রাপ্তি (বিল ধরে ধরে)।
+   * প্রাপ্তি বিলের প্রাপ্তি লেনদেন হিসেবে বসে — ক্রেতার বকেয়া কমে,
+   * ক্যাশ/ব্যাংক বাড়ে; D.dsettle-এ ইতিহাস থাকে। */
+  function addDeliverySettlement(input) {
+    input = input || {};
+    if (input.d && H.isMonthLocked(D, input.d)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: H.monthOf(input.d) + " মাস লক করা আছে।" }], warnings: [] });
+    var built = H.buildDeliverySettlement(D, input);
+    if (!built.ok) return Promise.resolve({ ok: false, errors: [{ code: "delivery-settlement", msg: built.error }], warnings: [] });
+    return syncRecords([{ k: "dsettle", record: built.settlement }, { k: "t", record: built.tx }])
+      .then(function () { return logCreate("dsettle", built.settlement); })
+      .then(function () { emit("change", { op: "addDeliverySettlement" }); return { ok: true, warnings: [], settlement: built.settlement, tx: built.tx, due: built.dueAfter }; });
+  }
+  function addDeliveryLumpSettlement(input) {
+    input = input || {};
+    if (input.d && H.isMonthLocked(D, input.d)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: H.monthOf(input.d) + " মাস লক করা আছে।" }], warnings: [] });
+    var built = H.planDeliveryLumpSettlement(D, input.accountKey, input);
+    if (!built.ok) return Promise.resolve({ ok: false, errors: [{ code: "delivery-settlement", msg: built.error }], warnings: [] });
+    var recs = built.settlements.map(function (s) { return { k: "dsettle", record: s }; })
+      .concat(built.txs.map(function (t) { return { k: "t", record: t }; }));
+    return syncRecords(recs)
+      .then(function () { return logRaw("ডেলিভারি প্রাপ্তি", built.allocations.map(function (a) { return a.no; }).join(", "), "যোগ", [["একসাথে প্রাপ্তি", "", String(built.allocations.length) + "টি বিল"]]); })
+      .then(function () { emit("change", { op: "addDeliveryLumpSettlement" }); return { ok: true, warnings: [], settlements: built.settlements, txs: built.txs, allocations: built.allocations, total: built.total }; });
+  }
+  /* v1.0.8: বারকোড-ছাড়া পণ্যে 894 বারকোড বসানো (সব লেবেল ছাপার আগে)।
+   * ids দিলে শুধু ওই পণ্যগুলো। ফেরত: {ok, count, list:[{id, n, newCode}]} */
+  function assignMissingBarcodes(ids) {
+    var list = H.planBulkBarcodes(D, ids);
+    if (!list.length) return Promise.resolve({ ok: true, count: 0, list: [] });
+    var jobs = [];
+    list.forEach(function (it) {
+      var p = (D.k || []).find(function (x) { return x.id === it.id; });
+      if (!p || H.normBarcode(p.barcode || "")) return;
+      p.barcode = it.newCode;
+      jobs.push(put("k", p));
+    });
+    return Promise.all(jobs).then(function () {
+      return logRaw("পণ্য", "বারকোড", "এডিট", [["নতুন 894 বারকোড", "", String(list.length) + "টি পণ্য"]]);
+    }).then(function () { return noteMaxBarcodeSerial(list.map(function (x) { return x.newCode; })); })
+      .then(function () { emit("change", { op: "assignMissingBarcodes" }); return { ok: true, count: list.length, list: list }; });
+  }
+  /* v1.0.7: পক্ষ (ক্রেতা/সরবরাহকারী) সংরক্ষণ — লেজার থেকে সরাসরি যোগের জন্য।
+   * input: {id?, name|n, ph, ad, kind:"customer"|"supplier"|"s"|"p", dueDate?,
+   *         opening? (শুরুর বকেয়া), openingDate?, branchId?, force?}
+   * মোবাইল আগের পক্ষের সঙ্গে মিললে (নাম আলাদা) {ok:false, warn:"dup-mobile",
+   * existing} ফেরত — UI নিশ্চিত করলে force:true দিয়ে আবার পাঠাবে।
+   * opening > 0 হলে শুরুর জেরের খাতা এন্ট্রিও তৈরি হয়, যাতে পক্ষ লেজারে দেখা যায়। */
+  function saveParty(input) {
+    input = input || {};
+    var name = H.nm(input.name || input.n || "");
+    if (!name) return Promise.resolve({ ok: false, errors: [{ code: "no-name", msg: "পক্ষের নাম দিন।" }], warnings: [] });
+    var kind = (input.kind === "p" || input.kind === "supplier") ? "supplier" : "customer";
+    var k = kind === "supplier" ? "p" : "s";
+    var ph = H.nm(input.ph || ""), ad = H.nm(input.ad || "");
+    var existingRec = input.id
+      ? (D.parties || []).find(function (x) { return x.id === input.id; })
+      : (D.parties || []).find(function (x) { return H.nk(x.name) === H.nk(name) && (x.kind || "customer") === kind; });
+    if (input.id && !existingRec) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "পক্ষ পাওয়া যায়নি।" }], warnings: [] });
+    if (!existingRec && ph && !input.force) {
+      var ex = H.partyByMobile(D, ph, k);
+      if (ex && H.nk(ex.name) !== H.nk(name)) {
+        return Promise.resolve({
+          ok: false, warn: "dup-mobile", existing: ex,
+          errors: [{ code: "dup-mobile", msg: "এই মোবাইল নম্বরে আগের পক্ষ «" + ex.name + "» আছেন। একই পক্ষ হলে তাকে বাছুন; আলাদা পক্ষ হলে নিশ্চিত করে আবার সংরক্ষণ করুন।" }],
+          warnings: []
+        });
+      }
+    }
+    var isNew = !existingRec;
+    var rec = existingRec || { id: H.uid() };
+    var before = existingRec ? H.clone(rec) : null;
+    rec.name = name; rec.ph = ph; rec.ad = ad; rec.kind = kind;
+    if (input.dueDate !== undefined) rec.dueDate = input.dueDate;
+    return put("parties", rec).then(function () {
+      return before ? logEdit("parties", before, rec) : logCreate("parties", rec);
+    }).then(function () {
+      var opening = H.num(input.opening);
+      if (isNew && opening > 0) {
+        return addKhataEntry({
+          k: k, who: name, ph: ph, dir: kind === "customer" ? "give" : "receive",
+          a: opening, d: input.openingDate || H.todayStr(), n: "শুরুর জের",
+          branchId: input.branchId || activeBranch(), forceParty: true
+        }).then(function (r) { return r && r.ok ? r.entry : null; });
+      }
+      return null;
+    }).then(function (openingEntry) {
+      emit("change", { op: "saveParty" });
+      return { ok: true, warnings: [], party: rec, reused: !isNew, openingEntry: openingEntry || undefined };
+    });
   }
   function addHead(name) {
     var v = H.nm(name || ""); if (!v) return Promise.resolve({ ok: false, errors: [{ code: "no-name", msg: "খাতের নাম দিন।" }], warnings: [] });
@@ -714,9 +981,18 @@
     if (!v.ok) return Promise.resolve(v);
     var pt = input.pt || "";
     var jobs = [];
+    var fundDupWarn = null;
     if (input.newParty && H.nm(input.newParty.n || "")) {
       var pn = H.nm(input.newParty.n);
       var u = (D.u || []).find(function (x) { return H.nk(x.n) === H.nk(pn); });
+      /* v1.0.7: নাম না মিললেও মোবাইল মিললে আগের পক্ষই (আলাদা পক্ষ হলে forceParty) */
+      if (!u && input.newParty.ph && !input.forceParty) {
+        var target = H.normPhone(input.newParty.ph);
+        if (target && target.length >= 10) {
+          var byMobile = (D.u || []).find(function (x) { return H.normPhone(x.ph) === target; });
+          if (byMobile) { u = byMobile; fundDupWarn = { code: "dup-mobile", msg: "এই মোবাইল নম্বরে আগের পক্ষ «" + byMobile.n + "» আছেন — সেই পক্ষই ধরা হয়েছে।", existing: { name: byMobile.n, ph: byMobile.ph || "", ad: byMobile.ad || "", kind: "u", source: "fund", id: byMobile.id } }; }
+        }
+      }
       if (!u) { u = { id: H.uid(), n: pn, ph: H.nm(input.newParty.ph || ""), ad: H.nm(input.newParty.ad || "") }; jobs.push(put("u", u)); }
       pt = u.id;
     }
@@ -741,7 +1017,7 @@
     applied.txs.forEach(function (t) { jobs.push(cput("t", t)); });
     lsave();
     return Promise.all(jobs).then(function () { return before ? logEdit("n", before, f) : logCreate("n", f); })
-      .then(function () { emit("change", { op: "saveFund" }); return { ok: true, warnings: v.warnings, fund: f }; });
+      .then(function () { emit("change", { op: "saveFund" }); return { ok: true, warnings: withPartyWarning(v.warnings, fundDupWarn), fund: f }; });
   }
   function saveAsset(input) {
     var v = validateOrFail(Object.assign({ kind: "x", editingId: input.id }, input));
@@ -936,6 +1212,14 @@
     var po = (D.purchaseOrders || []).find(function (x) { return x.id === poId; });
     if (!po) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ক্রয় অর্ডার পাওয়া যায়নি।" }], warnings: [] });
     var input = Object.assign({ who: po.who, ph: po.ph, ad: po.ad, branchId: H.branchOf(po) }, purchaseInput || {});
+    /* v1.0.6: মাল পাওয়ার লাইনে মেয়াদ না থাকলে PO লাইন/পণ্যের মেয়াদ থেকে বসে */
+    input.items = (input.items || []).map(function (x) {
+      if (x.exp) return x;
+      var pol = (po.items || []).find(function (y) { return H.nk(y.i) === H.nk(x.i); });
+      var pr = H.prod(D, x.i);
+      var exp = (pol && pol.exp) || (pr && pr.expiryDate) || "";
+      return exp ? Object.assign({}, x, { exp: exp, bt: x.bt || (pol && pol.bt) || "" }) : x;
+    });
     return addPurchase(input).then(function (res) {
       if (!res.ok) return res;
       po.received = po.received || [];
@@ -1475,6 +1759,9 @@
     input = input || {};
     var errors = khataValidate(input, null);
     if (errors.length) return Promise.resolve({ ok: false, errors: errors, warnings: [] });
+    /* v1.0.7: মোবাইল আগের পক্ষের সঙ্গে মিললে সেই পক্ষেই এন্ট্রি (forceParty হলে নয়) */
+    var khataDup = dupMobileReuse(input.k === "p" ? "p" : "s", input.who, input.ph, input.forceParty);
+    if (khataDup) input = Object.assign({}, input, { who: khataDup.name });
     var built = H.buildKhataEntry(D, {
       k: input.k, who: input.who, ph: input.ph, dir: input.dir, a: input.a,
       d: input.d || H.todayStr(), n: input.n, m: input.m, photo: input.photo,
@@ -1486,7 +1773,7 @@
       .then(function () { return logCreate("khata", built.entry); })
       .then(function () {
         emit("change", { op: "addKhataEntry" });
-        return { ok: true, warnings: [], entry: built.entry, tx: built.tx, balance: H.partyLedger(D, built.entry.k, built.entry.who, "", "") ? H.partyLedger(D, built.entry.k, built.entry.who, "", "").balance : H.khataNet(D, built.entry.k, built.entry.who) };
+        return { ok: true, warnings: withPartyWarning([], khataDup ? dupMobileWarning(built.entry.k, khataDup) : null), partyReused: khataDup || undefined, entry: built.entry, tx: built.tx, balance: H.partyLedger(D, built.entry.k, built.entry.who, "", "") ? H.partyLedger(D, built.entry.k, built.entry.who, "", "").balance : H.khataNet(D, built.entry.k, built.entry.who) };
       });
   }
   function editKhataEntry(id, input) {
@@ -1627,6 +1914,40 @@
     }
   }
 
+  /* v1.0.6: ব্যাচ-ভাগ সংরক্ষণ — বিদ্যমান স্টক তারিখ অনুযায়ী ভাগ করা।
+   * splits: [{exp, bt, q}] — মোট বর্তমান স্টকের বেশি হতে পারবে না। */
+  function saveBatchSplits(productId, splits) {
+    var q = (D.k || []).find(function (x) { return x.id === productId; });
+    if (!q) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "পণ্য পাওয়া যায়নি।" }], warnings: [] });
+    var clean = (splits || []).map(function (sp) {
+      return { d: H.todayStr(), exp: String(sp.exp || ""), bt: H.nm(sp.bt || ""), q: H.num(sp.q) };
+    }).filter(function (sp) { return sp.q > 0; });
+    for (var i = 0; i < clean.length; i++) {
+      if (!H.isDateStr(clean[i].exp)) return Promise.resolve({ ok: false, errors: [{ code: "expiry-bad", msg: "প্রতিটা ব্যাচের মেয়াদের তারিখ সঠিকভাবে দিন।" }], warnings: [] });
+    }
+    var bs = H.batchStock(D, q.n, null);
+    var want = clean.reduce(function (a, sp) { return a + sp.q; }, 0);
+    if (want > bs.total + 0.0001) {
+      return Promise.resolve({ ok: false, errors: [{ code: "split-too-much", msg: "ভাগের মোট (" + want + ") বর্তমান স্টকের (" + bs.total + ") বেশি হতে পারবে না।" }], warnings: [] });
+    }
+    var before = H.clone(q);
+    q.batchSplits = (q.batchSplits || []).concat(clean);
+    return put("k", q).then(function () { return logEdit("k", before, q); })
+      .then(function () { emit("change", { op: "saveBatchSplits" }); return { ok: true, warnings: [], product: q, batches: H.batchStock(D, q.n, null).batches }; });
+  }
+  /* v1.0.6: কাস্টম রোল */
+  function saveCustomRole(role) {
+    var res = H.upsertCustomRole(D, role || {});
+    if (!res.ok) return Promise.resolve({ ok: false, errors: [{ code: "role", msg: res.error }], warnings: [] });
+    return saveSettings().then(function () { return logHistory("রোল", { ent: "কাস্টম রোল", ref: res.role.label }); })
+      .then(function () { emit("change", { op: "saveCustomRole" }); return { ok: true, warnings: [], role: res.role }; });
+  }
+  function deleteCustomRole(id) {
+    var res = H.deleteCustomRole(D, id, MEMBERS);
+    if (!res.ok) return Promise.resolve({ ok: false, errors: [{ code: "role", msg: res.error }], warnings: [] });
+    return saveSettings().then(function () { emit("change", { op: "deleteCustomRole" }); return { ok: true, warnings: [] }; });
+  }
+
   /* ---------------- S অবজেক্ট (API চুক্তি) ---------------- */
   var S = {
     load: load, save: save, migrate: migrate,
@@ -1640,7 +1961,7 @@
     addPurchase: addPurchase, editPurchase: editPurchase, addSale: addSale, editSale: editSale,
     addReturn: addReturn, editReturn: editReturn, addPayment: addPayment,
     addExpense: addExpense, editExpense: editExpenseOp, editTx: editTxOp, addManualTx: addManualTx,
-    addAdjustment: addAdjustment, saveProduct: saveProduct, addHead: addHead, renameHead: renameHeadOp,
+    addAdjustment: addAdjustment, saveProduct: saveProduct, regenerateBarcodes894: regenerateBarcodes894, assignMissingBarcodes: assignMissingBarcodes, repairBarcodes: repairBarcodes, renumberBarcodes: renumberBarcodes, saveDeliveryOptions: saveDeliveryOptions, addDeliverySettlement: addDeliverySettlement, addDeliveryLumpSettlement: addDeliveryLumpSettlement, saveParty: saveParty, addHead: addHead, renameHead: renameHeadOp,
     saveFixed: saveFixed, fxPayMonth: fxPayMonth, runAutoNow: runAutoNow,
     saveFund: saveFund, saveAsset: saveAsset, assetDispose: assetDispose,
     addBranch: addBranch, updateBranch: updateBranch, addTransfer: addTransfer, receiveTransfer: receiveTransfer,
@@ -1656,6 +1977,7 @@
     ownerSetup: ownerSetup, staffConnect: staffConnect, connectionCode: connectionCode,
     completeOwnerSetup: completeOwnerSetup, leaveMulti: leaveMulti,
     createStaffUser: createStaffUser, updateMember: updateMember, setMemberEnabled: setMemberEnabled,
+    saveBatchSplits: saveBatchSplits, saveCustomRole: saveCustomRole, deleteCustomRole: deleteCustomRole,
     linkMemberToEmployee: linkMemberToEmployee, createEmployeeForMember: createEmployeeForMember,
     refreshMembers: refreshMembers, setEmployeeActive: setEmployeeActive,
     employeeById: employeeById, memberForEmployee: memberForEmployee, employeeAccessInfo: employeeAccessInfo,
