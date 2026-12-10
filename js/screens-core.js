@@ -2127,13 +2127,57 @@
     };
   });
 
+  /* ================= সিঙ্ক-বাছাই (v1.0.22) =================
+   * একই ঘরে দুই ডিভাইসে আলাদা বদল হলে কোনো বদলই নীরবে বাতিল
+   * হয় না — দুটো মান এখানে আসে, মালিক যেটা রাখবেন সেটাই সব
+   * ডিভাইসে যায়। আপাতত নতুন ছাপের মানটা চলছে (চিহ্নিত)। */
+  screen("syncChoices", "syncChoices", function (el) {
+    var list = S.syncChoices ? S.syncChoices() : [];
+    function when(ts) { return ts ? new Date(ts).toLocaleString("bn-BD") : ""; }
+    function sideHtml(c, side) {
+      var v = side === "l" ? c.l : c.c;
+      var dev = side === "l" ? c.ldev : c.cdev;
+      var ts = side === "l" ? c.lt : c.ct;
+      var isProv = c.prov === side;
+      var photo = v.photo ? '<img src="' + v.photo + '" alt="" style="max-width:120px;max-height:120px;border-radius:8px;display:block;margin:6px 0">' : "";
+      return '<button type="button" class="btn block" data-choice="' + esc(c.cid) + '" data-side="' + side + '" style="text-align:left;margin-top:8px">' +
+        '<div class="t1">' + esc(v.text) + (isProv ? ' <span class="muted">(আপাতত এটা আছে)</span>' : "") + "</div>" + photo +
+        '<div class="t2 muted">' + esc(dev) + (ts ? " • " + esc(when(ts)) : "") + "</div>" +
+        '<div class="t2">এই মানটা রাখুন</div></button>';
+    }
+    var rows = list.map(function (c) {
+      var kindBn = UNSENT_KIND_BN[c.k] || c.k;
+      return '<div class="card"><h3>' + esc(kindBn) + (c.ref ? " — " + esc(c.ref) : "") + "</h3>" +
+        '<p class="small"><b>' + esc(c.label) + '</b> ঘরে দুই ডিভাইসে আলাদা বদল হয়েছে। কোন মানটা থাকবে বাছুন:</p>' +
+        sideHtml(c, "l") + sideHtml(c, "c") + "</div>";
+    }).join("");
+    el.innerHTML =
+      '<div class="card"><h3>⚠ সিঙ্ক বাছাই বাকি (' + fmt(list.length) + "টি)</h3>" +
+      '<p class="small muted">একই রেকর্ডের একই ঘরে দুই ডিভাইস থেকে আলাদা বদল এসেছে। কোনোটাই বাতিল হয়নি — আপনি যেটা বাছবেন সেটাই সব ডিভাইসে যাবে। আলাদা ঘরের বদল নিজে থেকেই মিলে যায়, এখানে আসে না।</p></div>' +
+      (list.length ? rows : '<div class="card"><p class="empty">কোনো বাছাই বাকি নেই ✔</p></div>');
+    $all("[data-choice]", el).forEach(function (b) {
+      b.onclick = function () {
+        var cid = b.getAttribute("data-choice"), side = b.getAttribute("data-side");
+        b.disabled = true; b.textContent = "সংরক্ষণ হচ্ছে…";
+        S.resolveSyncChoice(cid, side).then(function (r) {
+          toast(r.ok ? "বাছাই সংরক্ষিত হয়েছে ✔" : (r.error || "বাছাই হয়নি"), !r.ok);
+          U.rerender();
+        });
+      };
+    });
+  });
+
   /* ================= ইতিহাস ================= */
   screen("history", "history", function (el) {
     /* v1.0.16 (#1): সীমাবদ্ধ সদস্য শুধু নিজের শাখার ইতিহাস দেখবেন */
     var list = S.history().filter(function (h) { return h.branchId === "" ? S.allowedBranchIds() === null : S.canBranch(h.branchId); });
     var hLimit = 150;
     function drawH() {
-      el.innerHTML = '<div class="card"><h3>পরিবর্তনের ইতিহাস (কে কখন কী বদলেছে)</h3>' +
+      var choiceN = S.syncChoiceCount ? S.syncChoiceCount() : 0;
+      el.innerHTML = (choiceN > 0
+        ? '<div class="card"><h3>⚠ সিঙ্ক বাছাই বাকি (' + fmt(choiceN) + 'টি)</h3><p class="small muted">দুই ডিভাইসে একই ঘরে আলাদা বদল হয়েছে — কোন মান থাকবে বাছুন।</p><button type="button" class="btn block" id="hChoices">বাছাই করুন</button></div>'
+        : "") +
+        '<div class="card"><h3>পরিবর্তনের ইতিহাস (কে কখন কী বদলেছে)</h3>' +
         (list.length ? list.slice(0, hLimit).map(function (h) {
           var when = h.ts ? new Date(h.ts).toLocaleString("bn-BD") : "";
           return '<div class="list-item"><div class="grow"><div class="t1">' + esc(h.action) + " — " + esc(h.entity) + (h.ref ? " (" + esc(h.ref) + ")" : "") +
@@ -2142,6 +2186,8 @@
         (list.length > hLimit ? '<button type="button" class="btn ghost block" data-hmore>আরো দেখুন (' + fmt(hLimit) + " / " + fmt(list.length) + ")</button>" : "") + "</div>";
       var more = $("[data-hmore]", el);
       if (more) more.onclick = function () { hLimit += 150; drawH(); };
+      var hc = $("#hChoices", el);
+      if (hc) hc.onclick = function () { go("syncChoices", {}); };
     }
     drawH();
   });

@@ -4,7 +4,7 @@
   var H = root.H, S = root.S, N = root.Native || {};
   /* v1.0.19: সংস্করণের একটাই উৎস — সব লেবেল (সেটিংস, PC সাইডবার)
    * এখান থেকে আসে; পুরনো হার্ডকোড লেবেল আর থাকে না। */
-  var APP_VERSION = "1.0.21";
+  var APP_VERSION = "1.0.22";
   if (!H || !S) { document.body.innerHTML = "<p style='padding:20px'>ইঞ্জিন লোড হয়নি। অ্যাপ আবার খুলুন।</p>"; return; }
 
   /* ================= i18n ================= */
@@ -20,7 +20,7 @@
       alerts: "সতর্কতা", recent: "সাম্প্রতিক লেনদেন", last7: "শেষ ৭ দিনের বিক্রি ও লাভ",
       products: "পণ্য", stockReport: "স্টক রিপোর্ট", stockAdjust: "স্টক সমন্বয়", expenses: "খরচ", fixed: "স্থায়ী খরচ",
       returns: "রিটার্ন", money: "টাকার হিসাব", cashbook: "ক্যাশ বুক", ledger: "লেজার", expenseLedger: "খরচের লেজার",
-      fund: "ঋণ-বিনিয়োগ", assets: "স্থায়ী সম্পদ", shopInfo: "দোকানের তথ্য", backup: "ব্যাকআপ ও ক্লাউড", unsent: "ক্লাউডে যায়নি",
+      fund: "ঋণ-বিনিয়োগ", assets: "স্থায়ী সম্পদ", shopInfo: "দোকানের তথ্য", backup: "ব্যাকআপ ও ক্লাউড", unsent: "ক্লাউডে যায়নি", syncChoices: "সিঙ্ক বাছাই বাকি",
       settings: "সেটিংস", history: "পরিবর্তনের ইতিহাস", quotations: "কোটেশন", challans: "ডেলিভারি চালান",
       purchaseOrders: "ক্রয় অর্ডার", webOrders: "ওয়েবসাইটের অর্ডার", stockCount: "স্টক গণনা", bankRecon: "ব্যাংক মিলকরণ",
       wallets: "মোবাইল ব্যাংকিং খাতা", dueReminders: "বকেয়া রিমাইন্ডার", installments: "কিস্তি", cheques: "চেক",
@@ -63,7 +63,7 @@
       alerts: "Alerts", recent: "Recent transactions", last7: "Sales & profit, last 7 days",
       products: "Products", stockReport: "Stock report", stockAdjust: "Stock adjustment", expenses: "Expenses", fixed: "Fixed expenses",
       returns: "Returns", money: "Money", cashbook: "Cash book", ledger: "Ledger", expenseLedger: "Expense ledger",
-      fund: "Loan & investment", assets: "Fixed assets", shopInfo: "Shop info", backup: "Backup & cloud", unsent: "Not sent to cloud",
+      fund: "Loan & investment", assets: "Fixed assets", shopInfo: "Shop info", backup: "Backup & cloud", unsent: "Not sent to cloud", syncChoices: "Sync choices pending",
       settings: "Settings", history: "Change history", quotations: "Quotations", challans: "Delivery challans",
       purchaseOrders: "Purchase orders", webOrders: "Website orders", stockCount: "Stock count", bankRecon: "Bank reconciliation",
       wallets: "Mobile banking accounts", dueReminders: "Due reminders", installments: "Installments", cheques: "Cheques",
@@ -646,9 +646,9 @@
     };
   }
 
-  /* থিম */
+  /* থিম (v1.0.22: ডিভাইস-স্থানীয় — এক ফোনের থিম অন্য ফোনে যায় না) */
   function applyTheme() {
-    var th = settings().theme || "system";
+    var th = S.getTheme ? S.getTheme() : (settings().theme || "system");
     var dark = th === "dark" || (th === "system" && root.matchMedia && root.matchMedia("(prefers-color-scheme: dark)").matches);
     document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
     document.documentElement.lang = lang() === "en" ? "en" : "bn";
@@ -1157,6 +1157,12 @@
     if (unsentN > 0) {
       bannerHtml += '<button type="button" class="dash-banner bad" id="unsentBanner">' + esc(S.unsentStatusText ? S.unsentStatusText() : ("⚠ " + fmt(unsentN) + "টি এন্ট্রি ক্লাউডে যায়নি — দেখতে চাপ দিন")) + "</button>";
     }
+    /* v1.0.22: সিঙ্ক-বাছাই বাকি থাকলে ড্যাশবোর্ড ব্যানার */
+    var choiceN = 0;
+    try { choiceN = S.syncChoiceCount ? S.syncChoiceCount() : 0; } catch (e) {}
+    if (choiceN > 0) {
+      bannerHtml += '<button type="button" class="dash-banner bad" id="choiceBanner">⚠ ' + fmt(choiceN) + "টি সিঙ্ক বাছাই বাকি — দুই ডিভাইসে একই ঘরে আলাদা বদল হয়েছে, বাছতে চাপ দিন</button>";
+    }
     /* v1.0.20: সুরক্ষা ব্যানার — আটকানো মোছা / মোছা-ছড়ানো সিদ্ধান্ত /
      * শাখায় না-মেলা রেকর্ড / খালি অবস্থায় ফেরত আনার পথ */
     try {
@@ -1245,6 +1251,8 @@
     if (zb) zb.onclick = function () { go("backup", {}); };
     var ub = $("#unsentBanner", el);
     if (ub) ub.onclick = function () { go("unsent", {}); };
+    var cb = $("#choiceBanner", el);
+    if (cb) cb.onclick = function () { go("syncChoices", {}); };
     var bg = $("#bkGo", el); if (bg) bg.onclick = function () { go("backup", {}); };
     var bz = $("#bkSnooze", el);
     if (bz) bz.onclick = function () {
@@ -3681,7 +3689,7 @@
       '<div class="card"><h3>' + t("language") + " / " + t("theme") + "</h3>" +
       '<label>' + t("language") + '<select id="setLang"><option value="bn"' + (lang() === "bn" ? " selected" : "") + '>বাংলা</option><option value="en"' + (lang() === "en" ? " selected" : "") + ">English</option></select></label>" +
       '<label>' + t("numStyle") + '<select id="setNum"><option value="en-IN"' + (st.numLocale !== "bn-BD" ? " selected" : "") + '>ইংরেজি (1, 2, 3)</option><option value="bn-BD"' + (st.numLocale === "bn-BD" ? " selected" : "") + ">বাংলা (১, ২, ৩)</option></select></label>" +
-      '<label>' + t("theme") + '<select id="setTheme"><option value="light"' + (st.theme === "light" ? " selected" : "") + ">" + t("light") + '</option><option value="dark"' + (st.theme === "dark" ? " selected" : "") + ">" + t("dark") + '</option><option value="system"' + (st.theme === "system" || !st.theme ? " selected" : "") + ">" + t("system") + "</option></select></label>" +
+      '<label>' + t("theme") + '<select id="setTheme"><option value="light"' + ((S.getTheme ? S.getTheme() : st.theme) === "light" ? " selected" : "") + ">" + t("light") + '</option><option value="dark"' + ((S.getTheme ? S.getTheme() : st.theme) === "dark" ? " selected" : "") + ">" + t("dark") + '</option><option value="system"' + ((S.getTheme ? S.getTheme() : st.theme) === "system" ? " selected" : "") + ">" + t("system") + "</option></select></label>" +
       '<label>' + t("receiptType") + '<select id="setReceipt"><option value="a4"' + ((st.receipt || {}).type !== "small" ? " selected" : "") + ">" + t("bigInvoice") + '</option><option value="small"' + ((st.receipt || {}).type === "small" ? " selected" : "") + ">" + t("smallReceipt") + "</option></select></label>" +
       '<label>ছোট রসিদের কাগজ<select id="setPaperWidth"><option value="80"' + (String((st.receipt || {}).paperWidth || "80") !== "58" ? " selected" : "") + '>80mm প্রিন্টার</option><option value="58"' + (String((st.receipt || {}).paperWidth || "80") === "58" ? " selected" : "") + ">58mm প্রিন্টার</option></select></label>" +
       '<label>বারকোড লেবেলের মাপ<select id="setLabelSize">' +
@@ -3721,6 +3729,7 @@
       '<p class="small muted">এই পরিমাণের বেশি টাকা কর্মী অন্য শাখায় পাঠালে মালিকের অনুমোদন লাগবে (অনুমোদন না দিলে টাকা সরবে না)। ০ দিলে অনুমোদন লাগবে না। মালিক নিজে পাঠালে কখনো আটকায় না।</p>' +
       '<label>অনুমোদনের সীমা (৳)<input type="number" id="setTrThreshold" min="0" step="any" value="' + esc(st.transferApprovalThreshold || 0) + '"' + (owner ? "" : " disabled") + "></label>" +
       (owner ? '<button class="btn block" id="setSave4" type="button">' + t("save") + "</button>" : '<p class="small muted">শুধু মালিক এই সীমা বদলাতে পারেন।</p>') + "</div>" +
+      ((S.syncChoiceCount && S.syncChoiceCount() > 0) ? '<div class="card"><h3>⚠ ' + t("syncChoices") + " (" + fmt(S.syncChoiceCount()) + 'টি)</h3><p class="small muted">দুই ডিভাইসে একই ঘরে আলাদা বদল হয়েছে। কোন মানটা থাকবে বাছুন — বাছা মান সব ডিভাইসে যাবে।</p><button class="btn block" id="setChoices" type="button">বাছাই করুন</button></div>' : "") +
       '<div class="card"><h3>🏪 ' + t("shopInfo") + '</h3><button class="btn block ghost" id="setShop" type="button">' + t("shopInfo") + "</button>" +
       (S.MULTI ? '<div class="acts"><button class="btn danger" id="setOut" type="button">' + t("logout") + "</button></div>" : "") + "</div>" +
       '<p class="small muted" style="text-align:center">' + t("appName") + " • " + t("version") + (N.isNative && N.isNative() ? " " + APP_VERSION + "</p>" : " " + APP_VERSION + " (PC ওয়েব)</p>");
@@ -3736,8 +3745,9 @@
       };
     });
     $("#setSave1", el).onclick = function () {
+      if (S.setTheme) S.setTheme(val(el, "#setTheme")); /* v1.0.22: থিম শুধু এই ডিভাইসে */
       S.updateSettings({
-        lang: val(el, "#setLang"), numLocale: val(el, "#setNum"), theme: val(el, "#setTheme"),
+        lang: val(el, "#setLang"), numLocale: val(el, "#setNum"),
         receipt: { type: val(el, "#setReceipt"), footerText: val(el, "#setReceiptFoot"), paperWidth: val(el, "#setPaperWidth") || "80" },
         labelSize: val(el, "#setLabelSize") || "50x30", labelMode: val(el, "#setLabelMode") || "printer"
       }).then(function () { applyTheme(); toast(t("saved")); rerender(); });
@@ -3822,6 +3832,8 @@
       });
     };
     $("#setShop", el).onclick = function () { go("shopInfo", {}); };
+    var scb = $("#setChoices", el);
+    if (scb) scb.onclick = function () { go("syncChoices", {}); };
     var out = $("#setOut", el);
     if (out) out.onclick = function () { S.signOut().then(function () { App.unlocked = false; }); };
   });
@@ -3975,7 +3987,8 @@
     $("#backBtn").onclick = handleBack;
     $("#themeBtn").onclick = function () {
       var cur = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
-      S.updateSettings({ theme: cur }).then(function () { applyTheme(); rerender(); });
+      if (S.setTheme) S.setTheme(cur); /* v1.0.22: থিম শুধু এই ডিভাইসে বদলায় */
+      applyTheme(); rerender();
     };
     $("#searchBtn").onclick = function () {
       var bar = $("#searchBar");
@@ -4010,11 +4023,13 @@
       var el = $("#syncStatus");
       el.textContent = txt || "";
       el.className = "sync-status" + (bad ? " bad" : "");
-      /* v1.0.14: না-যাওয়া এন্ট্রি থাকলে স্ট্যাটাসে চাপ দিলে তালিকা খোলে */
+      /* v1.0.14: না-যাওয়া এন্ট্রি থাকলে স্ট্যাটাসে চাপ দিলে তালিকা খোলে;
+       * v1.0.22: সিঙ্ক-বাছাই বাকি থাকলে বাছাইয়ের পেজ খোলে */
       var pending = S.unsentCount ? S.unsentCount() : 0;
-      el.style.cursor = pending > 0 ? "pointer" : "";
-      el.title = pending > 0 ? "কোন এন্ট্রি যায়নি দেখুন" : "";
-      el.onclick = pending > 0 ? function () { go("unsent", {}); } : null;
+      var choices = S.syncChoiceCount ? S.syncChoiceCount() : 0;
+      el.style.cursor = (pending > 0 || choices > 0) ? "pointer" : "";
+      el.title = pending > 0 ? "কোন এন্ট্রি যায়নি দেখুন" : (choices > 0 ? "সিঙ্ক বাছাই করুন" : "");
+      el.onclick = pending > 0 ? function () { go("unsent", {}); } : (choices > 0 ? function () { go("syncChoices", {}); } : null);
     });
     var conflictToasted = false;
     S.onChange(function (DD, ev, detail) {
@@ -4032,10 +4047,15 @@
             $("#wgKeep", m).onclick = function () { S.rejectWipeGuard().then(function () { closeModal(); toast("আপনার তথ্য ক্লাউডে ফেরত পাঠানো হচ্ছে…"); rerender(); }); };
           });
       }
-      /* v1.0.16 (#12): সিঙ্ক-সংঘর্ষে একবারের নোটিশ */
-      if (ev === "syncConflict" && !conflictToasted) {
-        conflictToasted = true;
-        toast("অন্য ডিভাইস থেকে বদলেছে — আগের বদল বাতিল হয়েছে। ইতিহাসে বিস্তারিত আছে।", true);
+      /* v1.0.22: ঘরভিত্তিক মিল — বাছাই বাকি থাকলে জানানো হয়;
+       * সাধারণ মিলে একবারের নোটিশ (আলাদা ঘরের বদল নিজে মিলে যায়) */
+      if (ev === "syncConflict") {
+        if (detail && detail.choices > 0) {
+          toast("দুই ডিভাইসে একই ঘরে আলাদা বদল হয়েছে — " + fmt(detail.choices) + "টি বাছাই বাকি। উপরের স্ট্যাটাসে চাপ দিয়ে বাছুন।", true);
+        } else if (!conflictToasted) {
+          conflictToasted = true;
+          toast("অন্য ডিভাইস থেকে বদল এসেছে — ঘর ধরে মিলিয়ে নেওয়া হয়েছে। ইতিহাসে বিস্তারিত আছে।");
+        }
       }
       applyTheme();
       var formScreens = { purchaseForm: 1, saleForm: 1, poForm: 1, quoteForm: 1, challanForm: 1, stockCount: 1, importProducts: 1, settings: 1, shopInfo: 1, bankRecon: 1, products: 1, purchase: 1, sale: 1, expenses: 1, fixed: 1, adjust: 1, fund: 1, assets: 1, money: 1, cheques: 1, payroll: 1, branches: 1, transfers: 1, ledger: 1, users: 1 };

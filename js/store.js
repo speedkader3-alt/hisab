@@ -73,21 +73,264 @@
     return copy;
   }
   function rehydratePhotos() {
+    /* v1.0.22: ছবি এখনো হাতে না এলে (IDB লোড বাকি) রেফারেন্স
+     * মুছে ফেলা হয় না — নাহলে বুটের পরের সেভেই ছবি হারাত। */
     (D.k || []).forEach(function (p) {
-      if (p && typeof p.image === "string" && p.image.indexOf("ph:") === 0) p.image = PHOTOS[p.image.slice(3)] || "";
+      if (p && typeof p.image === "string" && p.image.indexOf("ph:") === 0 && PHOTOS[p.image.slice(3)]) p.image = PHOTOS[p.image.slice(3)];
     });
     (D.khata || []).forEach(function (e) {
-      if (e && typeof e.photo === "string" && e.photo.indexOf("ph:") === 0) e.photo = PHOTOS[e.photo.slice(3)] || "";
+      if (e && typeof e.photo === "string" && e.photo.indexOf("ph:") === 0 && PHOTOS[e.photo.slice(3)]) e.photo = PHOTOS[e.photo.slice(3)];
     });
+  }
+  /* "ph:<id>" রেফারেন্সকে আসল ছবিতে মেলানো (হ্যাশ/আপলোডের জন্য) */
+  function resolvePhotoVal(v) {
+    if (typeof v === "string" && v.indexOf("ph:") === 0) {
+      var pid = v.slice(3);
+      return PHOTOS[pid] || BLOBS[PHOTO_BLOBKEY[pid]] || v;
+    }
+    return v;
+  }
+  function recordForCloud(record) {
+    if (!record || typeof record !== "object") return record;
+    var need = (typeof record.image === "string" && record.image.indexOf("ph:") === 0) ||
+      (typeof record.photo === "string" && record.photo.indexOf("ph:") === 0);
+    if (!need) return record;
+    var c = Object.assign({}, record);
+    if (typeof c.image === "string") c.image = resolvePhotoVal(c.image);
+    if (typeof c.photo === "string") c.photo = resolvePhotoVal(c.photo);
+    return c;
   }
   function loadPhotos() {
     PHOTOS = {};
     try { var o = JSON.parse(sget(photoKey()) || "null"); if (o && typeof o === "object" && !Array.isArray(o)) PHOTOS = o; } catch (e) { PHOTOS = {}; }
   }
+  /* v1.0.22: IndexedDB স্তর — ছবি (content-addressed blob) ও স্ন্যাপশট
+   * বড় জায়গায় থাকে; মূল হিসাব ও unsent আগের মতোই localStorage-এ
+   * (বুট সিঙ্ক্রোনাস ও নিরাপদ)। IDB না থাকলে বা ব্যর্থ হলে পুরনো
+   * localStorage পথই চলে — তথ্য হারায় না, বুট আটকায় না। স্ন্যাপশট
+   * ছবির কপি নয়, blob-এর রেফারেন্স রাখে (একই ছবি একবারই থাকে)। */
+  var IDB = { ok: false, db: null, ready: null };
+  var IDB_MIGRATED = false;
+  var BLOBS = {};          /* blobKey -> dataUrl */
+  var BLOBS_WRITTEN = {};  /* blobKey -> 1 (IDB-তে লেখা হয়ে গেছে) */
+  var PHOTO_BLOBKEY = {};  /* photoId -> blobKey (বর্তমান ছবি) */
+  var SNAP_PAYLOADS = {};  /* snapId -> payload string (মেমরি ক্যাশ) */
+  function blobKeyFor(dataUrl) {
+    var h1 = 5381, h2 = 52711;
+    for (var i = 0; i < dataUrl.length; i++) { var c = dataUrl.charCodeAt(i); h1 = ((h1 << 5) + h1 + c) | 0; h2 = ((h2 << 5) + h2 + c) | 0; }
+    return "b" + (h1 >>> 0).toString(36) + "." + (h2 >>> 0).toString(36) + ":" + dataUrl.length;
+  }
+  function idbFactory() {
+    try { if (root && root.indexedDB) return root.indexedDB; } catch (e) {}
+    try { if (typeof indexedDB !== "undefined" && indexedDB) return indexedDB; } catch (e) {}
+    return null;
+  }
+  function idbAvailable() { return !!idbFactory(); }
+  function idbOpen() {
+    if (IDB.ready) return IDB.ready;
+    IDB.ready = new Promise(function (res) {
+      var factory = idbFactory();
+      if (!factory) { res(false); return; }
+      try {
+        var rq = factory.open("confidence-hisab-v1", 1);
+        rq.onupgradeneeded = function () {
+          var db = rq.result;
+          if (!db.objectStoreNames.contains("blobs")) db.createObjectStore("blobs");
+          if (!db.objectStoreNames.contains("snaps")) db.createObjectStore("snaps");
+        };
+        rq.onsuccess = function () { IDB.db = rq.result; IDB.ok = true; res(true); };
+        rq.onerror = function () { res(false); };
+        rq.onblocked = function () { res(false); };
+      } catch (e) { res(false); }
+    });
+    return IDB.ready;
+  }
+  function idbReq(store, mode, fn) {
+    return idbOpen().then(function (ok) {
+      if (!ok) return null;
+      return new Promise(function (res) {
+        try {
+          var tx = IDB.db.transaction(store, mode);
+          var rq = fn(tx.objectStore(store));
+          var out;
+          if (rq) rq.onsuccess = function () { out = rq.result; };
+          tx.oncomplete = function () { res(out === undefined ? true : out); };
+          tx.onerror = function () { res(null); };
+          tx.onabort = function () { res(null); };
+        } catch (e) { res(null); }
+      });
+    });
+  }
+  function idbPut(store, key, val) { return idbReq(store, "readwrite", function (os) { os.put(val, key); }).then(function (r) { return r !== null; }); }
+  function idbGet(store, key) { return idbReq(store, "readonly", function (os) { return os.get(key); }); }
+  function idbDel(store, key) { return idbReq(store, "readwrite", function (os) { os.delete(key); }).then(function (r) { return r !== null; }); }
+  function idbGetAll(store) {
+    return idbOpen().then(function (ok) {
+      if (!ok) return null;
+      return new Promise(function (res) {
+        try {
+          var tx = IDB.db.transaction(store, "readonly"), os = tx.objectStore(store);
+          var keys = null, vals = null;
+          var kr = os.getAllKeys(); kr.onsuccess = function () { keys = kr.result; };
+          var vr = os.getAll(); vr.onsuccess = function () { vals = vr.result; };
+          tx.oncomplete = function () {
+            if (!keys || !vals) { res(null); return; }
+            var m = {}; keys.forEach(function (k, i) { m[k] = vals[i]; }); res(m);
+          };
+          tx.onerror = function () { res(null); };
+        } catch (e) { res(null); }
+      });
+    });
+  }
+  function idbKey(k) { return KEY + "|" + k; }
+  function idbPutBlob(bk, dataUrl) {
+    BLOBS[bk] = dataUrl;
+    if (BLOBS_WRITTEN[bk]) return Promise.resolve(true);
+    return idbPut("blobs", idbKey(bk), dataUrl).then(function (ok) { if (ok) BLOBS_WRITTEN[bk] = 1; return ok; });
+  }
+  function persistPhotoIndex() { return idbPut("blobs", idbKey("photoindex"), JSON.stringify(PHOTO_BLOBKEY)); }
+  /* ছবি সংরক্ষণ: IDB মোডে blob+index (async; ব্যর্থতা স্পষ্ট বার্তায়),
+   * নাহলে আগের localStorage পথ (sync ফল ফেরত)। */
+  function persistPhotos() {
+    if (!IDB_MIGRATED) {
+      var ok = sset(photoKey(), JSON.stringify(PHOTOS));
+      PHOTO_SAVE_OK = ok;
+      return ok;
+    }
+    var jobs = [], changed = false;
+    Object.keys(PHOTOS).forEach(function (id) {
+      var bk = blobKeyFor(PHOTOS[id]);
+      if (PHOTO_BLOBKEY[id] !== bk) { PHOTO_BLOBKEY[id] = bk; changed = true; }
+      if (!BLOBS_WRITTEN[bk]) jobs.push(idbPutBlob(bk, PHOTOS[id]));
+    });
+    Object.keys(PHOTO_BLOBKEY).forEach(function (id) { if (!(id in PHOTOS)) { delete PHOTO_BLOBKEY[id]; changed = true; } });
+    PHOTO_SAVE_OK = true;
+    Promise.all(jobs).then(function (rs) {
+      if (!rs.every(function (r) { return r; })) {
+        PHOTO_SAVE_OK = false;
+        STORAGE_ERR_MSG = "ছবি সংরক্ষণ হয়নি — জায়গা/ডাটাবেস সমস্যা। ব্যাকআপ নিন।";
+        setStatus("⚠ ছবি সংরক্ষণ হয়নি — ব্যাকআপ নিন", 1);
+        emitError(new Error("photo-idb-full"), { type: "photo-storage-full", msg: STORAGE_ERR_MSG });
+        return;
+      }
+      if (changed) persistPhotoIndex();
+    });
+    return true;
+  }
+  function getSnapPayload(id) {
+    if (SNAP_PAYLOADS[id] != null) return SNAP_PAYLOADS[id];
+    var raw = sget(KEY + "-snap-" + id);
+    if (raw != null) SNAP_PAYLOADS[id] = raw;
+    return raw;
+  }
+  /* স্ন্যাপশটের ছবি: পুরনো payload-এ সরাসরি, নতুনে blob রেফারেন্সে */
+  function snapPayloadPhotos(snap) {
+    if (snap && snap.photos && typeof snap.photos === "object") return Promise.resolve({ photos: snap.photos, missing: 0, refs: null });
+    var refs = (snap && snap.photoRefs) || {};
+    var out = {}, missing = 0, jobs = [];
+    Object.keys(refs).forEach(function (pid) {
+      var bk = refs[pid];
+      if (BLOBS[bk]) { out[pid] = BLOBS[bk]; return; }
+      jobs.push(idbGet("blobs", idbKey(bk)).then(function (v) {
+        if (typeof v === "string") { BLOBS[bk] = v; BLOBS_WRITTEN[bk] = 1; out[pid] = v; } else missing++;
+      }));
+    });
+    return Promise.all(jobs).then(function () { return { photos: out, missing: missing, refs: refs }; });
+  }
+  /* অপ্রয়োজনীয় blob সরানো — বর্তমান ছবি, রাখা স্ন্যাপশট ও বাকি
+   * সিঙ্ক-বাছাইয়ের ছবি কখনো মোছা হয় না। */
+  function gcBlobs() {
+    if (!IDB_MIGRATED) return Promise.resolve(false);
+    var keep = {};
+    Object.keys(PHOTO_BLOBKEY).forEach(function (id) { keep[PHOTO_BLOBKEY[id]] = 1; });
+    loadSnapIndex().forEach(function (x) {
+      var raw = getSnapPayload(x.id); if (!raw) return;
+      try { var s = JSON.parse(raw); Object.keys(s.photoRefs || {}).forEach(function (pid) { keep[s.photoRefs[pid]] = 1; }); } catch (e) {}
+    });
+    loadChoices(); SYNC_CHOICES.forEach(function (c) { [c.l, c.c].forEach(function (v) { if (v && v.blob) keep[v.blob] = 1; }); });
+    var jobs = [];
+    Object.keys(BLOBS).forEach(function (bk) {
+      if (!keep[bk]) { delete BLOBS[bk]; delete BLOBS_WRITTEN[bk]; jobs.push(idbDel("blobs", idbKey(bk))); }
+    });
+    return Promise.all(jobs).then(function () { return true; });
+  }
+  function idbMigKey() { return KEY + "-idbmig-v1"; }
+  /* বুটে IDB চালু + একবারের মাইগ্রেশন: localStorage-এর ছবি ও
+   * স্ন্যাপশট IDB-তে তুলে যাচাইয়ের পরই localStorage কপি মোছা।
+   * মূল ডাটা ও unsent ছোঁয়া হয় না; ব্যর্থ হলে localStorage পথই থাকে। */
+  function initIdbStorage() {
+    return idbOpen().then(function (ok) {
+      if (!ok) return { ok: false, reason: "no-idb" };
+      return Promise.all([idbGetAll("blobs"), idbGetAll("snaps")]).then(function (rs) {
+        var blobs = rs[0], snaps = rs[1];
+        if (!blobs || !snaps) return { ok: false, reason: "idb-read" };
+        var prefix = KEY + "|";
+        Object.keys(blobs).forEach(function (k) {
+          if (k.indexOf(prefix) === 0 && k !== prefix + "photoindex") { BLOBS[k.slice(prefix.length)] = blobs[k]; BLOBS_WRITTEN[k.slice(prefix.length)] = 1; }
+        });
+        Object.keys(snaps).forEach(function (k) { if (k.indexOf(prefix) === 0) SNAP_PAYLOADS[k.slice(prefix.length)] = snaps[k]; });
+        if (sget(idbMigKey()) === "1") {
+          IDB_MIGRATED = true;
+          try { var ix = JSON.parse(blobs[prefix + "photoindex"] || "null"); if (ix && typeof ix === "object") PHOTO_BLOBKEY = ix; } catch (e) {}
+          var loaded = {};
+          Object.keys(PHOTO_BLOBKEY).forEach(function (id) { if (BLOBS[PHOTO_BLOBKEY[id]]) loaded[id] = BLOBS[PHOTO_BLOBKEY[id]]; });
+          PHOTOS = loaded; rehydratePhotos();
+          emit("change", { op: "idbLoad" });
+          return { ok: true, migrated: true };
+        }
+        var jobs = [];
+        PHOTOS = collectPhotos();
+        Object.keys(PHOTOS).forEach(function (id) {
+          var bk = blobKeyFor(PHOTOS[id]); PHOTO_BLOBKEY[id] = bk;
+          jobs.push(idbPutBlob(bk, PHOTOS[id]));
+        });
+        var converted = {};
+        loadSnapIndex().forEach(function (x) {
+          var raw = sget(KEY + "-snap-" + x.id);
+          if (!raw) return;
+          try {
+            var snap = JSON.parse(raw);
+            if (snap && snap.data) {
+              var refs = {};
+              Object.keys(snap.photos || {}).forEach(function (pid) {
+                var bk = blobKeyFor(snap.photos[pid]); refs[pid] = bk;
+                if (!BLOBS_WRITTEN[bk]) jobs.push(idbPutBlob(bk, snap.photos[pid]));
+              });
+              converted[x.id] = JSON.stringify({ data: snap.data, photoRefs: refs });
+            }
+          } catch (e) {}
+        });
+        Object.keys(converted).forEach(function (sid) { jobs.push(idbPut("snaps", idbKey(sid), converted[sid])); });
+        jobs.push(persistPhotoIndex());
+        return Promise.all(jobs).then(function (res) {
+          if (!res.every(function (r) { return r; })) return { ok: false, reason: "idb-write" };
+          return idbGetAll("snaps").then(function (check) {
+            var allThere = Object.keys(converted).every(function (sid) { return check && check[prefix + sid] === converted[sid]; });
+            if (!allThere) return { ok: false, reason: "verify" };
+            Object.keys(converted).forEach(function (sid) { SNAP_PAYLOADS[sid] = converted[sid]; sdel(KEY + "-snap-" + sid); });
+            sdel(photoKey());
+            sset(idbMigKey(), "1");
+            IDB_MIGRATED = true;
+            persistPhotos(); /* মাইগ্রেশনের মাঝে যোগ হওয়া ছবিও IDB-তে */
+            emit("change", { op: "idbMigrated" });
+            return { ok: true, migrated: true, snaps: Object.keys(converted).length };
+          });
+        });
+      });
+    }).catch(function () { return { ok: false, reason: "error" }; });
+  }
   function storageUsage() {
-    var main = (sget(KEY) || "").length, ph = (sget(photoKey()) || "").length;
-    var quota = 5 * 1024 * 1024;
-    return { bytes: main + ph, mainBytes: main, photoBytes: ph, quota: quota, pct: quota ? (main + ph) / quota : 0 };
+    var main = (sget(KEY) || "").length, ph = 0, snapB = 0;
+    if (IDB_MIGRATED) {
+      Object.keys(BLOBS).forEach(function (bk) { ph += (BLOBS[bk] || "").length; });
+      loadSnapIndex().forEach(function (x) { snapB += x.bytes || 0; });
+      var quota = 50 * 1024 * 1024;
+      return { bytes: main + ph + snapB, mainBytes: main, photoBytes: ph, snapBytes: snapB, quota: quota, pct: (main + ph + snapB) / quota, idb: true };
+    }
+    ph = (sget(photoKey()) || "").length;
+    loadSnapIndex().forEach(function (x) { snapB += (sget(KEY + "-snap-" + x.id) || "").length; });
+    var quota2 = 5 * 1024 * 1024;
+    return { bytes: main + ph + snapB, mainBytes: main, photoBytes: ph, snapBytes: snapB, quota: quota2, pct: (main + ph + snapB) / quota2, idb: false };
   }
   function storageUsageAsync() {
     var base = storageUsage();
@@ -227,6 +470,7 @@
   }
   function updateSyncStatus() {
     if (unsentCount() > 0) setStatus(unsentStatusText(), 1);
+    else if (syncChoiceCount() > 0) setStatus("⚠ " + syncChoiceCount() + "টি সিঙ্ক বাছাই বাকি — দেখতে চাপ দিন", 1);
     else setStatus(OKT);
   }
   /* v1.0.20: প্রতিটা না-যাওয়া এন্ট্রিতে উৎস (src) ও কারণ থাকে —
@@ -297,7 +541,17 @@
   }
   function clearUnsent(kind, id) {
     var docId = docIdFor(kind, id);
-    if (UNSENT[docId]) { delete UNSENT[docId]; persistUnsent(); }
+    if (UNSENT[docId]) {
+      /* v1.0.22: base শুধু সিঙ্ক-ডাউনে মিল নিশ্চিত হলেই এগোয় —
+       * নিজের আপলোডে নয় (অন্য ডিভাইসের একই সময়ের বদল ক্লাউডে
+       * তার পরে উঠতে পারে; তখন নিজের আপলোডকে "মিলিত" ধরলে
+       * অন্যের পুরনো মান ভুল করে বদল মনে হতো)। মোছায় base মুছে যায়। */
+      var en = UNSENT[docId];
+      loadSyncBase();
+      if (en.op === "del") { delete SYNCBASE[docId]; baseDirty = true; }
+      delete UNSENT[docId]; persistUnsent();
+      if (unsentCount() === 0) flushSyncBase(); else scheduleBaseFlush();
+    }
   }
 
   /* ---------------- Firebase কনফিগ পড়া (পুরনো FBS হুবহু) ---------------- */
@@ -332,10 +586,15 @@
   /* ---------------- লোড/সেভ ---------------- */
   function lsave() {
     PHOTOS = collectPhotos();
-    var photoOk = sset(photoKey(), JSON.stringify(PHOTOS));
-    PHOTO_SAVE_OK = photoOk;
+    /* v1.0.22: মূল হিসাবের সেভ আগে; জায়গা ভরলে পুরনো স্ন্যাপশট
+     * ছেঁটে আবার চেষ্টা — হিসাবের সেভ ছবি/স্ন্যাপশটের আগে। */
     var ok = sset(KEY, JSON.stringify(persistedData()));
+    if (!ok) {
+      saveSnapIndex(pruneSnapshots(loadSnapIndex(), { aggressive: true }));
+      ok = sset(KEY, JSON.stringify(persistedData()));
+    }
     LAST_LSAVE_OK = ok;
+    var photoOk = persistPhotos();
     if (!ok) {
       STORAGE_ERR_MSG = "ফোনের স্টোরেজ ভরে গেছে — সেভ হয়নি। ব্যাকআপ নিন।";
       setStatus("⚠ ফোনে সেভ হয়নি — স্টোরেজ ভরে গেছে। এখনই ব্যাকআপ নিন", 1);
@@ -345,6 +604,7 @@
       setStatus("⚠ ছবি সংরক্ষণ হয়নি — স্টোরেজ ভরে গেছে", 1);
       emitError(new Error("photo-storage-full"), { type: "photo-storage-full", msg: STORAGE_ERR_MSG });
     } else STORAGE_ERR_MSG = "";
+    if (baseDirty) flushSyncBase();
     return ok;
   }
   function save() {
@@ -398,13 +658,14 @@
   function snapEntryBiz(x) {
     if (x && x.biz != null) return x.biz;
     try {
-      var raw = sget(KEY + "-snap-" + x.id);
+      var raw = getSnapPayload(x.id);
       if (!raw) return 0;
       var snap = JSON.parse(raw);
       return snap && snap.data ? businessCount(snap.data) : 0;
     } catch (e) { return 0; }
   }
-  function pruneSnapshots(ix) {
+  function pruneSnapshots(ix, opts) {
+    opts = opts || {};
     var keep = { daily: 3, presync: 1, manual: 2, prerestore: 1 };
     var out = [], pruned = [];
     Object.keys(keep).forEach(function (reason) {
@@ -423,7 +684,24 @@
       var rescue = pruned.filter(function (x) { return snapEntryBiz(x) > 0; }).sort(function (a, b) { return b.ts - a.ts; })[0];
       if (rescue) { out.push(rescue); pruned = pruned.filter(function (x) { return x !== rescue; }); }
     }
-    pruned.forEach(function (x) { sdel(KEY + "-snap-" + x.id); });
+    /* v1.0.22: আকার-ভিত্তিক ছাঁটাই — সংখ্যার পাশাপাশি মোট আকারের
+     * সীমা; সেভ ব্যর্থতায় aggressive মোডে অর্ধেক পর্যন্ত ছাঁটা হয়।
+     * সবচেয়ে নতুন ও একমাত্র তথ্যসহ কপি কখনো ছাঁটা হয় না। */
+    out.sort(function (a, b) { return b.ts - a.ts; });
+    function totalBytes(list) { return list.reduce(function (s, x) { return s + (x.bytes || 0); }, 0); }
+    var budget = IDB_MIGRATED ? 24 * 1024 * 1024 : 1200 * 1024;
+    if (opts.aggressive) budget = Math.min(budget, Math.floor(totalBytes(out) / 2));
+    while (out.length > 1 && totalBytes(out) > budget) {
+      var victim = out[out.length - 1];
+      var bizLeft = out.filter(function (x) { return x !== victim && snapEntryBiz(x) > 0; }).length;
+      if (snapEntryBiz(victim) > 0 && bizLeft === 0) break;
+      out.pop(); pruned.push(victim);
+    }
+    pruned.forEach(function (x) {
+      sdel(KEY + "-snap-" + x.id); delete SNAP_PAYLOADS[x.id];
+      if (IDB_MIGRATED) idbDel("snaps", idbKey(x.id));
+    });
+    if (IDB_MIGRATED && pruned.length) gcBlobs();
     return out.sort(function (a, b) { return b.ts - a.ts; });
   }
   function takeSnapshot(reason) {
@@ -437,8 +715,30 @@
       if (goodDaily) return null;
     }
     var id = "sn" + now.toString(36) + Math.floor(Math.random() * 1e6).toString(36);
-    var payload = JSON.stringify({ data: persistedData(), photos: PHOTOS });
-    if (!sset(KEY + "-snap-" + id, payload)) return null; /* জায়গা না থাকলে স্ন্যাপশট নয় — মূল সেভ আটকায় না */
+    PHOTOS = collectPhotos();
+    var payload;
+    if (IDB_MIGRATED) {
+      /* v1.0.22: স্ন্যাপশটে ছবির কপি নয় — blob রেফারেন্স */
+      var refs = {};
+      Object.keys(PHOTOS).forEach(function (pid) {
+        var bk = blobKeyFor(PHOTOS[pid]); refs[pid] = bk; PHOTO_BLOBKEY[pid] = bk;
+        if (!BLOBS_WRITTEN[bk]) idbPutBlob(bk, PHOTOS[pid]);
+      });
+      payload = JSON.stringify({ data: persistedData(), photoRefs: refs });
+      SNAP_PAYLOADS[id] = payload;
+      idbPut("snaps", idbKey(id), payload).then(function (ok) {
+        if (!ok) sset(KEY + "-snap-" + id, JSON.stringify({ data: persistedData(), photos: PHOTOS })); /* IDB ব্যর্থ: পুরনো ধাঁচে localStorage-এ */
+        persistPhotoIndex();
+      });
+    } else {
+      payload = JSON.stringify({ data: persistedData(), photos: PHOTOS });
+      if (!sset(KEY + "-snap-" + id, payload)) {
+        /* জায়গা ভরা: পুরনো স্ন্যাপশট ছেঁটে আবার চেষ্টা */
+        saveSnapIndex(pruneSnapshots(loadSnapIndex(), { aggressive: true }));
+        if (!sset(KEY + "-snap-" + id, payload)) return null; /* তবু না হলে স্ন্যাপশট নয় — মূল সেভ আটকায় না */
+      }
+      SNAP_PAYLOADS[id] = payload;
+    }
     var tot = snapshotTotals(D);
     var ix = loadSnapIndex().filter(function (x) { return !(reason === "daily" && x.reason === "daily" && x.day === day); });
     ix.push({ id: id, ts: now, reason: reason || "manual", day: day, bytes: payload.length, records: countRecords(D), biz: tot.biz, recv: tot.recv, pay: tot.pay, stock: tot.stock, cash: tot.cash });
@@ -459,7 +759,7 @@
   }
   function listSnapshots() {
     return loadSnapIndex().slice().sort(function (a, b) { return b.ts - a.ts; }).map(function (x) {
-      if (x.biz == null) { var t = null; try { var raw = sget(KEY + "-snap-" + x.id); var snap = raw ? JSON.parse(raw) : null; if (snap && snap.data) t = snapshotTotals(snap.data); } catch (e) {} if (t) { x = Object.assign({}, x, t); } }
+      if (x.biz == null) { var t = null; try { var raw = getSnapPayload(x.id); var snap = raw ? JSON.parse(raw) : null; if (snap && snap.data) t = snapshotTotals(snap.data); } catch (e) {} if (t) { x = Object.assign({}, x, t); } }
       return x;
     });
   }
@@ -487,18 +787,25 @@
     (kinds || Object.keys(data || {})).forEach(function (k) {
       if (!Array.isArray(data[k])) return;
       data[k].forEach(function (r) {
-        if (r && r.id) { r._u = now; r._dev = dev; delete r._bf; docIds.push(docIdFor(k, r.id)); }
+        if (r && r.id) { r._u = now; r._dev = dev; delete r._bf; delete r._fs; docIds.push(docIdFor(k, r.id)); }
       });
     });
     return docIds;
   }
   function restoreSnapshot(id, opts) {
     opts = opts || {};
-    var raw = sget(KEY + "-snap-" + id);
-    if (!raw) return Promise.resolve({ ok: false, error: "স্ন্যাপশট পাওয়া যায়নি।" });
-    var snap;
-    try { snap = JSON.parse(raw); } catch (e) { return Promise.resolve({ ok: false, error: "স্ন্যাপশট পড়া যায়নি।" }); }
-    if (!snap || !snap.data) return Promise.resolve({ ok: false, error: "স্ন্যাপশট পড়া যায়নি।" });
+    var raw0 = getSnapPayload(id);
+    var getRaw = raw0 != null ? Promise.resolve(raw0) : (IDB_MIGRATED ? idbGet("snaps", idbKey(id)) : Promise.resolve(null));
+    return getRaw.then(function (raw) {
+      if (raw != null) SNAP_PAYLOADS[id] = raw;
+      if (!raw) return { ok: false, error: "স্ন্যাপশট পাওয়া যায়নি।" };
+      var snap;
+      try { snap = JSON.parse(raw); } catch (e) { return { ok: false, error: "স্ন্যাপশট পড়া যায়নি।" }; }
+      if (!snap || !snap.data) return { ok: false, error: "স্ন্যাপশট পড়া যায়নি।" };
+      return snapPayloadPhotos(snap).then(function (photoRes) { return doRestoreSnapshot(id, opts, snap, photoRes); });
+    });
+  }
+  function doRestoreSnapshot(id, opts, snap, photoRes) {
     var restored = Object.assign(H.emptyData(), snap.data);
     /* v1.0.21: আগে migrate (শাখা-ছাপ বসে), তারপর শাখা মিলকরণ —
      * উল্টো ক্রমে migrate ডুপ্লিকেট প্রধান শাখা বসিয়ে দিত। */
@@ -531,7 +838,8 @@
     /* বর্তমানে আছে কিন্তু স্ন্যাপশটে নেই — ক্লাউডেও মোছা যাবে (সত্যিকারের ফেরত) */
     delList.forEach(function (d) { markUnsent(d.k, d.id, "del", src); });
     D = restored;
-    PHOTOS = (snap.photos && typeof snap.photos === "object") ? snap.photos : {};
+    PHOTOS = (photoRes && photoRes.photos && typeof photoRes.photos === "object") ? photoRes.photos : {};
+    if (photoRes && photoRes.refs) PHOTO_BLOBKEY = Object.assign({}, photoRes.refs);
     rehydratePhotos();
     /* v1.0.21: তাজা ছাপ + ফেরত-তালা — সিঙ্ক-ডাউন ফেরত আনা রেকর্ড
      * ফেলতে পারবে না, ক্লাউডে পৌঁছানো পর্যন্ত। */
@@ -552,7 +860,7 @@
     var finalTotals = snapshotTotals(D);
     emit("snapshotRestored", { id: id, totals: finalTotals, persistOk: persistOk });
     scheduleRetryUnsent(0);
-    return Promise.resolve({ ok: true, records: countRecords(D), delCount: delList.length, putCount: putCount, totals: finalTotals, persistOk: persistOk });
+    return Promise.resolve({ ok: true, records: countRecords(D), delCount: delList.length, putCount: putCount, totals: finalTotals, persistOk: persistOk, photosMissing: (photoRes && photoRes.missing) || 0 });
   }
   function load() {
     FBS = readFbConfig();
@@ -566,6 +874,13 @@
     D = Object.assign(H.emptyData(), parsed || {});
     rehydratePhotos(); /* v1.0.16 (#2) */
     H.migrateData(D, { numLocale: sget("hisab-num") || undefined });
+    /* v1.0.22: থিম ডিভাইস-স্থানীয় — প্রথমবার পুরনো সিঙ্ক-হওয়া থিমটা
+     * এই ডিভাইসে নেওয়া হয়, তারপর settings থেকে থিম সরিয়ে দেওয়া হয়
+     * (আর ক্লাউডে যাবে না)। */
+    if (sget(THEME_KEY) == null && D.settings && D.settings.theme) setTheme(D.settings.theme);
+    if (D.settings) delete D.settings.theme;
+    loadSyncBase(); loadChoices(); loadResolved();
+    initIdbStorage(); /* v1.0.22: ছবি/স্ন্যাপশট IDB-তে (async; ব্যর্থ হলে localStorage পথই থাকে) */
     var recBoot = H.reconcileBranches(D, []); /* v1.0.20: অনাথ branchId main-এ, ডুপ্লিকেট শাখা এক */
     if (recBoot && (recBoot.remapped || recBoot.orphans)) lsave(); /* v1.0.21: বুটে মেলানো শাখা সংরক্ষিত থাকে */
     loadRetryHalt();
@@ -597,6 +912,10 @@
     HISTQ = []; if (histTimer) { clearTimeout(histTimer); histTimer = null; } histFlushing = false;
     lastDocsFp = null; snapPending = null; snapFirst = true; stampBfRunning = false; pendingWipe = null;
     LAST_LSAVE_OK = true; PHOTO_SAVE_OK = true; STORAGE_ERR_MSG = ""; PHOTOS = {}; PENDING_CONFLICTS = []; CONVERTING = {};
+    IDB_MIGRATED = false; BLOBS = {}; BLOBS_WRITTEN = {}; PHOTO_BLOBKEY = {}; SNAP_PAYLOADS = {};
+    SYNCBASE = {}; SYNCBASE_LOADED = false; BASE_UPDATES = {}; baseDirty = false; baseFlushAt = 0;
+    if (baseFlushTimer) { clearTimeout(baseFlushTimer); baseFlushTimer = null; }
+    SYNC_CHOICES = []; CHOICES_LOADED = false; RESOLVED = {}; RESOLVED_LOADED = false; PENDING_MERGE_EVENTS = [];
     if (startMembers.on) startMembers.on = 0;
     return load();
   }
@@ -631,8 +950,398 @@
     return id;
   }
   var PENDING_CONFLICTS = [];
-  function stampRecord(record) {
-    if (record && typeof record === "object") { record._u = Date.now(); record._dev = deviceId(); delete record._bf; }
+  /* v1.0.22: ঘরভিত্তিক সিঙ্ক-মিল — প্রতিটা ঘরের বদলের ছাপ (_fs)
+   * ও শেষ মিলিত অবস্থার ঘর-hash (sync base)। দুই ডিভাইসে একই
+   * রেকর্ডের আলাদা ঘরে বদল হলে দুটোই থাকে; একই ঘরে বদল হলে
+   * বাছাই সারিতে যায় (নীরবে বাতিল নয়)। base না থাকলে (পুরনো
+   * রেকর্ড) আগের পুরো-রেকর্ড আচরণই থাকে — তথ্য হারায় না। */
+  var SYNCBASE = {};       /* docId -> {field: hash} */
+  var SYNCBASE_LOADED = false;
+  var BASE_UPDATES = {};   /* rebuild-এ জমা base বদল (flush পর্যন্ত অপেক্ষা) */
+  var baseDirty = false;
+  var PENDING_MERGE_EVENTS = [];
+  var SYNC_CHOICES = [];   /* বাছাই বাকি: একই ঘরে দুই বদল */
+  var CHOICES_LOADED = false;
+  var RESOLVED = {};       /* cid -> {hash, t} (বাছাই হয়ে গেছে, আপলোড বাকি) */
+  var RESOLVED_LOADED = false;
+  function syncBaseKey() { return KEY + "-syncbase"; }
+  function loadSyncBase() {
+    if (SYNCBASE_LOADED) return;
+    SYNCBASE_LOADED = true;
+    try { var o = JSON.parse(sget(syncBaseKey()) || "null"); if (o && typeof o === "object" && !Array.isArray(o)) SYNCBASE = o; } catch (e) { SYNCBASE = {}; }
+  }
+  var baseFlushAt = 0, baseFlushTimer = null;
+  function flushSyncBase() {
+    if (!baseDirty) return;
+    baseDirty = false;
+    baseFlushAt = Date.now();
+    sset(syncBaseKey(), JSON.stringify(SYNCBASE));
+  }
+  /* base দ্রুত স্থায়ী করা (রিস্টার্টে হারালে ঘরভিত্তিক মিল পিছিয়ে
+   * যায়) — তবে বাল্ক সিঙ্কে প্রতি রেকর্ডে পুরো ফাইল লেখা নয়। */
+  function scheduleBaseFlush() {
+    if (!baseDirty) return;
+    if (Date.now() - baseFlushAt >= 200) { flushSyncBase(); return; }
+    if (baseFlushTimer) return;
+    baseFlushTimer = setTimeout(function () { baseFlushTimer = null; flushSyncBase(); }, 250);
+  }
+  function flushBaseUpdates() {
+    loadSyncBase();
+    Object.keys(BASE_UPDATES).forEach(function (docId) {
+      if (BASE_UPDATES[docId] === null) delete SYNCBASE[docId];
+      else SYNCBASE[docId] = BASE_UPDATES[docId];
+    });
+    BASE_UPDATES = {};
+    baseDirty = true;
+    flushSyncBase();
+  }
+  function getBase(kind, id) { loadSyncBase(); return SYNCBASE[docIdFor(kind, id)] || null; }
+  function fieldHash(v) {
+    v = resolvePhotoVal(v); /* ph: রেফারেন্স আর আসল ছবি একই মান */
+    if (v === undefined) return "∅";
+    var s;
+    try { s = JSON.stringify(v); } catch (e) { s = String(v); }
+    if (s === undefined) return "∅";
+    var h1 = 5381, h2 = 52711;
+    for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); h1 = ((h1 << 5) + h1 + c) | 0; h2 = ((h2 << 5) + h2 + c) | 0; }
+    return (h1 >>> 0).toString(36) + "." + (h2 >>> 0).toString(36) + ":" + s.length;
+  }
+  var STAMP_SKIP = { _u: 1, _dev: 1, _bf: 1, _fs: 1, id: 1 };
+  function recordFields(rec) {
+    var f = {};
+    Object.keys(rec || {}).forEach(function (k) { if (!STAMP_SKIP[k]) f[k] = 1; });
+    return f;
+  }
+  function hashesOf(rec) {
+    var out = {};
+    Object.keys(recordFields(rec)).forEach(function (f) { out[f] = fieldHash(rec[f]); });
+    return out;
+  }
+  function hashesOfSettings(s) {
+    var out = {};
+    Object.keys(s || {}).forEach(function (f) { if (f !== "_fs" && f !== "theme") out[f] = fieldHash(s[f]); });
+    return out;
+  }
+  /* base-এ ঘরপ্রতি [hash, ছাপের সময়, ডিভাইস] থাকে — শুধু hash
+   * থাকলে পুরনো (base-এর আগের) কপির মানকে "বদল" ভুল ধরা হতো। */
+  function baseOf(rec) {
+    var out = {};
+    Object.keys(recordFields(rec)).forEach(function (f) {
+      var fs = rec._fs && rec._fs[f];
+      out[f] = [fieldHash(rec[f]), fs ? fs[0] : H.num(rec._u), fs ? fs[1] : (rec._dev || "")];
+    });
+    return out;
+  }
+  function baseOfSettings(s) {
+    var out = {};
+    Object.keys(s || {}).forEach(function (f) {
+      if (f === "_fs" || f === "theme") return;
+      var fs = s._fs && s._fs[f];
+      out[f] = [fieldHash(s[f]), fs ? fs[0] : 0, fs ? fs[1] : ""];
+    });
+    return out;
+  }
+  function baseHashOf(baseEntry) { return Array.isArray(baseEntry) ? baseEntry[0] : baseEntry; }
+  function baseTimeOf(baseEntry) { return Array.isArray(baseEntry) ? H.num(baseEntry[1]) : 0; }
+  function deviceLabel() {
+    var l = sget("hisab-device-label");
+    if (l) return l;
+    var isNative = false;
+    try { isNative = !!(root.Capacitor && root.Capacitor.isNativePlatform && root.Capacitor.isNativePlatform()); } catch (e) {}
+    return isNative ? "ফোন" : "কম্পিউটার";
+  }
+  function stampFields(rec, fields, t, resolvedFlag) {
+    if (!rec || typeof rec !== "object") return;
+    rec._fs = rec._fs || {};
+    var dev = deviceId(), lab = deviceLabel();
+    /* ৪র্থ উপাদান 1 = মালিকের বাছাইয়ের ছাপ (৫ম: বাছা মানের hash) —
+     * অন্য ডিভাইসে বাছাই নিজে থেকে মুছে যেতে এই চিহ্ন লাগে। মান
+     * আবার বদলালে চিহ্ন থাকে না (নতুন বদল নতুন বাছাই পেতে পারে)। */
+    fields.forEach(function (f) {
+      var prev = rec._fs[f];
+      var keepMark = resolvedFlag || (prev && prev[3] === 1 && prev[4] === fieldHash(rec[f]));
+      rec._fs[f] = keepMark ? [t, dev, lab, 1, fieldHash(rec[f])] : [t, dev, lab];
+    });
+  }
+  function diffFields(a, b) {
+    var fields = {}, out = [];
+    [a, b].forEach(function (r) { Object.keys(recordFields(r)).forEach(function (f) { fields[f] = 1; }); });
+    Object.keys(fields).forEach(function (f) { if (fieldHash(a ? a[f] : undefined) !== fieldHash(b ? b[f] : undefined)) out.push(f); });
+    return out;
+  }
+  function changedFieldsVsBase(kind, rec) {
+    var base = getBase(kind, rec && rec.id);
+    var fields = Object.keys(recordFields(rec));
+    if (!base) return fields;
+    /* মোছা ঘরও বদল — base-এ থাকা কিন্তু রেকর্ডে নেই এমন ঘরেও ছাপ পড়ে */
+    Object.keys(base).forEach(function (f) { if (fields.indexOf(f) < 0) fields.push(f); });
+    return fields.filter(function (f) { return fieldHash(rec[f]) !== baseHashOf(base[f]); });
+  }
+  function stampRecord(record, kind, changed) {
+    if (!record || typeof record !== "object") return;
+    record._u = Date.now(); record._dev = deviceId(); delete record._bf;
+    var fields = changed || (kind ? changedFieldsVsBase(kind, record) : Object.keys(recordFields(record)));
+    stampFields(record, fields, record._u);
+  }
+  /* সেটিংসের ঘর-ছাপ: শুধু আসল বদলানো ঘরে ছাপ — সব ঘরে ছাপ দিলে
+   * অন্য ডিভাইসের আসল বদল পুরনো মানের ছাপে হারিয়ে যেত। base
+   * না থাকলে ডিফল্ট সেটিংসের সাথে মিলিয়ে বদল ধরা হয়। */
+  function stampSettings(changed, t, resolvedFlag) {
+    if (!D.settings || typeof D.settings !== "object") return;
+    t = t || Date.now();
+    var fields = changed;
+    if (!fields) {
+      var base = getBase("settings", "") || baseOfSettings(H.emptyData().settings);
+      fields = Object.keys(hashesOfSettings(D.settings)).filter(function (f) { return fieldHash(D.settings[f]) !== baseHashOf(base[f]); });
+    }
+    stampFields(D.settings, fields, t, resolvedFlag);
+  }
+  function settingsForSync() {
+    var s = H.clone(D.settings || {});
+    delete s.theme; /* v1.0.22: থিম ডিভাইস-স্থানীয়, ক্লাউডে যায় না */
+    return s;
+  }
+  /* v1.0.22: থিম ডিভাইস-স্থানীয় — সিঙ্ক ও ব্যাকআপ থেকে বাদ */
+  var THEME_KEY = "hisab-theme-local";
+  function getTheme() {
+    var v = sget(THEME_KEY);
+    return (v === "light" || v === "dark" || v === "system") ? v : "system";
+  }
+  function setTheme(v) {
+    if (["light", "dark", "system"].indexOf(v) < 0) v = "system";
+    sset(THEME_KEY, v);
+    return v;
+  }
+  /* ঘরের কার্যকর ছাপ: _fs থাকলে সেটাই; পুরনো সংস্করণের এডিটে
+   * (_fs নেই/পুরনো) রেকর্ডের ছাপই ঘরের ছাপ ধরা হয়। */
+  function effStamp(rec, f, baseHash) {
+    var fs = rec && rec._fs && rec._fs[f];
+    var changed = baseHash === undefined ? true : fieldHash(rec ? rec[f] : undefined) !== baseHash;
+    /* ছাপ বিশ্বাসযোগ্য: মান বদলায়নি, অথবা ছাপ রেকর্ডের ছাপের
+     * চেয়ে পুরনো নয় (সেটিংসে রেকর্ড-ছাপ নেই — ঘরের ছাপই সত্য),
+     * অথবা ছাপের ডিভাইসই রেকর্ডের শেষ লেখক। পুরনো সংস্করণের
+     * এডিটে (_fs পুরনো, _dev নতুন) রেকর্ডের ছাপই ঘরের ছাপ। */
+    if (fs && (!changed || fs[0] >= H.num(rec && rec._u) || fs[1] === (rec && rec._dev))) return fs;
+    return [H.num(rec && rec._u), (rec && rec._dev) || "", ""];
+  }
+  var FIELD_LABELS = {
+    n: "নাম", sp: "বিক্রয় মূল্য", cp: "ক্রয়মূল্য", pp: "ক্রয়মূল্য", unit: "একক", u: "একক", min: "কম স্টকের সীমা",
+    image: "ছবি", photo: "ছবি", barcode: "বারকোড", d: "তারিখ", who: "পক্ষ", ph: "মোবাইল", ad: "ঠিকানা",
+    items: "পণ্য", costs: "খরচ", dc: "ইনভয়েজ ডিসকাউন্ট", dv: "ডেলিভারি চার্জ", pm: "পরিশোধ", a: "টাকা",
+    m: "মাধ্যম", c: "খাত", branchId: "শাখা", no: "নম্বর", amount: "টাকা", name: "নাম", addr: "ঠিকানা",
+    note: "বিবরণ", title: "শিরোনাম", text: "নোট", stock: "স্টক", q: "পরিমাণ", day: "দিন", auto: "অটো",
+    lang: "ভাষা", numLocale: "সংখ্যার ধরন", receipt: "রসিদ", features: "ফিচার অন/অফ", deliveryOptions: "ডেলিভারির ধরন",
+    expiryWarnDays: "মেয়াদ সতর্কতা (দিন)", dueWarnDays: "বকেয়া সতর্কতা (দিন)", belowCostWarn: "ক্রয়মূল্যের কমে বিক্রির সতর্কতা",
+    transferApprovalThreshold: "শাখায় পাঠানোর অনুমোদনের সীমা", labelSize: "লেবেলের মাপ", labelMode: "লেবেল ছাপার ধরন"
+  };
+  function fieldLabel(k, f) { return FIELD_LABELS[f] || f; }
+  function fmtVal(v) {
+    if (v === undefined) return "(মুছে ফেলা)";
+    if (v === null) return "—";
+    if (typeof v === "string" && v.indexOf("data:") === 0) return "ছবি";
+    if (typeof v === "boolean") return v ? "হ্যাঁ" : "না";
+    if (typeof v === "number") return String(v);
+    if (Array.isArray(v)) {
+      if (v.length && v[0] && typeof v[0] === "object" && "i" in v[0]) return v.map(function (x) { return x.i + "×" + x.q + "@" + x.u; }).join("; ");
+      var s = JSON.stringify(v); return s.length > 60 ? s.slice(0, 60) + "…" : s;
+    }
+    if (typeof v === "object") { var s2 = JSON.stringify(v); return s2.length > 60 ? s2.slice(0, 60) + "…" : s2; }
+    var str = String(v); return str.length > 60 ? str.slice(0, 60) + "…" : str;
+  }
+  /* ---- সিঙ্ক-বাছাই সারি (একই ঘরে দুই বদল) ---- */
+  function choicesKey() { return KEY + "-syncchoices"; }
+  function loadChoices() {
+    if (CHOICES_LOADED) return;
+    CHOICES_LOADED = true;
+    try { var o = JSON.parse(sget(choicesKey()) || "null"); if (Array.isArray(o)) SYNC_CHOICES = o; } catch (e) {}
+  }
+  function saveChoices() { sset(choicesKey(), JSON.stringify(SYNC_CHOICES)); }
+  function resolvedKey() { return KEY + "-syncresolved"; }
+  function loadResolved() {
+    if (RESOLVED_LOADED) return;
+    RESOLVED_LOADED = true;
+    try { var o = JSON.parse(sget(resolvedKey()) || "null"); if (o && typeof o === "object" && !Array.isArray(o)) RESOLVED = o; } catch (e) {}
+  }
+  function saveResolved() { sset(resolvedKey(), JSON.stringify(RESOLVED)); }
+  function choiceVal(v) {
+    if (v === undefined) return { del: true, hash: fieldHash(undefined) };
+    if (typeof v === "string" && v.indexOf("data:") === 0 && v.length > 4000) {
+      var bk = blobKeyFor(v); BLOBS[bk] = v; idbPutBlob(bk, v);
+      return { blob: bk, hash: fieldHash(v) };
+    }
+    return { v: H.clone(v), hash: fieldHash(v) };
+  }
+  function queueChoice(kind, id, ref, field, lv, cv, ls, cs, provisional) {
+    loadChoices();
+    var cid = kind + "|" + id + "|" + field;
+    var entry = {
+      cid: cid, k: kind, id: id, field: field, ref: ref || "",
+      l: choiceVal(lv), c: choiceVal(cv),
+      lt: ls[0], ld: ls[1], llab: ls[2] || "", ct: cs[0], cd: cs[1], clab: cs[2] || "",
+      prov: provisional, at: Date.now()
+    };
+    var ex = SYNC_CHOICES.find(function (c) { return c.cid === cid; });
+    if (ex) Object.assign(ex, entry); else SYNC_CHOICES.push(entry);
+    saveChoices();
+  }
+  function syncChoiceCount() { loadChoices(); return SYNC_CHOICES.length; }
+  function choiceDisplay(cv) {
+    if (!cv) return { text: "—" };
+    if (cv.del) return { text: "(মুছে ফেলা)" };
+    if (cv.blob) return { text: "ছবি", photo: BLOBS[cv.blob] || "" };
+    if (typeof cv.v === "string" && cv.v.indexOf("data:") === 0) return { text: "ছবি", photo: cv.v };
+    return { text: fmtVal(cv.v) };
+  }
+  function syncChoices() {
+    loadChoices();
+    var my = deviceId();
+    return SYNC_CHOICES.map(function (c) {
+      return {
+        cid: c.cid, k: c.k, id: c.id, field: c.field, label: fieldLabel(c.k, c.field), ref: c.ref,
+        l: choiceDisplay(c.l), c: choiceDisplay(c.c),
+        lt: c.lt, ct: c.ct,
+        ldev: c.ld === my ? ((c.llab || deviceLabel()) + " (এই ডিভাইস)") : (c.llab ? "অন্য ডিভাইস (" + c.llab + ")" : "অন্য ডিভাইস"),
+        cdev: c.cd === my ? ((c.clab || deviceLabel()) + " (এই ডিভাইস)") : (c.clab ? "অন্য ডিভাইস (" + c.clab + ")" : "অন্য ডিভাইস"),
+        prov: c.prov, at: c.at
+      };
+    });
+  }
+  function resolveChoiceValue(cv) {
+    if (!cv || cv.del) return Promise.resolve(undefined);
+    if (cv.blob) {
+      if (BLOBS[cv.blob]) return Promise.resolve(BLOBS[cv.blob]);
+      return idbGet("blobs", idbKey(cv.blob)).then(function (v) { return typeof v === "string" ? v : undefined; });
+    }
+    return Promise.resolve(H.clone(cv.v));
+  }
+  /* মালিকের বাছাই: বাছা মান তাজা ছাপসহ লেখা হয়, ক্লাউডে যায়;
+   * অন্য ডিভাইসে নতুন ছাপ দেখে তাদের বাছাই নিজে থেকে মুছে যায়। */
+  function resolveSyncChoice(cid, side) {
+    loadChoices(); loadResolved();
+    var c = SYNC_CHOICES.find(function (x) { return x.cid === cid; });
+    if (!c) return Promise.resolve({ ok: false, error: "বাছাইটি আর নেই।" });
+    var chosenCv = side === "l" ? c.l : c.c;
+    var otherCv = side === "l" ? c.c : c.l;
+    return resolveChoiceValue(chosenCv).then(function (val) {
+      return resolveChoiceValue(otherCv).then(function (otherVal) {
+        var t = Date.now();
+        var job;
+        if (c.k === "settings") {
+          if (val === undefined) delete D.settings[c.field]; else D.settings[c.field] = val;
+          stampSettings([c.field], t, true);
+          job = saveSettings();
+        } else {
+          var rec = (D[c.k] || []).find(function (x) { return x.id === c.id; });
+          if (!rec) {
+            SYNC_CHOICES = SYNC_CHOICES.filter(function (x) { return x.cid !== cid; }); saveChoices();
+            return { ok: false, error: "রেকর্ডটি আর নেই — বাছাই বাদ দেওয়া হয়েছে।" };
+          }
+          if (val === undefined) delete rec[c.field]; else rec[c.field] = val;
+          stampFields(rec, [c.field], t, true);
+          rec._u = t; rec._dev = deviceId(); delete rec._bf;
+          job = cput(c.k, rec);
+        }
+        RESOLVED[cid] = { hash: fieldHash(val), t: t }; saveResolved();
+        SYNC_CHOICES = SYNC_CHOICES.filter(function (x) { return x.cid !== cid; }); saveChoices();
+        return Promise.resolve(job).then(function () {
+          return logHistory("সিঙ্ক-বাছাই", {
+            k: c.k === "settings" ? "" : c.k, ent: c.k === "settings" ? "সেটিংস" : (H.ENT[c.k] || c.k), ref: c.ref,
+            ch: [[fieldLabel(c.k, c.field), fmtVal(otherVal), fmtVal(val)]]
+          }).then(function () {
+            lsave(); emit("syncChoices", { count: syncChoiceCount() }); updateSyncStatus();
+            return { ok: true, remaining: syncChoiceCount() };
+          });
+        });
+      });
+    });
+  }
+  /* ঘরভিত্তিক মিল: base থাকলে তিন-পক্ষের মিল; না থাকলে পুরনো
+   * পুরো-রেকর্ড আচরণ (ঘর ধরে প্রয়োগ, ফল একই)। */
+  function mergeFields(kind, id, ref, local, cloud, events) {
+    var base = kind === "settings" ? getBase("settings", "") : getBase(kind, id);
+    var merged = H.clone(cloud);
+    var fields = {};
+    [local, cloud].forEach(function (r) {
+      Object.keys(r || {}).forEach(function (f) { if (!STAMP_SKIP[f] && f !== "theme") fields[f] = 1; });
+    });
+    if (base) Object.keys(base).forEach(function (f) { fields[f] = 1; });
+    merged._fs = Object.assign({}, (cloud && cloud._fs) || {});
+    var localWon = false, clash = false;
+    Object.keys(fields).forEach(function (f) {
+      var lv = local ? local[f] : undefined, cv = cloud ? cloud[f] : undefined;
+      var lh = fieldHash(lv), ch = fieldHash(cv);
+      var bh = base ? baseHashOf(base[f]) : undefined;
+      var bt = base ? baseTimeOf(base[f]) : 0;
+      var ls = effStamp(local, f, bh), cs = effStamp(cloud, f, bh);
+      function applyLocal(src) {
+        if (lv === undefined) delete merged[f]; else merged[f] = H.clone(lv);
+        merged._fs[f] = ls; localWon = true;
+        events.push({ k: kind, id: id, ref: ref, field: f, from: cv, to: lv, src: src || "local" });
+      }
+      function applyCloud(src) {
+        if (cv === undefined) delete merged[f]; else merged[f] = H.clone(cv);
+        merged._fs[f] = cs;
+        events.push({ k: kind, id: id, ref: ref, field: f, from: lv, to: cv, src: src || "cloud" });
+      }
+      if (lh === ch) {
+        if (lv === undefined) delete merged[f]; else merged[f] = H.clone(lv);
+        merged._fs[f] = ls[0] > cs[0] ? ls : cs;
+        return;
+      }
+      if (!base) {
+        /* পুরনো আচরণ: পুরো রেকর্ডের ছাপে জয় */
+        var localNewer = local && !local._bf && H.num(local._u) > H.num(cloud && cloud._u);
+        if (localNewer) applyLocal("local"); else applyCloud("cloud");
+        return;
+      }
+      /* base-এ ঘরটাই নেই (নতুন ঘর/migrate-ডিফল্ট): যেদিকে মান আছে
+       * সেদিকই জেতে — অনুপস্থিতিকে "বদল" ধরা হয় না। */
+      if (bh === undefined) {
+        if (lv === undefined) { applyCloud("cloud"); return; }
+        if (cv === undefined) { applyLocal("local"); return; }
+      }
+      /* বদল = মান base থেকে আলাদা + ছাপ base-এর ছাপের চেয়ে পুরনো নয়
+       * (base-এর আগের পুরনো কপির মান বদল নয়)। ছাপ ছাড়া অনুপস্থিত
+       * ঘর মোছা নয় — পুরনো সংস্করণের রেকর্ডে ঘরটা ছিলই না। আসল
+       * মোছায় ঘরের ছাপ থাকে। */
+      var lDel = lv === undefined && !(local && local._fs && local._fs[f]);
+      var cDel = cv === undefined && !(cloud && cloud._fs && cloud._fs[f]);
+      var lChanged = lh !== bh && ls[0] >= bt && !lDel, cChanged = ch !== bh && cs[0] >= bt && !cDel;
+      if (lChanged && !cChanged) { applyLocal("local"); return; }
+      if (cChanged && !lChanged) { applyCloud("cloud"); return; }
+      if (!lChanged && !cChanged) {
+        /* কারো বদল নেই: যার মান base-এর সমান সেটাই থাকে (নীরবে —
+         * এটা সংঘর্ষ নয়)। দুটোই base থেকে আলাদা কিন্তু ছাপ পুরনো
+         * হলে নতুন ছাপের মান জেতে। */
+        if (lh === bh) { if (lv === undefined) delete merged[f]; else merged[f] = H.clone(lv); merged._fs[f] = ls.slice(); return; }
+        if (ch === bh) { if (cv === undefined) delete merged[f]; else merged[f] = H.clone(cv); merged._fs[f] = cs.slice(); return; }
+        if (ls[0] > cs[0]) applyLocal("local"); else applyCloud("cloud");
+        return;
+      }
+      /* দুই পক্ষেই বদল — বাছাই হয়ে থাকলে সেটাই জেতে */
+      loadResolved();
+      var cid = kind + "|" + id + "|" + f;
+      var rz = RESOLVED[cid];
+      if (rz && (lh === rz.hash || ch === rz.hash) && Math.max(ls[0], cs[0]) <= rz.t) {
+        if (lh === rz.hash) applyLocal("resolved"); else applyCloud("resolved");
+        return;
+      }
+      if (rz && Math.max(ls[0], cs[0]) > rz.t) { delete RESOLVED[cid]; saveResolved(); }
+      /* অন্য ডিভাইসে বাছাই হয়ে গেছে (বাছাইয়ের ছাপ) — আবার বাছাই নয় */
+      if (cs[3] === 1 && cs[4] === ch && cs[0] >= ls[0]) { applyCloud("resolved"); return; }
+      if (ls[3] === 1 && ls[4] === lh && ls[0] >= cs[0]) { applyLocal("resolved"); return; }
+      clash = true;
+      var winLocal = ls[0] > cs[0] || (ls[0] === cs[0] && H.num(local && local._u) > H.num(cloud && cloud._u));
+      queueChoice(kind, id, ref, f, lv, cv, ls, cs, winLocal ? "l" : "c");
+      if (winLocal) applyLocal("local"); else applyCloud("cloud");
+      events[events.length - 1].clash = true;
+    });
+    if (kind !== "settings") {
+      merged._u = Math.max(H.num(local && local._u), H.num(cloud && cloud._u));
+      merged._dev = H.num(local && local._u) >= H.num(cloud && cloud._u) ? (local && local._dev) : (cloud && cloud._dev);
+      if (local && local._bf && cloud && cloud._bf) merged._bf = 1; else delete merged._bf;
+    }
+    return { merged: merged, localWon: localWon, clash: clash };
   }
   /* v1.0.17 (#7): v1.0.16-এর আগের রেকর্ডে ডিভাইস-স্ট্যাম্প নেই — আপডেটের
    * পর প্রথম সিঙ্কে (ও লোডে) স্ট্যাম্প-ছাড়া রেকর্ডে বর্তমান ডিভাইস/সময়ের
@@ -688,7 +1397,7 @@
       if (Array.isArray(v)) return v.map(norm);
       if (v && typeof v === "object") {
         var o = {};
-        Object.keys(v).sort().forEach(function (k) { if (k !== "_u" && k !== "_dev" && k !== "_bf") o[k] = norm(v[k]); });
+        Object.keys(v).sort().forEach(function (k) { if (k !== "_u" && k !== "_dev" && k !== "_bf" && k !== "_fs") o[k] = norm(v[k]); });
         return o;
       }
       return v;
@@ -697,14 +1406,15 @@
   }
   function cput(kind, record, opts) {
     opts = opts || {};
-    if (kind !== "settings" && kind !== "lockedMonths") stampRecord(record);
+    if (kind === "settings") stampSettings();
+    else if (kind !== "lockedMonths") stampRecord(record, kind, opts.changedFields);
     if (!opts.skipLocalSave) lsave();
     if (!col) return Promise.resolve(true);
     if (!opts.quiet) setStatus("সেভ হচ্ছে…");
     markUnsent(kind, record && record.id, "put");
-    var body = kind === "settings" ? { j: JSON.stringify(D.settings) } :
+    var body = kind === "settings" ? { j: JSON.stringify(settingsForSync()) } :
       kind === "lockedMonths" ? { j: JSON.stringify(D.lockedMonths || []) } :
-      { j: JSON.stringify(record) };
+      { j: JSON.stringify(recordForCloud(record)) };
     return col.doc(docIdFor(kind, record && record.id)).set(body).then(function () {
       clearUnsent(kind, record && record.id);
       if (!opts.quiet) updateSyncStatus(); return true;
@@ -742,9 +1452,9 @@
    * মাঝে yield — UI আটকায় না, অগ্রগতি সংরক্ষিত থাকে। */
   function cloudBatchAvailable() { return !!(fbFs && typeof fbFs.batch === "function" && col); }
   function opBody(kind, record) {
-    return kind === "settings" ? { j: JSON.stringify(D.settings) } :
+    return kind === "settings" ? { j: JSON.stringify(settingsForSync()) } :
       kind === "lockedMonths" ? { j: JSON.stringify(D.lockedMonths || []) } :
-      { j: JSON.stringify(record) };
+      { j: JSON.stringify(recordForCloud(record)) };
   }
   function commitOneOp(op) {
     var ref = col.doc(op.docId);
@@ -955,21 +1665,31 @@
     });
   }
   function put(kind, record) {
-    if (kind === "settings") { D.settings = record; save(); return cput("settings").then(function () { emit("put", { k: kind }); return record; }); }
+    if (kind === "settings") { D.settings = record; if (D.settings) delete D.settings.theme; save(); return cput("settings").then(function () { emit("put", { k: kind }); return record; }); }
     if (kind === "lockedMonths") { D.lockedMonths = record; save(); return cput("lockedMonths").then(function () { emit("put", { k: kind }); return record; }); }
     if (!Array.isArray(D[kind])) D[kind] = [];
     var i = D[kind].findIndex(function (x) { return x.id === record.id; });
+    var prev = i >= 0 ? D[kind][i] : null;
+    var changed = prev && prev !== record ? diffFields(prev, record) : undefined;
     if (i < 0) D[kind].push(record); else D[kind][i] = record;
     lsave();
-    return cput(kind, record).then(function () { emit("put", { k: kind, id: record.id }); return record; });
+    return cput(kind, record, { changedFields: changed }).then(function () {
+      /* নতুন রেকর্ডের জন্ম-অবস্থাই তার প্রথম মিলিত ভিত্তি */
+      if (i < 0 && record.id && !getBase(kind, record.id)) { loadSyncBase(); SYNCBASE[docIdFor(kind, record.id)] = baseOf(record); baseDirty = true; scheduleBaseFlush(); }
+      emit("put", { k: kind, id: record.id }); return record;
+    });
   }
   function putLocal(kind, record) {
-    if (kind === "settings") { D.settings = record; return; }
+    if (kind === "settings") { D.settings = record; if (D.settings) delete D.settings.theme; return; }
     if (kind === "lockedMonths") { D.lockedMonths = record; return; }
-    stampRecord(record);
     if (!Array.isArray(D[kind])) D[kind] = [];
     var i = D[kind].findIndex(function (x) { return x.id === record.id; });
-    if (i < 0) D[kind].push(record); else D[kind][i] = record;
+    var prev = i >= 0 ? D[kind][i] : null;
+    stampRecord(record, kind, prev && prev !== record ? diffFields(prev, record) : undefined);
+    if (i < 0) {
+      D[kind].push(record);
+      if (record.id && !getBase(kind, record.id)) { loadSyncBase(); SYNCBASE[docIdFor(kind, record.id)] = baseOf(record); baseDirty = true; scheduleBaseFlush(); }
+    } else D[kind][i] = record;
   }
   /* v1.0.19: বাল্ক লেখা এক ব্যাচে — প্রতি রেকর্ডে আলাদা যাওয়া-আসা নয় */
   function syncRecords(list) {
@@ -1091,7 +1811,12 @@
   }
 
   /* ---------------- ব্যাকআপ ---------------- */
-  function exportBackup() { return JSON.stringify(D); }
+  function exportBackup() {
+    /* v1.0.22: থিম ব্যাকআপে যায় না (ডিভাইস-স্থানীয়) */
+    var copy = H.clone(D);
+    if (copy.settings) delete copy.settings.theme;
+    return JSON.stringify(copy);
+  }
   function downloadBackup() {
     var name = "hisab-backup-" + H.todayStr() + ".json", data = exportBackup();
     try { sset("hisab-lastbk", new Date().toLocaleString("bn-BD")); } catch (e) {}
@@ -1117,6 +1842,7 @@
      * অনাথ branchId-ওয়ালা রেকর্ড শাখা কার্ডে শূন্য দেখাবে না, আর
      * সিঙ্ক-ডাউন ফেরত আনা রেকর্ড ফেলতে পারবে না। */
     H.migrateData(D, { numLocale: sget("hisab-num") || undefined });
+    if (D.settings) delete D.settings.theme; /* v1.0.22: ব্যাকআপের থিম এই ডিভাইসে আসে না */
     H.reconcileBranches(D, []);
     var impKinds = {};
     toSync.forEach(function (it) { impKinds[it.k] = 1; });
@@ -1248,12 +1974,20 @@
     return saveSettings();
   }
   function updateSettings(patch) {
+    /* v1.0.22: থিম ডিভাইস-স্থানীয় — patch-এ থিম থাকলে শুধু এই
+     * ডিভাইসেই বসে, সিঙ্ক হওয়া settings-এ যায় না। */
+    if (patch && patch.theme !== undefined) {
+      setTheme(patch.theme);
+      patch = Object.assign({}, patch); delete patch.theme;
+      if (!Object.keys(patch).length) { emit("settings"); return Promise.resolve(); }
+    }
     H.deepMergeDefaults(patch || {}, {});
     Object.keys(patch || {}).forEach(function (k) {
       var v = patch[k];
       if (v && typeof v === "object" && !Array.isArray(v) && D.settings[k] && typeof D.settings[k] === "object") Object.assign(D.settings[k], v);
       else D.settings[k] = v;
     });
+    stampSettings(Object.keys(patch || {})); /* v1.0.22: শুধু বদলানো ঘরে ছাপ */
     return saveSettings();
   }
   /* v1.0.12: বর্তমান ব্যবহারকারীর অনুমোদিত শাখা (null = সব শাখা) */
@@ -2428,24 +3162,13 @@
      * প্রথম সিঙ্কেই ধরা পড়ে); ক্লাউড রেকর্ডে ছাপ না থাকলেও একই নিয়ম।
      * v1.0.18: একই ক্লাউড-সংস্করণের সংঘর্ষ একবারই (fingerprint মনে
      * থাকে) — প্রতি স্ন্যাপশটে পুনরাবৃত্তি নয়। */
+    /* v1.0.22: ঘরভিত্তিক মিল — সংঘর্ষ শনাক্তকরণ এখন মিলের ভেতরেই
+     * হয় (mergeFields); base থাকলে একই ক্লাউড-সংস্করণ বারবার
+     * সংঘর্ষ তৈরি করে না (মিলের পর base হালনাগাদ হয়)। */
     PENDING_CONFLICTS = [];
-    var seen = loadConflictSeen();
-    (docs || []).forEach(function (d) {
-      var v = d.data || {}, o;
-      try { o = v.j ? JSON.parse(v.j) : v; } catch (e) { return; }
-      var parsed = parseDocId(d.id);
-      if (!parsed.kind || parsed.kind === "settings" || parsed.kind === "lockedMonths") return;
-      if (!o || !o.id || o._dev === deviceId()) return;
-      var local = (D[parsed.kind] || []).find(function (x) { return x.id === o.id; });
-      if (!local) return;
-      if (UNSENT[docIdFor(parsed.kind, o.id)]) return; /* নিজের না-যাওয়া বদল সুরক্ষিত */
-      if (stableContent(local) === stableContent(o)) return;
-      var fire = (H.num(o._u) > H.num(local._u)) || !!local._bf || !o._u;
-      if (!fire) return;
-      var fp = conflictFingerprint(o);
-      if (seen[d.id] === fp) return; /* এই সংস্করণের সংঘর্ষ আগেই জানানো হয়েছে */
-      PENDING_CONFLICTS.push({ k: parsed.kind, id: o.id, ref: H.refOf(parsed.kind, o), docId: d.id, fp: fp });
-    });
+    PENDING_MERGE_EVENTS = [];
+    BASE_UPDATES = {};
+    var events = PENDING_MERGE_EVENTS;
     var n = H.emptyData();
     H.OLD_KEYS.forEach(function (k) { n[k] = []; });
     H.NEW_KEYS.forEach(function (k) { n[k] = []; });
@@ -2465,7 +3188,23 @@
       if (parsed.kind && Array.isArray(n[parsed.kind])) n[parsed.kind].push(o);
       else if (parsed.kind) { n[parsed.kind] = [o]; }
     });
-    if (settingsDoc && typeof settingsDoc === "object") n.settings = settingsDoc;
+    /* v1.0.22: সেটিংসও ঘর ধরে মেলে (থিম বাদে — থিম ডিভাইস-স্থানীয়) */
+    if (settingsDoc && typeof settingsDoc === "object") {
+      var sm = mergeFields("settings", "", "সেটিংস", D.settings || {}, settingsDoc, events);
+      n.settings = sm.merged;
+      delete n.settings.theme;
+      if (stableContent(n.settings) !== stableContent(settingsDoc)) markUnsent("settings", "", "put");
+      else BASE_UPDATES[docIdFor("settings", "")] = baseOfSettings(n.settings);
+      if (sm.clash || stableContent(n.settings) !== stableContent(D.settings || {})) {
+        PENDING_CONFLICTS.push({ k: "settings", id: "", ref: "সেটিংস", docId: docIdFor("settings", ""), fp: conflictFingerprint(settingsDoc) });
+      }
+    } else if (D.settings) {
+      n.settings = H.clone(D.settings);
+      delete n.settings.theme;
+      /* ক্লাউডে সেটিংস ডক না থাকলে স্থানীয় সেটিংসই প্রথম মিলিত
+       * ভিত্তি — পরের ঘরভিত্তিক মিল এখান থেকেই শুরু হয়। */
+      if (!getBase("settings", "")) BASE_UPDATES[docIdFor("settings", "")] = baseOfSettings(n.settings);
+    }
     if (Array.isArray(lockedDoc)) n.lockedMonths = lockedDoc;
     /* v1.0.5 রিফ্রেশ সুরক্ষা (#9): শুধু UNSENT তালিকার রেকর্ড স্থানীয়
      * D থেকে ফেরে (ক্লাউড সেভ ব্যর্থ/চলমান ছিল)। তালিকায় নেই এমন
@@ -2473,7 +3212,12 @@
      * বহাল থাকে। put: স্থানীয় সংস্করণ জেতে (নতুন এডিট হতে পারে);
      * del: ক্লাউডে থাকলেও বাদ যায় (মোছা এখনো পৌঁছায়নি)। */
     unsentList().forEach(function (en) {
-      if (en.k === "settings") { if (en.op === "put" && D.settings) n.settings = H.clone(D.settings); return; }
+      if (en.k === "settings") {
+        /* ক্লাউড সেটিংস থাকলে উপরের ঘরভিত্তিক মিলেই সামলানো হয়েছে;
+         * না-যাওয়া স্থানীয় বদল মিলে সুরক্ষিত থাকে। */
+        if (!settingsDoc && en.op === "put" && D.settings) { n.settings = H.clone(D.settings); delete n.settings.theme; }
+        return;
+      }
       if (en.k === "lockedMonths") { if (en.op === "put" && Array.isArray(D.lockedMonths)) n.lockedMonths = D.lockedMonths.slice(); return; }
       if (!Array.isArray(n[en.k])) n[en.k] = [];
       if (en.op === "del") {
@@ -2483,7 +3227,25 @@
       var local = (D[en.k] || []).find(function (x) { return x.id === en.id; });
       if (!local) return;
       var ix = n[en.k].findIndex(function (x) { return x.id === en.id; });
-      if (ix >= 0) n[en.k][ix] = H.clone(local); else n[en.k].push(H.clone(local));
+      if (ix >= 0 && getBase(en.k, en.id)) {
+        /* v1.0.22: না-যাওয়া স্থানীয় বদলও ঘর ধরে মেলে — নিজের
+         * বদলানো ঘর সুরক্ষিত, অন্য ডিভাইসের আলাদা ঘরের বদলও থাকে। */
+        var cloudRec = n[en.k][ix];
+        if (stableContent(local) === stableContent(cloudRec)) {
+          BASE_UPDATES[docIdFor(en.k, en.id)] = baseOf(cloudRec);
+          clearUnsent(en.k, en.id); /* ক্লাউডে ইতিমধ্যে একই মান */
+        } else {
+          var mr2 = mergeFields(en.k, en.id, H.refOf(en.k, local), local, cloudRec, events);
+          n[en.k][ix] = mr2.merged;
+          if (stableContent(mr2.merged) === stableContent(cloudRec)) {
+            BASE_UPDATES[docIdFor(en.k, en.id)] = baseOf(mr2.merged);
+            clearUnsent(en.k, en.id);
+          }
+          if (stableContent(mr2.merged) !== stableContent(local) || mr2.clash) {
+            PENDING_CONFLICTS.push({ k: en.k, id: en.id, ref: H.refOf(en.k, cloudRec), docId: docIdFor(en.k, en.id), fp: conflictFingerprint(cloudRec) });
+          }
+        }
+      } else if (ix >= 0) n[en.k][ix] = H.clone(local); else n[en.k].push(H.clone(local));
     });
     /* v1.0.19: সুরক্ষা-মার্জ — ক্লাউড স্ন্যাপশট স্থানীয় নতুন রেকর্ডকে
      * কখনো পেছনে ফেলবে না। স্থানীয় রেকর্ডের আসল এডিট-ছাপ (_bf নয়)
@@ -2506,9 +3268,19 @@
         if (ix >= 0) {
           if (lockSet[docId]) { delete lockSet[docId]; lockChanged = true; }
           var cloud = n[kind][ix];
-          if (!local._bf && H.num(local._u) > H.num(cloud._u) && stableContent(local) !== stableContent(cloud)) {
-            n[kind][ix] = H.clone(local);
-            markUnsent(kind, local.id, "put");
+          if (stableContent(local) === stableContent(cloud)) {
+            BASE_UPDATES[docId] = baseOf(cloud);
+          } else {
+            /* v1.0.22: ঘরভিত্তিক মিল — আলাদা ঘরের বদল দুটোই থাকে,
+             * একই ঘরের বদল বাছাই সারিতে যায়। base না থাকলে
+             * আগের পুরো-রেকর্ড সুরক্ষা-মার্জের ফলই আসে। */
+            var mr = mergeFields(kind, local.id, H.refOf(kind, local), local, cloud, events);
+            n[kind][ix] = mr.merged;
+            if (stableContent(mr.merged) !== stableContent(cloud)) markUnsent(kind, local.id, "put");
+            else BASE_UPDATES[docId] = baseOf(mr.merged);
+            if (stableContent(mr.merged) !== stableContent(local) || mr.clash) {
+              PENDING_CONFLICTS.push({ k: kind, id: local.id, ref: H.refOf(kind, cloud), docId: docId, fp: conflictFingerprint(cloud) });
+            }
           }
         } else {
           /* শেষ সিঙ্কের পরে এই ডিভাইসে তৈরি রেকর্ডই থাকে; সিঙ্ক-ইতিহাস
@@ -2523,27 +3295,82 @@
       });
     });
     if (lockChanged) { rLock.ids = Object.keys(lockSet); saveRestoreLock(rLock); }
+    /* v1.0.22: শুধু ক্লাউডে থাকা (অন্য ডিভাইসের নতুন) রেকর্ডের
+     * base বসে; মুছে যাওয়া রেকর্ডের base পরিষ্কার হয়। */
+    var presentDocs = {};
+    H.OLD_KEYS.concat(H.NEW_KEYS).forEach(function (kind) {
+      (n[kind] || []).forEach(function (r) {
+        if (!r || !r.id) return;
+        var docId = docIdFor(kind, r.id);
+        presentDocs[docId] = 1;
+        var wasLocal = (D[kind] || []).some(function (x) { return x.id === r.id; });
+        if (!wasLocal && !UNSENT[docId] && BASE_UPDATES[docId] === undefined) BASE_UPDATES[docId] = baseOf(r);
+      });
+    });
+    loadSyncBase();
+    Object.keys(SYNCBASE).forEach(function (docId) {
+      if (!presentDocs[docId] && !UNSENT[docId] && docId !== docIdFor("settings", "")) BASE_UPDATES[docId] = null;
+    });
+    /* v1.0.22: অন্য ডিভাইসে বাছাই হয়ে গেলে (নতুন ছাপ এলে) এখানকার
+     * বাছাই নিজে থেকে মুছে যায়; রেকর্ড মুছে গেলেও বাছাই থাকে না। */
+    loadChoices();
+    var choicesBefore = SYNC_CHOICES.length;
+    SYNC_CHOICES = SYNC_CHOICES.filter(function (c) {
+      var rec = c.k === "settings" ? n.settings : (n[c.k] || []).find(function (x) { return x.id === c.id; });
+      if (!rec) return false;
+      var fs = rec._fs && rec._fs[c.field];
+      var ft = fs ? fs[0] : H.num(rec._u);
+      if (fs && fs[3] === 1) return false; /* বাছাই হয়ে গেছে */
+      if (ft > Math.max(c.lt || 0, c.ct || 0)) return false;
+      return true;
+    });
+    if (SYNC_CHOICES.length !== choicesBefore) saveChoices();
     n.c = H.seqCounters(n, myCode());
     /* v1.0.21: আগে migrate, তারপর শাখা মিলকরণ (ডুপ্লিকেট প্রধান
      * শাখা এড়াতে)। ক্লাউড-ফেরতে মোছা তৈরি হয় না। */
     H.migrateData(n, { numLocale: sget("hisab-num") || undefined });
+    if (n.settings) delete n.settings.theme; /* v1.0.22: থিম ডিভাইস-স্থানীয় */
+    /* v1.0.22: migrate-যোগ করা ডিফল্ট ঘরসহ base হালনাগাদ —
+     * নাহলে পরের সিঙ্কে ডিফল্ট ঘরগুলো ভুয়া সংঘর্ষ তৈরি করত। */
+    Object.keys(BASE_UPDATES).forEach(function (docId) {
+      if (BASE_UPDATES[docId] === null) return;
+      if (docId === docIdFor("settings", "")) { BASE_UPDATES[docId] = baseOfSettings(n.settings); return; }
+      var parsed = parseDocId(docId);
+      var rec = parsed.kind && Array.isArray(n[parsed.kind]) ? n[parsed.kind].find(function (x) { return docIdFor(parsed.kind, x.id) === docId; }) : null;
+      if (rec) BASE_UPDATES[docId] = baseOf(rec);
+    });
     H.reconcileBranches(n, (D.branches || []).slice());
     if (MEMBERS.length) n.users = MEMBERS.map(mapMemberToUser);
     return n;
   }
   function reportSyncConflicts() {
-    if (!PENDING_CONFLICTS.length) return 0;
-    var list = PENDING_CONFLICTS.slice(); PENDING_CONFLICTS = [];
-    /* v1.0.18: জানানো সংস্করণগুলো মনে রাখা + একটাই সারসংক্ষেপ
-     * ইতিহাস এন্ট্রি (প্রতি রেকর্ডে আলাদা লেখা নয় — ঝড় বন্ধ)। */
-    var seen = loadConflictSeen();
-    list.forEach(function (c) { if (c.docId && c.fp) seen[c.docId] = c.fp; });
-    sset(conflictSeenKey(), JSON.stringify(seen));
-    var refs = list.slice(0, 5).map(function (c) { return c.ref; }).join(", ");
-    logHistory("সিঙ্ক-সংঘর্ষ", { k: "", ent: "সিঙ্ক", ref: refs, ch: [[list.length + "টি রেকর্ড অন্য ডিভাইস থেকে বদলেছে — আগের বদল বাতিল হয়েছে" + (list.length > 5 ? " (আরো " + (list.length - 5) + "টি)" : ""), "", ""]] }).catch(function () {});
-    emit("syncConflict", { count: list.length, items: list });
-    setStatus("⚠ অন্য ডিভাইস থেকে " + list.length + "টি বদল এসেছে — আগের বদল বাতিল হয়েছে", 1);
-    return list.length;
+    /* v1.0.22: মিলের ফল ইতিহাসে ঘরভিত্তিক পুরনো → নতুনসহ যায়;
+     * একটাই সারসংক্ষেপ এন্ট্রি (ঝড় বন্ধ)। base এখানেই স্থায়ী হয়
+     * (probe-পুনর্গঠনে নয়, যাতে দ্বিতীয় পুনর্গঠন একই ফল দেয়)। */
+    flushBaseUpdates();
+    var events = PENDING_MERGE_EVENTS.slice(); PENDING_MERGE_EVENTS = [];
+    var conflicts = PENDING_CONFLICTS.slice(); PENDING_CONFLICTS = [];
+    if (!events.length && !conflicts.length) return 0;
+    var byRec = {};
+    events.forEach(function (e) { var key = e.k + "|" + e.id; (byRec[key] = byRec[key] || []).push(e); });
+    var recKeys = Object.keys(byRec);
+    var ch = [];
+    recKeys.slice(0, 6).forEach(function (key) {
+      byRec[key].slice(0, 4).forEach(function (e) {
+        var srcTxt = e.clash ? "দুই ডিভাইসে বদল — বাছাই বাকি" :
+          e.src === "cloud" ? "অন্য ডিভাইস থেকে" :
+          e.src === "resolved" ? "বাছাই অনুযায়ী" : "এই ডিভাইসের বদল টিকেছে";
+        ch.push([fieldLabel(e.k, e.field) + (e.ref ? " (" + e.ref + ")" : "") + " — " + srcTxt, fmtVal(e.from), fmtVal(e.to)]);
+      });
+    });
+    if (recKeys.length > 6) ch.push(["আরো " + (recKeys.length - 6) + "টি রেকর্ডে বদল মিলেছে", "", ""]);
+    var refs = recKeys.slice(0, 5).map(function (key) { return byRec[key][0].ref; }).filter(Boolean).join(", ");
+    var hasClash = events.some(function (e) { return e.clash; });
+    logHistory(hasClash ? "সিঙ্ক-বাছাই দরকার" : "সিঙ্ক-মিল", { k: "", ent: "সিঙ্ক", ref: refs, ch: ch }).catch(function () {});
+    emit("syncConflict", { count: conflicts.length, items: conflicts, choices: syncChoiceCount(), merges: recKeys.length });
+    if (syncChoiceCount() > 0) setStatus("⚠ " + syncChoiceCount() + "টি সিঙ্ক বাছাই বাকি — দেখতে চাপ দিন", 1);
+    else if (conflicts.length) setStatus("অন্য ডিভাইস থেকে বদল এসেছে — ইতিহাসে বিস্তারিত আছে", 1);
+    return conflicts.length;
   }
   /* v1.0.18: স্ন্যাপশটের সস্তা ছাপ — বিষয়বস্তু না বদলালে (শুধু নিজের
    * লেখার প্রতিধ্বনি/স্ট্যাম্প বদল) পুনর্গঠন বাদ। */
@@ -2551,7 +3378,7 @@
     var h = 5381, total = 0;
     (docs || []).forEach(function (d) {
       var j = (d.data && d.data.j) || "";
-      var s = d.id + "|" + j.replace(/"_u":\d+/g, '"_u":0').replace(/"_dev":"[^"]*"/g, '"_dev":""').replace(/"_bf":1/g, '"_bf":0');
+      var s = d.id + "|" + j.replace(/"_u":\d+/g, '"_u":0').replace(/"_dev":"[^"]*"/g, '"_dev":""').replace(/"_bf":1/g, '"_bf":0').replace(/"_fs":\{[^{}]*\}/g, '"_fs":{}');
       total += s.length;
       for (var i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
     });
@@ -2582,6 +3409,8 @@
     if (localCount > 0 && countRecords(newD) !== localCount) takeSnapshot("presync");
     var restored = businessCount(D) === 0 && (docs || []).length > 0;
     D = newD;
+    rehydratePhotos(); /* v1.0.22: ph: রেফারেন্স আসল ছবিতে */
+    flushBaseUpdates(); /* v1.0.22: মিলের base প্রয়োগের পরই স্থায়ী */
     lsave();
     markSynced();
     sset(cloudCountKey(), String(businessCount(newD)));
@@ -3298,6 +4127,8 @@
     logHistory: logHistory, logEdit: logEdit, logDel: logDel, logCreate: logCreate, logRaw: logRaw, history: history,
     currentUser: currentUser, setCurrentUser: setCurrentUser, can: can, flag: flag, isOwner: isOwner, canBranch: canBranch, allowedBranchIds: allowedBranchIds, sanitizeBranches: sanitizeBranches,
     featureOn: featureOn, setFeature: setFeature, updateSettings: updateSettings, saveSettings: saveSettings,
+    getTheme: getTheme, setTheme: setTheme, deviceId: deviceId, deviceLabel: deviceLabel,
+    syncChoices: syncChoices, syncChoiceCount: syncChoiceCount, resolveSyncChoice: resolveSyncChoice,
     activeBranch: activeBranch, setBranch: setBranch,
     put: put, del: del, cput: cput, cdel: cdel, syncRecords: syncRecords, syncRemoved: syncRemoved,
     addPurchase: addPurchase, editPurchase: editPurchase, addSale: addSale, editSale: editSale,
@@ -3356,7 +4187,18 @@
         if (o.fbs !== undefined) FBS = o.fbs;
       },
       getUnsent: function () { return H.clone(UNSENT); }, commitOps: commitOps, flushHistoryQueue: flushHistoryQueue, cloudBatchAvailable: cloudBatchAvailable,
-      markUnsent: markUnsent, clearUnsent: clearUnsent
+      markUnsent: markUnsent, clearUnsent: clearUnsent,
+      /* v1.0.22 টেস্ট হুক: ঘরভিত্তিক মিল + IDB */
+      mergeFields: mergeFields, getBase: getBase, flushBaseUpdates: flushBaseUpdates, fieldHash: fieldHash,
+      syncBaseSnapshot: function () { loadSyncBase(); return H.clone(SYNCBASE); },
+      initIdbStorage: initIdbStorage, gcBlobs: gcBlobs, blobKeyFor: blobKeyFor,
+      idbState: function () { return { ok: IDB.ok, migrated: IDB_MIGRATED, blobs: Object.keys(BLOBS).length, snaps: Object.keys(SNAP_PAYLOADS).length }; },
+      setIdbForTest: function (fake) {
+        IDB = { ok: false, db: null, ready: null }; IDB_MIGRATED = false;
+        BLOBS = {}; BLOBS_WRITTEN = {}; PHOTO_BLOBKEY = {}; SNAP_PAYLOADS = {};
+        if (fake) { root.indexedDB = fake; } else { try { delete root.indexedDB; } catch (e) { root.indexedDB = undefined; } }
+      },
+      getSnapPayload: getSnapPayload, snapPayloadPhotos: snapPayloadPhotos
     }
   };
   Object.defineProperty(S, "D", { get: function () { return D; }, set: function (v) { D = v; } });
