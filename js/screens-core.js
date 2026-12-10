@@ -1832,6 +1832,18 @@
   });
 
   /* ================= ব্যাকআপ ও ক্লাউড ================= */
+  function snapReasonText(r) {
+    return r === "daily" ? "দৈনিক" : r === "presync" ? "সিঙ্কের আগে" : r === "prerestore" ? "ফেরত আনার আগে" : "হাতে নেওয়া";
+  }
+  function snapListHtml() {
+    var list = (S.listSnapshots ? S.listSnapshots() : []);
+    if (!list.length) return '<p class="small muted">এখনো কোনো স্ন্যাপশট নেই।</p>';
+    return list.map(function (x) {
+      return '<div class="row between"><div><b>' + esc(snapReasonText(x.reason)) + "</b> <span class=\"small muted\">" +
+        esc(new Date(x.ts).toLocaleString("bn-BD")) + " • " + fmt(x.records || 0) + 'টি রেকর্ড</span></div>' +
+        (isOwner() ? '<button class="btn ghost sm" data-snap="' + esc(x.id) + '" type="button">ফেরত আনুন</button>' : "") + "</div>";
+    }).join("");
+  }
   screen("backup", "backup", function (el) {
     var lastBk = "";
     try { lastBk = localStorage.getItem("hisab-lastbk") || ""; } catch (e) {}
@@ -1857,6 +1869,11 @@
           '<div class="acts"><button class="btn" id="bkOwner" type="button">মালিক হিসেবে সেটআপ</button>' +
           '<button class="btn ghost" id="bkStaff" type="button">স্টাফ সংযোগ কোড</button></div>') +
       "</div>" +
+      '<div class="card"><h3>🛡 তথ্য-সুরক্ষা স্ন্যাপশট</h3>' +
+      '<p class="small">প্রতিদিন ও বড় সিঙ্কের আগে ফোনে আগের অবস্থার কপি থাকে। ভুল হলে এখান থেকে আগের অবস্থায় ফেরত যাওয়া যায় (শুধু মালিক)।</p>' +
+      (S.lastSyncAt && S.lastSyncAt() ? '<p class="small">শেষ ক্লাউড সিঙ্ক: ' + esc(new Date(S.lastSyncAt()).toLocaleString("bn-BD")) + "</p>" : "") +
+      '<div id="snapList">' + snapListHtml() + "</div>" +
+      '<div class="acts"><button class="btn ghost sm" id="snapNow" type="button">এখন স্ন্যাপশট নিন</button></div></div>' +
       '<div class="card"><h3>অফলাইন মোড</h3><p class="small">ইন্টারনেট না থাকলেও অ্যাপ চলবে — ডাটা ফোনে সেভ হবে, সংযোগ ফিরলে ক্লাউডে উঠবে (ক্লাউড চালু থাকলে)।</p></div>';
     $("#bkDown", el).onclick = function () {
       var name = "hisab-backup-" + U.today() + ".json";
@@ -1869,6 +1886,23 @@
       N.shareFile("hisab-backup-" + U.today() + ".json", S.exportBackup(), "application/json", "Confidence Hisab ব্যাকআপ", "");
     };
     $("#bkUp", el).onclick = function () { $("#bkFile", el).click(); };
+    var snapNow = $("#snapNow", el);
+    if (snapNow) snapNow.onclick = function () {
+      var id = S.takeSnapshot ? S.takeSnapshot("manual") : null;
+      toast(id ? "স্ন্যাপশট নেওয়া হয়েছে ✔" : "স্ন্যাপশট নেওয়া যায়নি (জায়গা নেই বা ডাটা খালি)", !id);
+      U.rerender();
+    };
+    $all("[data-snap]", el).forEach(function (b) {
+      b.onclick = function () {
+        U.confirmDlg("এই স্ন্যাপশটে ফেরত গেলে বর্তমান তথ্য স্ন্যাপশটের অবস্থায় ফিরে যাবে এবং ক্লাউডেও তাই যাবে। ফেরত আনার আগের অবস্থার স্ন্যাপশটও রাখা হবে। চলবে?").then(function (ok) {
+          if (!ok) return;
+          S.restoreSnapshot(b.getAttribute("data-snap")).then(function (r) {
+            toast(r.ok ? "স্ন্যাপশট থেকে ফেরত আনা হয়েছে ✔" : (r.error || "ফেরত আনা হয়নি"), !r.ok);
+            U.rerender();
+          });
+        });
+      };
+    });
     $("#bkFile", el).addEventListener("change", function (e) {
       var f = e.target.files && e.target.files[0];
       if (!f) return;

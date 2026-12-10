@@ -2,6 +2,9 @@
 (function (root) {
   "use strict";
   var H = root.H, S = root.S, N = root.Native || {};
+  /* v1.0.19: সংস্করণের একটাই উৎস — সব লেবেল (সেটিংস, PC সাইডবার)
+   * এখান থেকে আসে; পুরনো হার্ডকোড লেবেল আর থাকে না। */
+  var APP_VERSION = "1.0.19";
   if (!H || !S) { document.body.innerHTML = "<p style='padding:20px'>ইঞ্জিন লোড হয়নি। অ্যাপ আবার খুলুন।</p>"; return; }
 
   /* ================= i18n ================= */
@@ -617,7 +620,7 @@
           '<span class="ic">' + it[1] + "</span>" + esc(it[2]) + "</button>";
       }).join("");
     });
-    html += '<div class="side-foot">' + esc(t("appName")) + " v1.0.12 (PC)<br>ফোন অ্যাপের সাথে একই ডাটা সিঙ্ক হয়</div>";
+    html += '<div class="side-foot">' + esc(t("appName")) + " v" + APP_VERSION + " (PC)<br>ফোন অ্যাপের সাথে একই ডাটা সিঙ্ক হয়</div>";
     sb.innerHTML = html;
     $all("[data-tab]", sb).forEach(function (b) { b.onclick = function () { tabRoot(b.getAttribute("data-tab")); }; });
     $all("[data-side]", sb).forEach(function (b) { b.onclick = function () { go(b.getAttribute("data-side"), {}); }; });
@@ -3668,7 +3671,7 @@
       (owner ? '<button class="btn block" id="setSave4" type="button">' + t("save") + "</button>" : '<p class="small muted">শুধু মালিক এই সীমা বদলাতে পারেন।</p>') + "</div>" +
       '<div class="card"><h3>🏪 ' + t("shopInfo") + '</h3><button class="btn block ghost" id="setShop" type="button">' + t("shopInfo") + "</button>" +
       (S.MULTI ? '<div class="acts"><button class="btn danger" id="setOut" type="button">' + t("logout") + "</button></div>" : "") + "</div>" +
-      '<p class="small muted" style="text-align:center">' + t("appName") + " • " + t("version") + (N.isNative && N.isNative() ? " 1.0.18</p>" : " 1.0.18 (PC ওয়েব)</p>");
+      '<p class="small muted" style="text-align:center">' + t("appName") + " • " + t("version") + (N.isNative && N.isNative() ? " " + APP_VERSION + "</p>" : " " + APP_VERSION + " (PC ওয়েব)</p>");
     $all("[data-feat]", el).forEach(function (inp) {
       inp.onchange = function () {
         var k = inp.getAttribute("data-feat");
@@ -3962,7 +3965,9 @@
       el.onclick = pending > 0 ? function () { go("unsent", {}); } : null;
     });
     var conflictToasted = false;
-    S.onChange(function (DD, ev) {
+    S.onChange(function (DD, ev, detail) {
+      /* v1.0.19: ফোনের তথ্য মুছে গেলে ক্লাউড থেকে ফেরত আনার নোটিশ */
+      if (ev === "snapshot" && detail && detail.restored) toast("ক্লাউড থেকে তথ্য ফিরিয়ে আনা হয়েছে ✔");
       /* v1.0.16 (#12): সিঙ্ক-সংঘর্ষে একবারের নোটিশ */
       if (ev === "syncConflict" && !conflictToasted) {
         conflictToasted = true;

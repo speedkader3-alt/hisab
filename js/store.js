@@ -303,6 +303,94 @@
     if (D.settings && D.settings.numLocale) sset("hisab-num", D.settings.numLocale);
     emit("save");
   }
+  /* v1.0.19: শেষ সফল ক্লাউড সিঙ্কের সময় — সিঙ্ক-ডাউনে কোন স্থানীয়
+   * রেকর্ড "নতুন তৈরি" (সিঙ্কের পরের) আর কোনটা অন্য ডিভাইসের বৈধ
+   * মোছা, তা আলাদা করতে লাগে। */
+  function lastSyncKey() { return KEY + "-lastsync"; }
+  function lastSyncAt() { var v = parseInt(sget(lastSyncKey()) || "0", 10); return isNaN(v) ? 0 : v; }
+  function markSynced() { sset(lastSyncKey(), String(Date.now())); }
+  /* v1.0.19: তথ্য-সুরক্ষা স্ন্যাপশট — সিঙ্ক-ডাউন পুনর্গঠনের আগে (presync),
+   * প্রতিদিন একবার (daily), ফেরত আনার আগে (prerestore) ও হাতে নেওয়া
+   * (manual)। আলাদা কী-তে থাকে; মূল ডাটা মুছলেও (ক্যাশ ক্লিয়ার) স্ন্যাপশট
+   * আলাদা কী বলে বাঁচার সুযোগ থাকে, আর ক্লাউড তো আছেই। */
+  function snapIndexKey() { return KEY + "-snaps"; }
+  function countRecords(data) {
+    var n = 0;
+    Object.keys(data || {}).forEach(function (k) { if (Array.isArray(data[k])) n += data[k].length; });
+    return n;
+  }
+  /* ব্যবসার রেকর্ড (বীজ-হেড/ব্যবহারকারী বাদে) — ক্যাশ-মোছা শনাক্তে */
+  function businessCount(data) {
+    var skip = { g: 1, h: 1, users: 1, c: 1, branches: 1 };
+    var n = 0;
+    Object.keys(data || {}).forEach(function (k) { if (!skip[k] && Array.isArray(data[k])) n += data[k].length; });
+    return n;
+  }
+  function loadSnapIndex() {
+    try { var o = JSON.parse(sget(snapIndexKey()) || "null"); return Array.isArray(o) ? o : []; } catch (e) { return []; }
+  }
+  function saveSnapIndex(ix) { sset(snapIndexKey(), JSON.stringify(ix)); }
+  function pruneSnapshots(ix) {
+    var keep = { daily: 3, presync: 1, manual: 2, prerestore: 1 };
+    var out = [];
+    Object.keys(keep).forEach(function (reason) {
+      var list = ix.filter(function (x) { return x.reason === reason; }).sort(function (a, b) { return b.ts - a.ts; });
+      if (reason === "daily") {
+        var seenDay = {};
+        list = list.filter(function (x) { if (seenDay[x.day]) return false; seenDay[x.day] = 1; return true; });
+      }
+      out = out.concat(list.slice(0, keep[reason]));
+      list.slice(keep[reason]).forEach(function (x) { sdel(KEY + "-snap-" + x.id); });
+    });
+    return out.sort(function (a, b) { return b.ts - a.ts; });
+  }
+  function takeSnapshot(reason) {
+    if (!countRecords(D)) return null;
+    var now = Date.now();
+    var id = "sn" + now.toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+    var payload = JSON.stringify({ data: persistedData(), photos: PHOTOS });
+    if (!sset(KEY + "-snap-" + id, payload)) return null; /* জায়গা না থাকলে স্ন্যাপশট নয় — মূল সেভ আটকায় না */
+    var day = new Date(now).toISOString().slice(0, 10);
+    var ix = loadSnapIndex().filter(function (x) { return !(reason === "daily" && x.reason === "daily" && x.day === day); });
+    ix.push({ id: id, ts: now, reason: reason || "manual", day: day, bytes: payload.length, records: countRecords(D) });
+    saveSnapIndex(pruneSnapshots(ix));
+    return id;
+  }
+  function maybeDailySnapshot() {
+    var day = new Date().toISOString().slice(0, 10);
+    var has = loadSnapIndex().some(function (x) { return x.reason === "daily" && x.day === day; });
+    if (!has) idle(function () { takeSnapshot("daily"); }, 3000);
+  }
+  function listSnapshots() { return loadSnapIndex().slice().sort(function (a, b) { return b.ts - a.ts; }); }
+  function restoreSnapshot(id) {
+    var raw = sget(KEY + "-snap-" + id);
+    if (!raw) return Promise.resolve({ ok: false, error: "স্ন্যাপশট পাওয়া যায়নি।" });
+    var snap;
+    try { snap = JSON.parse(raw); } catch (e) { return Promise.resolve({ ok: false, error: "স্ন্যাপশট পড়া যায়নি।" }); }
+    if (!snap || !snap.data) return Promise.resolve({ ok: false, error: "স্ন্যাপশট পড়া যায়নি।" });
+    takeSnapshot("prerestore"); /* ফেরত আনার আগের অবস্থাও থাকে */
+    var restored = Object.assign(H.emptyData(), snap.data);
+    /* বর্তমানে আছে কিন্তু স্ন্যাপশটে নেই — ক্লাউডেও মোছা যাবে (সত্যিকারের ফেরত) */
+    Object.keys(D).forEach(function (k) {
+      if (!Array.isArray(D[k])) return;
+      var keepIds = {};
+      (restored[k] || []).forEach(function (r) { if (r && r.id) keepIds[r.id] = 1; });
+      D[k].forEach(function (r) { if (r && r.id && !keepIds[r.id]) markUnsent(k, r.id, "del"); });
+    });
+    D = restored;
+    PHOTOS = (snap.photos && typeof snap.photos === "object") ? snap.photos : {};
+    rehydratePhotos();
+    H.migrateData(D, { numLocale: sget("hisab-num") || undefined });
+    Object.keys(D).forEach(function (k) {
+      if (!Array.isArray(D[k])) return;
+      D[k].forEach(function (r) { if (r && r.id) markUnsent(k, r.id, "put"); });
+    });
+    markUnsent("settings", "", "put"); markUnsent("lockedMonths", "", "put");
+    lsave();
+    emit("snapshotRestored", { id: id });
+    scheduleRetryUnsent(0);
+    return Promise.resolve({ ok: true, records: countRecords(D) });
+  }
   function load() {
     FBS = readFbConfig();
     PEND = readPending();
@@ -341,6 +429,7 @@
     unsentPersistDeferred = false; unsentPersistDirty = false; retryHalt = null; retryFailRounds = 0; retryPromise = null; syncBusy = false;
     if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
     if (snapTimer) { clearTimeout(snapTimer); snapTimer = null; }
+    HISTQ = []; if (histTimer) { clearTimeout(histTimer); histTimer = null; } histFlushing = false;
     lastDocsFp = null; snapPending = null; snapFirst = true; stampBfRunning = false;
     LAST_LSAVE_OK = true; PHOTO_SAVE_OK = true; STORAGE_ERR_MSG = ""; PHOTOS = {}; PENDING_CONFLICTS = []; CONVERTING = {};
     if (startMembers.on) startMembers.on = 0;
@@ -480,10 +569,104 @@
       return false;
     });
   }
-  /* না-যাওয়া লেখা আবার পাঠানো: বর্তমান D থেকে রেকর্ড নিয়ে cput/cdel।
-   * রেকর্ড আর D-তে না থাকলে (পরে মোছা হয়েছে) তালিকা থেকে বাদ।
-   * v1.0.18: ব্যাচ মোডে skipLocalSave+quiet — প্রতি এন্ট্রিতে পূর্ণ
-   * lsave/স্ট্যাটাস নয়; ব্যাচ শেষে একবার সেভ। */
+  /* v1.0.19: ক্লাউড লেখা ব্যাচে — Firestore writeBatch-এ একসাথে
+   * ৫০০টি পর্যন্ত; ৫৩০টি এন্ট্রি ~২ ব্যাচেই যায়। ব্যাচ ব্যর্থ হলে
+   * ওই খণ্ড একটা একটা করে চেষ্টা হয় (কোনটা আটকেছে আলাদা হয়);
+   * permission-denied পেলে সাথে সাথে থামে (v1.0.18-এর halt নিয়ম
+   * অপরিবর্তিত)। ব্যাচ না থাকলে (টেস্ট মক) একটা একটা করে, মাঝে
+   * মাঝে yield — UI আটকায় না, অগ্রগতি সংরক্ষিত থাকে। */
+  function cloudBatchAvailable() { return !!(fbFs && typeof fbFs.batch === "function" && col); }
+  function opBody(kind, record) {
+    return kind === "settings" ? { j: JSON.stringify(D.settings) } :
+      kind === "lockedMonths" ? { j: JSON.stringify(D.lockedMonths || []) } :
+      { j: JSON.stringify(record) };
+  }
+  function commitOneOp(op) {
+    var ref = col.doc(op.docId);
+    var pr = op.op === "del" ? ref.delete() : ref.set(op.body);
+    return pr.then(function () { return { ok: true }; }, function (e) { return { ok: false, err: e }; });
+  }
+  /* ops: [{op:"set"|"del", kind, id, docId, body}] — ফল: প্রতি op-এ
+   * {ok, err} (চেষ্টা না-হওয়া op-এ skipped:true)। hooks.onDone(n)
+   * অগ্রগতিতে ডাকা হয় (persist ফ্লাশের জন্য)। */
+  function commitOps(ops, hooks) {
+    hooks = hooks || {};
+    var results = ops.map(function () { return { ok: false, skipped: true }; });
+    if (!col || !ops.length) return Promise.resolve(results);
+    var done = 0;
+    function note(i, r) { results[i] = r; done++; if (hooks.onOp) { try { hooks.onOp(ops[i], r); } catch (e) {} } if (hooks.onDone) { try { hooks.onDone(done); } catch (e) {} } }
+    function denied(r) { return r && r.err && r.err.code === "permission-denied"; }
+    function sequential(from, to) {
+      var i = from, consecDenied = 0;
+      function step() {
+        if (i >= to) return Promise.resolve();
+        var idx = i++;
+        return commitOneOp(ops[idx]).then(function (r) {
+          note(idx, r);
+          /* একটা ডক আটকালে বাকিগুলো এগোয়; পরপর ৩টা আটকালে
+           * নিয়ম-স্তরের বাধা ধরে থামে (ঝড় নয়) */
+          if (denied(r)) { consecDenied++; if (consecDenied >= 3) return; }
+          else if (r.ok) consecDenied = 0;
+          if ((idx - from) % 25 === 24) return yieldIdle().then(step);
+          return step();
+        });
+      }
+      return step();
+    }
+    function chunk(from) {
+      if (from >= ops.length) return Promise.resolve();
+      var to = Math.min(ops.length, from + 500);
+      if (!cloudBatchAvailable()) return sequential(from, to).then(function () {
+        if (results.slice(from, to).some(function (r) { return r.skipped; })) return; /* নিয়ম-বাধায় থেমেছে */
+        return yieldIdle().then(function () { return chunk(to); });
+      });
+      var batch;
+      try { batch = fbFs.batch(); } catch (e) { return sequential(from, to).then(function () { return chunk(to); }); }
+      for (var i = from; i < to; i++) {
+        if (ops[i].op === "del") batch.delete(col.doc(ops[i].docId));
+        else batch.set(col.doc(ops[i].docId), ops[i].body);
+      }
+      return batch.commit().then(function () {
+        for (var j = from; j < to; j++) note(j, { ok: true });
+        return yieldIdle().then(function () { return chunk(to); });
+      }, function () {
+        /* ব্যাচ আটকেছে — খণ্ডটা একটা একটা করে আলাদা করা হয় */
+        return sequential(from, to).then(function () {
+          if (results.slice(from, to).some(function (r) { return r.skipped; })) return; /* নিয়ম-বাধায় থেমেছে */
+          return yieldIdle().then(function () { return chunk(to); });
+        });
+      });
+    }
+    return chunk(0).then(function () { return results; });
+  }
+  function opsFromUnsent(entries) {
+    var ops = [];
+    entries.forEach(function (en) {
+      if (en.op === "del") { ops.push({ op: "del", kind: en.k, id: en.id, docId: docIdFor(en.k, en.id) }); return; }
+      if (en.k === "settings" || en.k === "lockedMonths") { ops.push({ op: "set", kind: en.k, id: "", docId: docIdFor(en.k, ""), body: opBody(en.k, null) }); return; }
+      var rec = (D[en.k] || []).find(function (x) { return x.id === en.id; });
+      if (!rec) { clearUnsent(en.k, en.id); return; } /* পরে মোছা হয়েছে — তালিকা থেকে বাদ */
+      ops.push({ op: "set", kind: en.k, id: en.id, docId: docIdFor(en.k, en.id), body: opBody(en.k, rec) });
+    });
+    return ops;
+  }
+  function applyOpResults(ops, results) {
+    var denied = false, firstErr = null;
+    ops.forEach(function (op, i) {
+      var r = results[i];
+      if (!r || r.skipped) return;
+      if (r.ok) clearUnsent(op.kind, op.id);
+      else {
+        setUnsentReason(op.kind, op.id, r.err);
+        if (r.err && r.err.code === "permission-denied") denied = true;
+        if (!firstErr) firstErr = r.err;
+      }
+    });
+    return { denied: denied, firstErr: firstErr };
+  }
+  /* না-যাওয়া লেখা আবার পাঠানো: বর্তমান D থেকে রেকর্ড নিয়ে ব্যাচে
+   * পাঠানো হয়। রেকর্ড আর D-তে না থাকলে (পরে মোছা হয়েছে)
+   * তালিকা থেকে বাদ। v1.0.19: writeBatch (৫০০/ব্যাচ)। */
   function retryOneUnsent(en, batchCtx) {
     var opts = batchCtx ? { skipLocalSave: true, quiet: true, onError: batchCtx.onError } : undefined;
     if (en.op === "del") return cdel(en.k, en.id, opts);
@@ -503,10 +686,9 @@
       return { ok: ok, remaining: unsentCount() };
     });
   }
-  /* v1.0.18: ব্যাচে ব্যাচে (২৫টি) idle-তে পাঠানো; permission-denied
-   * হলে অটো-রিট্রাই থামে (নিয়ম আপডেট দরকার) — ম্যানুয়াল "আবার পাঠান"
-   * বা ৬ ঘণ্টা পর আবার চেষ্টা। অন্য ব্যর্থতায় exponential backoff। */
-  var RETRY_BATCH = 25;
+  /* v1.0.18-এর সুরক্ষা অপরিবর্তিত: permission-denied হলে অটো-রিট্রাই
+   * থামে (নিয়ম আপডেট দরকার) — ম্যানুয়াল "আবার পাঠান" বা ৬ ঘণ্টা পর
+   * আবার চেষ্টা; অন্য ব্যর্থতায় exponential backoff; সবই idle-তে। */
   function retryUnsent(opts) {
     opts = opts || {};
     if (!col || !unsentCount()) return Promise.resolve({ ok: true, retried: 0, remaining: unsentCount() });
@@ -516,50 +698,79 @@
     unsentRetrying = true;
     unsentPersistDeferred = true;
     setSyncBusy(true);
-    var retried = 0, denied = false, firstErr = null;
-    var batchCtx = { onError: function (e) {
-      if (e && e.code === "permission-denied") denied = true;
-      if (!firstErr) firstErr = e;
-    } };
-    function runBatch() {
-      var entries = unsentList().slice(0, RETRY_BATCH);
-      if (!entries.length) return Promise.resolve();
-      return entries.reduce(function (p, en) {
-        return p.then(function () { retried++; return retryOneUnsent(en, batchCtx); }).then(function () {
-          if (retried % 5 === 0) flushUnsentPersist(); /* মাঝপথে বন্ধ হলেও অগ্রগতি থাকে */
-        });
-      }, Promise.resolve()).then(function () {
-        flushUnsentPersist();
-        emit("unsent", { remaining: unsentCount() });
-        if (denied) return; /* ব্যাচেই অনুমতি আটকেছে — আর এগোনো নয় */
-        if (unsentCount() > 0) return yieldIdle().then(runBatch);
+    retryPromise = flushHistoryQueue().then(function () {
+      var ops = opsFromUnsent(unsentList());
+      flushUnsentPersist();
+      return commitOps(ops, {
+        onOp: function (op, r) { if (r.ok) clearUnsent(op.kind, op.id); else setUnsentReason(op.kind, op.id, r.err); },
+        onDone: function (n) { if (n % 5 === 0) flushUnsentPersist(); }
+      }).then(function (results) {
+        var ap = applyOpResults(ops, results);
+        return { retried: ops.filter(function (o, i) { return results[i] && !results[i].skipped; }).length, denied: ap.denied, firstErr: ap.firstErr };
       });
-    }
-    retryPromise = runBatch().then(function () {
+    }).then(function (out) {
       unsentRetrying = false; unsentPersistDeferred = false; flushUnsentPersist();
       setSyncBusy(false);
       var remaining = unsentCount();
-      if (denied && remaining > 0) {
+      if (out.denied && remaining > 0) {
         setRetryHalt("permission-denied");
-        if (firstErr) emitError(firstErr, { type: "permission-denied", msg: "এই কাজের অনুমতি নেই। সার্ভার আটকে দিয়েছে।" });
+        if (out.firstErr) emitError(out.firstErr, { type: "permission-denied", msg: "এই কাজের অনুমতি নেই। সার্ভার আটকে দিয়েছে।" });
       } else if (remaining > 0) {
         retryFailRounds++;
         scheduleRetryUnsent(Math.min(60000, Math.pow(2, retryFailRounds) * 2000));
-      } else retryFailRounds = 0;
+      } else { retryFailRounds = 0; markSynced(); }
       updateSyncStatus();
       emit("unsent", { remaining: remaining });
-      return { ok: remaining === 0, retried: retried, remaining: remaining, halted: denied && remaining > 0 };
+      return { ok: remaining === 0, retried: out.retried, remaining: remaining, halted: out.denied && remaining > 0 };
     }).catch(function () {
       unsentRetrying = false; unsentPersistDeferred = false; flushUnsentPersist();
       setSyncBusy(false);
       updateSyncStatus();
-      return { ok: false, retried: retried, remaining: unsentCount() };
+      return { ok: false, retried: 0, remaining: unsentCount() };
     });
     return retryPromise;
   }
   function scheduleRetryUnsent(delayMs) {
     if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
     retryTimer = setTimeout(function () { retryTimer = null; idle(function () { retryUnsent(); }); }, delayMs || 0);
+  }
+  /* v1.0.19: ইতিহাস লেখা একত্রে — প্রতিটা ইতিহাস এন্ট্রির জন্য আলাদা
+   * ক্লাউড যাওয়া-আসা নয়; ছোট জানালায় জমিয়ে এক ব্যাচে যায়।
+   * unsent চিহ্ন সাথে সাথেই বসে (সুরক্ষা অপরিবর্তিত)। */
+  var HISTQ = [], histTimer = null, histFlushing = false, histWaiters = [];
+  function queueHistoryWrite(entry) {
+    markUnsent("l", entry.id, "put");
+    HISTQ.push(entry);
+    return new Promise(function (res) {
+      histWaiters.push(res);
+      if (HISTQ.length >= 100) flushHistoryQueue();
+      else if (!histTimer) histTimer = setTimeout(function () { histTimer = null; flushHistoryQueue(); }, 30);
+    });
+  }
+  function flushHistoryQueue() {
+    if (histTimer) { clearTimeout(histTimer); histTimer = null; }
+    if (!HISTQ.length) return Promise.resolve();
+    if (histFlushing) return new Promise(function (res) { histWaiters.push(res); });
+    if (!col) {
+      var w0 = histWaiters; histWaiters = []; HISTQ = [];
+      w0.forEach(function (r) { r(true); });
+      return Promise.resolve();
+    }
+    histFlushing = true;
+    var entries = HISTQ; HISTQ = [];
+    var waiters = histWaiters; histWaiters = [];
+    var ops = entries.map(function (e) { return { op: "set", kind: "l", id: e.id, docId: docIdFor("l", e.id), body: opBody("l", e) }; });
+    return commitOps(ops).then(function (results) {
+      var ap = applyOpResults(ops, results);
+      histFlushing = false;
+      if (ap.denied) setRetryHalt("permission-denied");
+      waiters.forEach(function (r) { r(true); });
+      updateSyncStatus();
+      if (HISTQ.length) return flushHistoryQueue();
+    }).catch(function () {
+      histFlushing = false;
+      waiters.forEach(function (r) { r(false); });
+    });
   }
   function put(kind, record) {
     if (kind === "settings") { D.settings = record; save(); return cput("settings").then(function () { emit("put", { k: kind }); return record; }); }
@@ -570,11 +781,41 @@
     lsave();
     return cput(kind, record).then(function () { emit("put", { k: kind, id: record.id }); return record; });
   }
+  function putLocal(kind, record) {
+    if (kind === "settings") { D.settings = record; return; }
+    if (kind === "lockedMonths") { D.lockedMonths = record; return; }
+    stampRecord(record);
+    if (!Array.isArray(D[kind])) D[kind] = [];
+    var i = D[kind].findIndex(function (x) { return x.id === record.id; });
+    if (i < 0) D[kind].push(record); else D[kind][i] = record;
+  }
+  /* v1.0.19: বাল্ক লেখা এক ব্যাচে — প্রতি রেকর্ডে আলাদা যাওয়া-আসা নয় */
   function syncRecords(list) {
-    return (list || []).reduce(function (p, it) { return p.then(function () { return put(it.k, it.record); }); }, Promise.resolve());
+    list = list || [];
+    if (!list.length) return Promise.resolve();
+    list.forEach(function (it) { putLocal(it.k, it.record); markUnsent(it.k, it.record && it.record.id, "put"); });
+    lsave();
+    if (!col) { emit("put", {}); return Promise.resolve(); }
+    var ops = list.map(function (it) { return { op: "set", kind: it.k, id: it.record && it.record.id, docId: docIdFor(it.k, it.record && it.record.id), body: opBody(it.k, it.record) }; });
+    return commitOps(ops).then(function (results) {
+      var ap = applyOpResults(ops, results);
+      if (ap.denied) setRetryHalt("permission-denied");
+      updateSyncStatus();
+      emit("put", {});
+    });
   }
   function syncRemoved(list) {
-    return (list || []).reduce(function (p, it) { return p.then(function () { return cdel(it.k, it.id); }); }, Promise.resolve());
+    list = list || [];
+    if (!list.length) return Promise.resolve();
+    list.forEach(function (it) { markUnsent(it.k, it.id, "del"); });
+    lsave();
+    if (!col) return Promise.resolve();
+    var ops = list.map(function (it) { return { op: "del", kind: it.k, id: it.id, docId: docIdFor(it.k, it.id) }; });
+    return commitOps(ops).then(function (results) {
+      var ap = applyOpResults(ops, results);
+      if (ap.denied) setRetryHalt("permission-denied");
+      updateSyncStatus();
+    });
   }
   function saveSettings() {
     save();
@@ -599,7 +840,7 @@
     D.l.push(entry);
     D.history.push(H.historyFromLog(entry));
     lsave();
-    return cput("l", entry).then(function () { emit("history", entry); return entry; });
+    return queueHistoryWrite(entry).then(function () { emit("history", entry); return entry; });
   }
   /* v1.0.17 (#3): সাধারণ (শাখাহীন) রেকর্ডের ইতিহাসে branchId "" থাকে —
    * প্রধান শাখা ধরা হয় না, তাই সীমাবদ্ধ সদস্যের ইতিহাসে অঙ্ক আসে না। */
@@ -2051,6 +2292,37 @@
       var ix = n[en.k].findIndex(function (x) { return x.id === en.id; });
       if (ix >= 0) n[en.k][ix] = H.clone(local); else n[en.k].push(H.clone(local));
     });
+    /* v1.0.19: সুরক্ষা-মার্জ — ক্লাউড স্ন্যাপশট স্থানীয় নতুন রেকর্ডকে
+     * কখনো পেছনে ফেলবে না। স্থানীয় রেকর্ডের আসল এডিট-ছাপ (_bf নয়)
+     * ক্লাউডের চেয়ে নতুন ও বিষয়বস্তু আলাদা হলে স্থানীয়টাই থাকে এবং
+     * ক্লাউডে আবার পাঠানো হয়। ক্লাউডে অনুপস্থিত স্থানীয় রেকর্ড:
+     * শেষ সিঙ্কের পরে তৈরি (বা এই ডিভাইসে তৈরি, সিঙ্ক-ইতিহাস না
+     * থাকলে) হলে থাকে; নাহলে অন্য ডিভাইসের বৈধ মোছা ধরা হয়। */
+    var lastSync = lastSyncAt(), myDev = deviceId();
+    H.OLD_KEYS.concat(H.NEW_KEYS).forEach(function (kind) {
+      if (!Array.isArray(n[kind])) n[kind] = [];
+      (D[kind] || []).forEach(function (local) {
+        if (!local || !local.id) return;
+        if (UNSENT[docIdFor(kind, local.id)]) return; /* উপরের unsent-মার্জেই সামলানো */
+        var ix = n[kind].findIndex(function (x) { return x.id === local.id; });
+        if (ix >= 0) {
+          var cloud = n[kind][ix];
+          if (!local._bf && H.num(local._u) > H.num(cloud._u) && stableContent(local) !== stableContent(cloud)) {
+            n[kind][ix] = H.clone(local);
+            markUnsent(kind, local.id, "put");
+          }
+        } else {
+          /* শেষ সিঙ্কের পরে এই ডিভাইসে তৈরি রেকর্ডই থাকে; সিঙ্ক-ইতিহাস
+           * না থাকলে (lastSync 0) ক্লাউডই সত্য — অন্য ডিভাইসের মোছা
+           * রেকর্ড ফিরে আসে না। */
+          var afterSync = lastSync > 0 && H.num(local._u) > lastSync && !local._bf && local._dev === myDev;
+          if (afterSync) {
+            n[kind].push(H.clone(local));
+            markUnsent(kind, local.id, "put");
+          }
+        }
+      });
+    });
     n.c = H.seqCounters(n, myCode());
     H.migrateData(n, { numLocale: sget("hisab-num") || undefined });
     if (MEMBERS.length) n.users = MEMBERS.map(mapMemberToUser);
@@ -2085,10 +2357,20 @@
   var lastDocsFp = null, snapPending = null, snapTimer = null, snapFirst = true;
   function processSnapshot(docs, empty) {
     setSyncBusy(true);
+    var restored = false;
     try {
-      D = rebuildFromDocs(docs);
+      var localCount = countRecords(D);
+      var newD = rebuildFromDocs(docs);
+      /* v1.0.19: পুনর্গঠন স্থানীয় ডাটা বদলালে আগের অবস্থার স্ন্যাপশট
+       * থাকে — ভুল হলে ব্যাকআপ পেজ থেকে ফেরত আনা যায়। */
+      if (localCount > 0 && countRecords(newD) !== localCount) takeSnapshot("presync");
+      restored = businessCount(D) === 0 && (docs || []).length > 0;
+      D = newD;
       lsave();
+      markSynced();
+      maybeDailySnapshot();
       reportSyncConflicts();
+      if (restored) setStatus("ক্লাউড থেকে তথ্য ফিরিয়ে আনা হয়েছে");
       if (snapFirst) {
         snapFirst = false;
         if (empty && isOwner()) {
@@ -2104,7 +2386,7 @@
       }
       if (can("expense", 2)) runAutoNow();
       updateSyncStatus();
-      emit("snapshot", { empty: empty });
+      emit("snapshot", { empty: empty, restored: restored });
     } finally { setSyncBusy(false); }
     /* v1.0.5 (#9): পুনর্গঠনের পর না-যাওয়া লেখা আবার পাঠানো —
      * v1.0.18: idle-তে, ব্যাচে; স্ক্রিন আটকায় না। */
@@ -2661,7 +2943,8 @@
         var docs = snap.docs.map(function (d) { return { id: d.id, data: d.data() }; });
         /* v1.0.5 (#9): rebuildFromDocs UNSENT রেকর্ড ফিরিয়ে আনে;
          * তারপর সেগুলো আবার পাঠানোর চেষ্টা হয়। */
-        D = rebuildFromDocs(docs);
+        var _lc = countRecords(D); var _nd = rebuildFromDocs(docs); if (_lc > 0 && countRecords(_nd) !== _lc) takeSnapshot("presync"); D = _nd;
+        markSynced();
         lastDocsFp = docsFingerprint(docs);
         lsave();
         return retryUnsent({ manual: true }).then(function (rr) {
@@ -2765,6 +3048,7 @@
     memberLinkState: memberLinkState, membersNeedingLink: membersNeedingLink, employeesWithoutAccess: employeesWithoutAccess,
     validateStaffCreate: validateStaffCreate, unsentCount: unsentCount, unsentList: unsentList, retryUnsent: retryUnsent, retryHaltState: retryHaltState, unsentStatusText: unsentStatusText,
     retryUnsentEntry: retryUnsentEntry, refreshMemberWmaps: refreshMemberWmaps,
+    takeSnapshot: takeSnapshot, listSnapshots: listSnapshots, restoreSnapshot: restoreSnapshot, lastSyncAt: lastSyncAt, countRecords: countRecords,
     rulesText: rulesText, fbErr: fbErr, parseCfg: parseCfg, b64e: b64e, b64d: b64d,
     offerMigrateCheck: offerMigrateCheck, migrateLocal: migrateLocal,
     autoBackupDue: autoBackupDue, checkAutoBackup: checkAutoBackup,
@@ -2787,7 +3071,7 @@
         if (o.multi !== undefined) { MULTI = !!o.multi; if (MULTI && !FBS) FBS = { cfg: { projectId: "test-project" }, shop: "main" }; }
         if (o.fbs !== undefined) FBS = o.fbs;
       },
-      getUnsent: function () { return H.clone(UNSENT); },
+      getUnsent: function () { return H.clone(UNSENT); }, commitOps: commitOps, flushHistoryQueue: flushHistoryQueue, cloudBatchAvailable: cloudBatchAvailable,
       markUnsent: markUnsent, clearUnsent: clearUnsent
     }
   };
