@@ -4,7 +4,7 @@
   var H = root.H, S = root.S, N = root.Native || {};
   /* v1.0.19: সংস্করণের একটাই উৎস — সব লেবেল (সেটিংস, PC সাইডবার)
    * এখান থেকে আসে; পুরনো হার্ডকোড লেবেল আর থাকে না। */
-  var APP_VERSION = "1.0.19";
+  var APP_VERSION = "1.0.20";
   if (!H || !S) { document.body.innerHTML = "<p style='padding:20px'>ইঞ্জিন লোড হয়নি। অ্যাপ আবার খুলুন।</p>"; return; }
 
   /* ================= i18n ================= */
@@ -1144,6 +1144,25 @@
     if (unsentN > 0) {
       bannerHtml += '<button type="button" class="dash-banner bad" id="unsentBanner">' + esc(S.unsentStatusText ? S.unsentStatusText() : ("⚠ " + fmt(unsentN) + "টি এন্ট্রি ক্লাউডে যায়নি — দেখতে চাপ দিন")) + "</button>";
     }
+    /* v1.0.20: সুরক্ষা ব্যানার — আটকানো মোছা / মোছা-ছড়ানো সিদ্ধান্ত /
+     * শাখায় না-মেলা রেকর্ড / খালি অবস্থায় ফেরত আনার পথ */
+    try {
+      var heldInfo = S.heldDelInfo ? S.heldDelInfo() : null;
+      if (heldInfo && heldInfo.held) {
+        bannerHtml += '<button type="button" class="dash-banner bad" id="heldBanner">⛔ অস্বাভাবিক মোছা আটকানো হয়েছে (' + fmt(heldInfo.count) + 'টি) — তথ্য নিরাপদ আছে, যাচাই করতে চাপ দিন</button>';
+      }
+      var wgInfo = S.wipeGuardInfo ? S.wipeGuardInfo() : null;
+      if (wgInfo) {
+        bannerHtml += '<div class="dash-banner bad"><span>⚠ ক্লাউড থেকে তথ্য কমে যাচ্ছে (' + fmt(wgInfo.localBiz) + ' → ' + fmt(wgInfo.newBiz) + 'টি রেকর্ড) — সিদ্ধান্ত বাকি আছে</span></div>';
+      }
+      var orph = H.branchOrphans ? H.branchOrphans(D()) : { count: 0 };
+      if (orph.count > 0) {
+        bannerHtml += '<div class="dash-banner warn"><span>⚠ ' + fmt(orph.count) + 'টি রেকর্ড কোনো শাখায় মিলছে না — "সব শাখা মিলিয়ে" দৃশ্যে দেখুন</span></div>';
+      }
+      if (S.MULTI && S.businessCount && S.businessCount(D()) === 0 && S.listSnapshots && S.listSnapshots().length) {
+        bannerHtml += '<button type="button" class="dash-banner bad" id="recoverBanner">🛡 তথ্য খালি দেখাচ্ছে — স্ন্যাপশট থেকে ফিরিয়ে আনতে চাপ দিন</button>';
+      }
+    } catch (e) {}
     var bk = backupStatus();
     if (bk.due && !bk.snoozed) {
       bannerHtml += '<div class="dash-banner warn"><span>শেষ ব্যাকআপ: ' + esc(bk.text || "কখনো নয়") + " — ব্যাকআপ নিন</span>" +
@@ -1191,6 +1210,10 @@
       (recent.length ? recent.map(function (x) {
         return '<div class="list-item"><div class="grow"><div class="t1">' + esc(x.n || "") + '</div><div class="t2">' + esc(x.d) + " • " + esc(x.m) + '</div></div><div class="amt ' + (x.k === "in" ? "ok" : "bad") + '">' + (x.k === "in" ? "+" : "−") + money(x.a) + "</div></div>";
       }).join("") : '<p class="empty">' + t("noData") + "</p>") + "</div>";
+    var hb = $("#heldBanner", el);
+    if (hb) hb.onclick = function () { go("unsent", {}); };
+    var rb = $("#recoverBanner", el);
+    if (rb) rb.onclick = function () { go("backup", {}); };
     var ub = $("#unsentBanner", el);
     if (ub) ub.onclick = function () { go("unsent", {}); };
     var bg = $("#bkGo", el); if (bg) bg.onclick = function () { go("backup", {}); };
@@ -3968,6 +3991,18 @@
     S.onChange(function (DD, ev, detail) {
       /* v1.0.19: ফোনের তথ্য মুছে গেলে ক্লাউড থেকে ফেরত আনার নোটিশ */
       if (ev === "snapshot" && detail && detail.restored) toast("ক্লাউড থেকে তথ্য ফিরিয়ে আনা হয়েছে ✔");
+      /* v1.0.20: মোছা-ছড়ানো বাধা — ক্লাউড থেকে তথ্য অনেক কমে গেলে
+       * মালিকের সিদ্ধান্ত ছাড়া প্রয়োগ হয় না। */
+      if (ev === "wipeGuard" && detail) {
+        openModal("<h3>⚠ ক্লাউড থেকে অনেক তথ্য কমে যাচ্ছে</h3>" +
+          "<p>ক্লাউডের বর্তমান অবস্থায় রেকর্ড " + fmt(detail.localBiz) + "টি থেকে " + fmt(detail.newBiz) + "টি হয়ে যাচ্ছে। প্রয়োগ করলে এই ডিভাইসের তথ্যও কমে যাবে। আপনার বর্তমান তথ্যের স্ন্যাপশট রাখা হয়েছে।</p>" +
+          '<div class="acts"><button type="button" class="btn danger" id="wgApply">তবুও প্রয়োগ করুন</button>' +
+          '<button type="button" class="btn" id="wgKeep">আমার তথ্য রাখুন — ক্লাউডে ফেরত পাঠান</button></div>',
+          function (m) {
+            $("#wgApply", m).onclick = function () { S.acceptWipeGuard().then(function () { closeModal(); toast("ক্লাউডের অবস্থা প্রয়োগ হয়েছে"); rerender(); }); };
+            $("#wgKeep", m).onclick = function () { S.rejectWipeGuard().then(function () { closeModal(); toast("আপনার তথ্য ক্লাউডে ফেরত পাঠানো হচ্ছে…"); rerender(); }); };
+          });
+      }
       /* v1.0.16 (#12): সিঙ্ক-সংঘর্ষে একবারের নোটিশ */
       if (ev === "syncConflict" && !conflictToasted) {
         conflictToasted = true;

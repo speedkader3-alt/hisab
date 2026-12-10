@@ -1897,6 +1897,18 @@
         U.confirmDlg("এই স্ন্যাপশটে ফেরত গেলে বর্তমান তথ্য স্ন্যাপশটের অবস্থায় ফিরে যাবে এবং ক্লাউডেও তাই যাবে। ফেরত আনার আগের অবস্থার স্ন্যাপশটও রাখা হবে। চলবে?").then(function (ok) {
           if (!ok) return;
           S.restoreSnapshot(b.getAttribute("data-snap")).then(function (r) {
+            if (r && r.needsConfirm) {
+              /* v1.0.20: গণ-মোছা হলে সংখ্যাসহ আলাদা নিশ্চিতকরণ */
+              var bits = Object.keys(r.byKind || {}).map(function (k) { return (UNSENT_KIND_BN[k] || k) + " " + fmt(r.byKind[k]) + "টি"; }).join(" • ");
+              U.confirmDlg("⚠ সতর্কতা: এই ফেরতে " + fmt(r.delCount) + "টি রেকর্ড ক্লাউড থেকে মুছে যাবে (" + bits + ") এবং " + fmt(r.putCount) + "টি রেকর্ড স্ন্যাপশটের অবস্থায় যাবে। সত্যিই চলবে?").then(function (ok2) {
+                if (!ok2) { toast("ফেরত আনা বাতিল হয়েছে — তথ্য আগের মতোই আছে"); return; }
+                S.restoreSnapshot(b.getAttribute("data-snap"), { confirmed: true }).then(function (r2) {
+                  toast(r2.ok ? "স্ন্যাপশট থেকে ফেরত আনা হয়েছে ✔" : (r2.error || "ফেরত আনা হয়নি"), !r2.ok);
+                  U.rerender();
+                });
+              });
+              return;
+            }
             toast(r.ok ? "স্ন্যাপশট থেকে ফেরত আনা হয়েছে ✔" : (r.error || "ফেরত আনা হয়নি"), !r.ok);
             U.rerender();
           });
@@ -2023,23 +2035,60 @@
     if (en.k === "parties" || en.k === "khata") { go("ledger", {}); return; }
     go("dashboard", {});
   }
+  function unsentReasonFallback(en) {
+    if (en.reason) return en.reason;
+    if (en.op === "del") return "কারণ লেখা নেই — স্ন্যাপশট/সিঙ্ক থেকে তৈরি হতে পারে; যাচাই করে সিদ্ধান্ত নিন";
+    return "ক্লাউডে পাঠানো বাকি";
+  }
   screen("unsent", "unsent", function (el) {
     var list = S.unsentList ? S.unsentList() : [];
+    var held = S.heldDelInfo ? S.heldDelInfo() : { count: 0, held: false, byKind: {} };
     var rows = list.map(function (en, i) {
       var sm = unsentSummary(en);
-      var label = (UNSENT_KIND_BN[en.k] || en.k) + (en.op === "del" ? " (মোছা)" : "");
+      var isHeld = held.held && S.isHeldDel && S.isHeldDel(en);
+      var label = (UNSENT_KIND_BN[en.k] || en.k) + (en.op === "del" ? " (মোছা)" : "") + (isHeld ? " ⛔ আটকানো" : "");
       return '<div class="list-item" data-uopen="' + i + '" style="cursor:pointer"><div class="grow">' +
         '<div class="t1">' + esc(label) + (sm.date ? ' <span class="muted">• ' + esc(sm.date) + "</span>" : "") + "</div>" +
         (sm.text ? '<div class="t2">' + esc(sm.text) + "</div>" : "") +
-        '<div class="t2 warn-t">কারণ: ' + esc(en.reason || "কারণ জানা নেই — আবার পাঠিয়ে দেখুন") + "</div>" +
-        '</div><button type="button" class="btn sm" data-uretry="' + i + '">আবার পাঠান</button></div>';
+        '<div class="t2 warn-t">কারণ: ' + esc(unsentReasonFallback(en)) + "</div>" +
+        '</div><button type="button" class="btn sm" data-uretry="' + i + '"' + (isHeld ? " disabled" : "") + ">আবার পাঠান</button></div>";
     }).join("");
-    el.innerHTML =
+    var heldHtml = "";
+    if (held.held) {
+      var kindBits = Object.keys(held.byKind).map(function (k) { return (UNSENT_KIND_BN[k] || k) + " " + fmt(held.byKind[k]) + "টি"; }).join(" • ");
+      heldHtml = '<div class="card" style="border:2px solid #c62828"><h3>⛔ অস্বাভাবিক মোছা আটকানো হয়েছে (' + fmt(held.count) + "টি)</h3>" +
+        '<p class="small">এই মোছাগুলো আপনার নিজের কাজ থেকে তৈরি হয়নি (স্ন্যাপশট/সিঙ্ক থেকে এসেছে মনে হচ্ছে) — তাই ক্লাউডে পাঠানো আটকে রাখা হয়েছে, তথ্য নিরাপদ আছে।<br>' + esc(kindBits) + "</p>" +
+        (isOwner()
+          ? '<div class="acts"><button type="button" class="btn danger" id="uHeldSend">যাচাই করেছি — মোছাগুলো পাঠান</button>' +
+            '<button type="button" class="btn" id="uHeldDiscard">বাদ দিন — ক্লাউডের তথ্য ফিরিয়ে আনুন</button></div>'
+          : '<p class="small muted">সিদ্ধান্ত শুধু মালিক নিতে পারবেন — মালিককে জানান।</p>') +
+        "</div>";
+    }
+    el.innerHTML = heldHtml +
       '<div class="card"><h3>⚠ ক্লাউডে যায়নি এমন এন্ট্রি (' + fmt(list.length) + "টি)</h3>" +
       '<p class="small muted">এই এন্ট্রিগুলো এই ফোনে সেভ আছে, কিন্তু ক্লাউডে ওঠেনি। ইন্টারনেট ঠিক থাকলে "আবার পাঠান" চাপুন। সার্ভারের অনুমতির কারণ হলে আগে ব্যাকআপ পেজ থেকে নিরাপত্তা নিয়ম আপডেট করুন।</p>' +
       (list.length ? '<div class="acts"><button type="button" class="btn block" id="uRetryAll">সব আবার পাঠান</button></div>' : "") +
       "</div>" +
       '<div class="card">' + (list.length ? rows : '<p class="empty">সব এন্ট্রি ক্লাউডে গেছে ✔</p>') + "</div>";
+    var hs = $("#uHeldSend", el);
+    if (hs) hs.onclick = function () {
+      U.confirmDlg("নিশ্চিত তো? এই " + held.count + "টি মোছা ক্লাউডে গেলে ওই রেকর্ডগুলো সব ডিভাইস থেকে মুছে যাবে।").then(function (ok) {
+        if (!ok) return;
+        hs.disabled = true; hs.textContent = "পাঠানো হচ্ছে…";
+        S.confirmHeldDels().then(function () { toast("মোছাগুলো পাঠানো হয়েছে"); U.rerender(); });
+      });
+    };
+    var hd = $("#uHeldDiscard", el);
+    if (hd) hd.onclick = function () {
+      U.confirmDlg("মোছাগুলো বাদ দিলে ক্লাউডের বর্তমান তথ্য এই ডিভাইসে ফিরে আসবে। বাদ দেওয়ার আগের অবস্থার স্ন্যাপশটও থাকবে। চলবে?").then(function (ok) {
+        if (!ok) return;
+        hd.disabled = true; hd.textContent = "ফিরিয়ে আনা হচ্ছে…";
+        S.discardHeldDels().then(function (r) {
+          toast(r.ok ? "মোছা বাদ দেওয়া হয়েছে — ক্লাউডের তথ্য ফিরে এসেছে ✔" : "ফিরিয়ে আনা যায়নি — ইন্টারনেট দেখুন", !r.ok);
+          U.rerender();
+        });
+      });
+    };
     $all("[data-uretry]", el).forEach(function (b) {
       b.onclick = function (ev) {
         ev.stopPropagation();

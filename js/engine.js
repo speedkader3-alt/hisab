@@ -248,6 +248,79 @@
     return b ? b.name : (id || MAIN_BRANCH);
   }
   function hasBranches(D) { return arr(D, "branches").length > 1; }
+  /* v1.0.20: শাখা মিলকরণ — রিস্টোর/সিঙ্ক-ডাউনে শাখার id বদলে গেলে
+   * রেকর্ডগুলো কোনো শাখাতেই মেলে না (শাখা কার্ডে সব শূন্য, শুধু মিলিত
+   * দৃশ্যে দেখা যায়)। নিয়ম: (১) শাখা তালিকা = বর্তমান + বাড়তি (ক্লাউড)
+   * তালিকার মিলন, id দিয়ে ডুপ্লিকেট বাদ; (২) একই নামের দুই শাখা থাকলে
+   * একটাই থাকে (main-ওয়ালা/প্রথমটা), অন্যটার রেকর্ড ওই id-তে যায়;
+   * (৩) ঠিক একটা main শাখা; (৪) রেকর্ডে এমন branchId থাকলে যা তালিকায়
+   * নেই (পুরনো/অনাথ id), তা main শাখায় যায় — "" (সাধারণ খরচ/লেনদেন ও
+   * শাখা-বসানো-হয়নি ওয়েব অর্ডার) অপরিবর্তিত। ফেরত: {remapped, orphans}। */
+  var BRANCH_REF_KINDS = ["p", "s", "e", "t", "r", "a", "f", "n", "x", "quotations", "challans", "purchaseOrders", "stockCounts", "webOrders", "cheques", "payroll", "khata", "notes", "dsettle", "cashClosings"];
+  function reconcileBranches(D, extraBranches) {
+    var byId = {}, order = [];
+    function addBranch(b, overwrite) {
+      if (!b || !b.id) return;
+      if (!byId[b.id]) { byId[b.id] = clone(b); order.push(b.id); }
+      else if (overwrite) byId[b.id] = Object.assign({}, byId[b.id], clone(b));
+    }
+    arr(D, "branches").forEach(function (b) { addBranch(b, false); });
+    (extraBranches || []).forEach(function (b) { addBranch(b, true); });
+    /* একই নামের ডুপ্লিকেট শাখা এক করা */
+    var byName = {}, remap = {};
+    order.slice().forEach(function (id) {
+      var b = byId[id], key = nk(b.name || "");
+      if (!key) return;
+      if (!byName[key]) { byName[key] = id; return; }
+      var keepId = byName[key], keep = byId[keepId];
+      if (b.main && !keep.main) { remap[keepId] = id; byName[key] = id; }
+      else remap[id] = keepId;
+    });
+    Object.keys(remap).forEach(function (from) { delete byId[from]; });
+    order = order.filter(function (id) { return byId[id]; });
+    /* ঠিক একটা main: "main" id থাকলে সেটাই, নাহলে main:true-ওয়ালা, নাহলে প্রথমটা */
+    var mainId = byId[MAIN_BRANCH] ? MAIN_BRANCH : (order.find(function (id) { return byId[id].main; }) || order[0] || MAIN_BRANCH);
+    if (!byId[mainId]) { byId[mainId] = { id: mainId, name: "প্রধান শাখা", main: true, active: true }; order.unshift(mainId); }
+    order.forEach(function (id) { byId[id].main = id === mainId; if (byId[id].active === undefined) byId[id].active = true; });
+    D.branches = order.map(function (id) { return byId[id]; });
+    /* রেকর্ডের branchId মেলানো */
+    var remapped = 0, orphans = 0;
+    function fixId(id) {
+      if (id === undefined || id === null || id === "") return id;
+      if (remap[id]) { remapped++; return remap[id]; }
+      if (!byId[id]) { orphans++; return mainId; }
+      return id;
+    }
+    BRANCH_REF_KINDS.forEach(function (k) {
+      arr(D, k).forEach(function (o) { if (o && o.branchId !== undefined) o.branchId = fixId(o.branchId); });
+    });
+    arr(D, "transfers").forEach(function (tr) {
+      if (!tr) return;
+      if (tr.fromBranch !== undefined) tr.fromBranch = fixId(tr.fromBranch);
+      if (tr.toBranch !== undefined) tr.toBranch = fixId(tr.toBranch);
+    });
+    return { remapped: remapped, orphans: orphans, mainId: mainId };
+  }
+  /* কোনো শাখায় মেলে না এমন রেকর্ড (সতর্কবার্তার জন্য) */
+  function branchOrphans(D) {
+    var ids = {};
+    branchesOf(D).forEach(function (b) { ids[b.id] = 1; });
+    var n = 0;
+    BRANCH_REF_KINDS.forEach(function (k) {
+      arr(D, k).forEach(function (o) {
+        if (!o) return;
+        var b = o.branchId;
+        if (b === undefined || b === null || b === "") return;
+        if (!ids[b]) n++;
+      });
+    });
+    arr(D, "transfers").forEach(function (tr) {
+      if (!tr) return;
+      if (tr.fromBranch && !ids[tr.fromBranch]) n++;
+      if (tr.toBranch && !ids[tr.toBranch]) n++;
+    });
+    return { count: n };
+  }
 
   /* ---------------- মাধ্যম (medium) ---------------- */
   function mediums(D) {
@@ -4066,7 +4139,7 @@
     inRange: inRange, dhakaToday: dhakaToday, todayStr: todayStr, todayUTC: todayUTC, dateRange: dateRange,
     uid: uid, newId: newId, makeNo: makeNo, seqMax: seqMax, seqCounters: seqCounters, nextNo: nextNo,
     fmtNum: fmtNum, fmtMoney: fmtMoney, numLocaleOf: numLocaleOf, settingsOf: settingsOf,
-    branchOf: branchOf, branchesOf: branchesOf, inBranchScope: inBranchScope, allowedBranches: allowedBranches, branchAllowed: branchAllowed, branchName: branchName, hasBranches: hasBranches,
+    branchOf: branchOf, branchesOf: branchesOf, inBranchScope: inBranchScope, allowedBranches: allowedBranches, branchAllowed: branchAllowed, branchName: branchName, hasBranches: hasBranches, reconcileBranches: reconcileBranches, branchOrphans: branchOrphans,
     mediums: mediums, mediumLabel: mediumLabel, mediumKey: mediumKey,
     /* ইনভয়েজ সূত্র */
     lv: lv, tv: tv, tc: tc, dc: dc, st: st, tdc: tdc, dlv: dlv,
