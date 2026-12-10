@@ -1,7 +1,7 @@
 /* Confidence Hisab — PC ওয়েব সার্ভিস ওয়ার্কার
  * অ্যাপ শেল ক্যাশ করে অফলাইনেও খোলে; নতুন সংস্করণ এলে পুরনো ক্যাশ মুছে যায়।
  * ডাটা (Firebase/localStorage) এই ক্যাশে থাকে না — সিঙ্ক আগের মতোই। */
-const V = "hisab-pc-v1.0.11-1";
+const V = "hisab-pc-v1.0.18-1";
 const FILES = [
   "./",
   "index.html",
@@ -19,7 +19,10 @@ const FILES = [
   "img/logo.png",
   "icon-192.png",
   "icon-512.png",
-  "icon-maskable-512.png"
+  "icon-maskable-512.png",
+  "icon-180.png",
+  "favicon-32.png",
+  "favicon-16.png"
 ];
 const FB = [
   "https://cdnjs.cloudflare.com/ajax/libs/firebase/11.9.0/firebase-app-compat.min.js",

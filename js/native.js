@@ -205,7 +205,32 @@
   }
 
   /* ---------- ছবি বাছাই (ওয়েব file input; ক্যামেরা capture attribute) ---------- */
-  function pickImage(useCamera) {
+  /* v1.0.16 (#2): ছবি সর্বোচ্চ 800px, JPEG ~80% — ফোনের বড় ছবি স্টোরেজ
+   * ভরিয়ে সেভ নষ্ট করবে না। পড়া না গেলে স্পষ্ট ত্রুটি। */
+  function downscaleImage(dataUrl, maxSide, quality) {
+    maxSide = maxSide || 800; quality = quality == null ? 0.8 : quality;
+    return new Promise(function (resolve, reject) {
+      try {
+        var img = new Image();
+        img.onload = function () {
+          try {
+            var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+            if (!w || !h) { reject(new Error("ছবি পড়া যায়নি")); return; }
+            var scale = Math.min(1, maxSide / Math.max(w, h));
+            var cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+            var cv = document.createElement("canvas"); cv.width = cw; cv.height = ch;
+            var ctx = cv.getContext("2d");
+            ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, cw, ch);
+            ctx.drawImage(img, 0, 0, cw, ch);
+            resolve(cv.toDataURL("image/jpeg", quality));
+          } catch (e) { reject(e); }
+        };
+        img.onerror = function () { reject(new Error("ছবি পড়া যায়নি")); };
+        img.src = dataUrl;
+      } catch (e) { reject(e); }
+    });
+  }
+  function pickImage2(useCamera) {
     return new Promise(function (resolve) {
       try {
         var inp = document.createElement("input");
@@ -213,15 +238,22 @@
         if (useCamera) inp.setAttribute("capture", "environment");
         inp.onchange = function () {
           var f = inp.files && inp.files[0];
-          if (!f) { resolve(null); return; }
+          if (!f) { resolve({ ok: false, cancelled: true }); return; }
           var r = new FileReader();
-          r.onload = function () { resolve(String(r.result || "")); };
-          r.onerror = function () { resolve(null); };
+          r.onload = function () {
+            downscaleImage(String(r.result || "")).then(function (small) {
+              resolve({ ok: true, dataUrl: small });
+            }).catch(function () { resolve({ ok: false, error: "ছবি পড়া যায়নি — অন্য ছবি বাছুন।" }); });
+          };
+          r.onerror = function () { resolve({ ok: false, error: "ছবি পড়া যায়নি — অন্য ছবি বাছুন।" }); };
           r.readAsDataURL(f);
         };
         inp.click();
-      } catch (e) { resolve(null); }
+      } catch (e) { resolve({ ok: false, error: "ছবি বাছা যায়নি।" }); }
     });
+  }
+  function pickImage(useCamera) {
+    return pickImage2(useCamera).then(function (r) { return r && r.ok ? r.dataUrl : null; });
   }
   function pickFile(accept) {
     return new Promise(function (resolve) {
@@ -239,7 +271,7 @@
     saveFile: saveFile, shareText: shareText, shareFile: shareFile, copyText: copyText,
     requestNotifPermission: requestNotifPermission, scheduleNotifications: scheduleNotifications, notifyNow: notifyNow,
     onBackButton: onBackButton, exitApp: exitApp,
-    pickImage: pickImage, pickFile: pickFile,
+    pickImage: pickImage, pickImage2: pickImage2, downscaleImage: downscaleImage, pickFile: pickFile,
     biometricAvailable: biometricAvailable, biometricAuth: biometricAuth,
     printHTML: printHTML
   };

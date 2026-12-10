@@ -40,7 +40,7 @@
   var NEW_KEYS = ["branches", "transfers", "users", "history", "employees", "payroll",
     "cheques", "quotations", "challans", "purchaseOrders", "stockCounts",
     "webOrders", "lockedMonths", "yearClosings", "parties", "bankRecons",
-    "khata", "notes", "dsettle"];
+    "khata", "notes", "dsettle", "cashClosings"];
 
   /* মাধ্যমের সম্প্রসারিত তালিকা: পুরনো তিনটির স্ট্রিং-কোড অপরিবর্তিত।
    * Nagad-এর বাংলা বানানও "নগদ" — ক্যাশের সঙ্গে গুলিয়ে যাওয়া ঠেকাতে
@@ -189,6 +189,56 @@
 
   /* ---------------- শাখা (branch) ---------------- */
   function branchOf(rec) { return (rec && rec.branchId) || MAIN_BRANCH; }
+  /* v1.0.12: শাখা-পরিধি — scope null = সব শাখা, string = একটি শাখা,
+   * array = শুধু ওই শাখাগুলো (সীমাবদ্ধ সদস্যের "সব শাখা মিলিয়ে" দৃশ্য)। */
+  function inBranchScope(id, scope) {
+    if (!scope) return true;
+    if (Array.isArray(scope)) return scope.indexOf(id || MAIN_BRANCH) >= 0;
+    return (id || MAIN_BRANCH) === scope;
+  }
+  /* v1.0.12: সদস্যের অনুমোদিত শাখা — null = সব শাখা (মালিক/খালি তালিকা),
+   * নইলে বিদ্যমান শাখাগুলোর মধ্যে সীমাবদ্ধ তালিকা। */
+  function allowedBranches(D, user) {
+    if (!user || user.role === "owner") return null;
+    var bs = user.branches;
+    if (!Array.isArray(bs) || !bs.length) return null;
+    var valid = branchesOf(D).map(function (b) { return b.id; });
+    var out = bs.filter(function (id) { return valid.indexOf(id) >= 0; });
+    return out.length ? out : null;
+  }
+  function branchAllowed(D, user, id) {
+    var a = allowedBranches(D, user);
+    return !a || a.indexOf(id || MAIN_BRANCH) >= 0;
+  }
+  /* v1.0.13: খরচের শাখা-পরিধি — শাখা বাছা না-থাকা স্থায়ী খরচ (fx থেকে তৈরি,
+   * branchId খালি) শুধু "সব শাখা মিলিয়ে" দৃশ্যে গণনা হয়; শাখা বাছা থাকলে
+   * শুধু ওই শাখাতেই। branchId-ই না-থাকা পুরনো খরচ প্রধান শাখার (আগের নিয়ম)। */
+  function expInScope(e, scope) {
+    if (!scope) return true;
+    /* v1.0.16 (#8): branchId স্পষ্ট খালি ("") = সাধারণ খরচ — কোনো শাখার
+     * লাভে ঢোকে না, শুধু মিলিত হিসাবে ও আলাদা "সাধারণ খরচ" লাইনে থাকে।
+     * branchId-ই না-থাকা পুরনো খরচ প্রধান শাখার (আগের নিয়ম)। */
+    if (e && e.branchId === "") return false;
+    return inBranchScope(branchOf(e), scope);
+  }
+  function isCommonExpense(e) { return !!(e && e.branchId === ""); }
+  /* v1.0.17 (#2): ওয়েবসাইট অর্ডারের শাখা — branchId না থাকলে/খালি হলে
+   * "শাখা বসানো হয়নি" (প্রধান শাখা ধরা হয় না)। শাখা-বসানো-হয়নি অর্ডার
+   * শুধু মালিক/সব-শাখা সদস্য দেখবেন; সীমাবদ্ধ সদস্য শুধু নিজের শাখার। */
+  function webOrderBranch(wo) { return (wo && wo.branchId) || ""; }
+  function webOrderInScope(wo, scope) {
+    if (!scope) return true;
+    var b = webOrderBranch(wo);
+    if (!b) return false;
+    return inBranchScope(b, scope);
+  }
+  /* v1.0.13: লেনদেনের শাখা-পরিধি — branchId স্পষ্ট খালি ("") মানে সাধারণ
+   * (শাখা-বাছা-না-থাকা স্থায়ী খরচের লেনদেন): শুধু মিলিয়ে দৃশ্যে। */
+  function txInScope(t, scope) {
+    if (!scope) return true;
+    if (t && t.branchId === "") return false;
+    return inBranchScope(branchOf(t), scope);
+  }
   function branchesOf(D) {
     var b = arr(D, "branches");
     return b.length ? b : [{ id: MAIN_BRANCH, name: "প্রধান শাখা", main: true, active: true }];
@@ -217,13 +267,16 @@
   function mediumKey(D, m) { return mediumLabel(D, m); } // tx.m-তে লেবেল-স্ট্রিংই সংরক্ষিত
 
   /* ---------------- ইনভয়েজের মৌলিক সূত্র (লাইন 363–369 হুবহু) ---------------- */
-  function lv(x) { return x.q * x.u - (x.d || 0); }
-  function tv(o) { return (o.items || []).reduce(function (a, x) { return a + lv(x); }, 0); }
-  function tc(o) { return (o.costs || []).reduce(function (a, x) { return a + num(x.a); }, 0); }
-  function dc(o) { return +o.dc || 0; }
-  function st(o) { return tv(o) - dc(o); }
-  function tdc(o) { return dc(o) + (o.items || []).reduce(function (a, x) { return a + (x.d || 0); }, 0); }
-  function dlv(o) { return +o.dlv || 0; } // নতুন: ক্রেতার কাছ থেকে নেওয়া ডেলিভারি চার্জ (পুরনো ইনভয়েজে নেই → 0)
+  /* v1.0.17 (#5): টাকার মাঝের হিসাবও 2dp — লাইনের মান রাউন্ড করে যোগ হয়,
+   * তাই দেখানো লাইনের যোগফল আর দেখানো মোট হুবহু মেলে (ভগ্নাংশের ধুলো নেই)।
+   * সূত্র একই; শুধু টাকার ফলাফল পয়সায় রাউন্ড হয়। */
+  function lv(x) { return round2(x.q * x.u - (x.d || 0)); }
+  function tv(o) { return round2((o.items || []).reduce(function (a, x) { return a + lv(x); }, 0)); }
+  function tc(o) { return round2((o.costs || []).reduce(function (a, x) { return a + num(x.a); }, 0)); }
+  function dc(o) { return round2(+o.dc || 0); }
+  function st(o) { return round2(tv(o) - dc(o)); }
+  function tdc(o) { return round2(dc(o) + (o.items || []).reduce(function (a, x) { return a + (x.d || 0); }, 0)); }
+  function dlv(o) { return round2(+o.dlv || 0); } // নতুন: ক্রেতার কাছ থেকে নেওয়া ডেলিভারি চার্জ (পুরনো ইনভয়েজে নেই → 0)
   /* লাইন ডিসকাউন্ট — পুরনো lineD হুবহু: [0, q*u]-তে clamp, রাউন্ড ছাড়া */
   function lineDiscountRaw(q, u, v, isPct) { var g = num(q) * num(u); v = num(v); return Math.max(0, Math.min(g, isPct ? g * v / 100 : v)); }
   /* সংরক্ষিত লাইন ডিসকাউন্ট 2dp রাউন্ড (পুরনো read() হুবহু) */
@@ -251,15 +304,15 @@
     }).filter(function (x) { return x.i && x.q > 0; });
   }
   function cleanCosts(costs) {
-    return (costs || []).map(function (x) { return { n: nm(x.n), a: num(x.a) }; }).filter(function (x) { return x.a > 0; });
+    return (costs || []).map(function (x) { return { n: nm(x.n), a: round2(num(x.a)) }; }).filter(function (x) { return x.a > 0; });
   }
   function invoiceTotals(o) {
     var sub = tv(o), c = tc(o), d = dc(o), s = st(o);
     return {
       tv: sub, tc: c, dc: d, st: s, tdc: tdc(o), dlv: dlv(o),
-      purchasePayable: s + c,          // ক্রয়ে প্রদেয়
-      salePayable: s + dlv(o),         // বিক্রয়ে ক্রেতার প্রদেয় (dlv থাকলে যোগ হয়)
-      lineDiscountTotal: (o.items || []).reduce(function (a, x) { return a + (x.d || 0); }, 0)
+      purchasePayable: round2(s + c),          // ক্রয়ে প্রদেয়
+      salePayable: round2(s + dlv(o)),         // বিক্রয়ে ক্রেতার প্রদেয় (dlv থাকলে যোগ হয়)
+      lineDiscountTotal: round2((o.items || []).reduce(function (a, x) { return a + (x.d || 0); }, 0))
     };
   }
   function prodNames(D) {
@@ -268,6 +321,59 @@
     ["p", "s"].forEach(function (k) { arr(D, k).forEach(function (o) { (o.items || []).forEach(function (x) { if (x.i) set[x.i] = 1; }); }); });
     return Object.keys(set);
   }
+  /* v1.0.12: পণ্য খোঁজা — সব পণ্য (তালিকার নতুন/কখনো ক্রয়-না-হওয়া পণ্যসহ)।
+   * শব্দ ধরে ধরে মিল: "wanpy pouch" লিখলে নামে দুটি শব্দই থাকা পণ্য আগে আসে;
+   * বারকোডের অঙ্ক দিয়েও খোঁজা যায়। ফলাফলে স্টক + গড় ক্রয় দাম + বিক্রয় দাম। */
+  function searchProducts(D, q, opts) {
+    opts = opts || {};
+    var limit = opts.limit || 12;
+    var names = prodNames(D);
+    var qk = nk(q || "");
+    /* nk স্পেস মুছে দেয় — শব্দগুলো কাঁচা query থেকে নিয়ে প্রতিটা nk করা হয় */
+    var tokens = String(q || "").toLowerCase().split(/\s+/).map(function (t) { return nk(t); }).filter(Boolean);
+    var qDigits = String(q || "").replace(/\D/g, "");
+    var m = calc(D, { branchId: opts.branchId || null });
+    var byNk = {};
+    arr(D, "k").forEach(function (x) { if (x.n) byNk[nk(x.n)] = x; });
+    var scored = [];
+    names.forEach(function (n) {
+      var key = nk(n);
+      var pr = byNk[key] || null;
+      /* v1.0.16 (#9): লুকানো (archived) পণ্য বাছাইয়ের সাজেশনে আসে না */
+      if (pr && pr.archived && !opts.includeArchived) return;
+      var score = -1;
+      if (!tokens.length) score = 10;
+      else if (key === qk) score = 100;
+      else if (key.indexOf(qk) === 0) score = 90;
+      else if (tokens.every(function (t) { return key.indexOf(t) >= 0; })) score = 80;
+      else if (key.indexOf(qk) >= 0) score = 70;
+      else if (tokens.some(function (t) { return key.indexOf(t) >= 0; })) score = 40;
+      if (pr && qDigits.length >= 3) {
+        var bcDigits = String(pr.barcode || "").replace(/\D/g, "");
+        if (bcDigits && bcDigits === qDigits) score = Math.max(score, 95);
+        else if (bcDigits && bcDigits.indexOf(qDigits) >= 0) score = Math.max(score, 60);
+      }
+      if (score < 0) return;
+      var e = calcEntry(m, n);
+      scored.push({
+        n: n, product: pr, score: score,
+        left: e ? e.left : 0, avg: e ? e.avg : 0,
+        sp: pr ? num(pr.sp) : 0, unit: pr ? (pr.unit || "") : "",
+        purchased: !!(e && e.bq > 0)
+      });
+    });
+    scored.sort(function (a, b) {
+      if (b.score !== a.score) return b.score - a.score;
+      return String(a.n).localeCompare(String(b.n), "bn");
+    });
+    return scored.slice(0, limit);
+  }
+  /* v1.0.17 (#6): "সব লেবেল ছাপুন"-এর পণ্য — লুকানো (archived) পণ্য বাদ।
+   * একক পণ্যের লেবেল (পণ্য এডিট থেকে) স্পষ্ট কাজ বলে লুকানো পণ্যেও চলবে। */
+  function labelProducts(D) {
+    return arr(D, "k").filter(function (p) { return !p.archived; })
+      .slice().sort(function (a, b) { return String(a.n).localeCompare(String(b.n), "bn"); });
+  }
   function partyNames(list) { var set = {}; (list || []).forEach(function (x) { if (x.who) set[x.who] = 1; }); return Object.keys(set); }
   function prod(D, n) { return arr(D, "k").find(function (x) { return x.n === n; }) || null; }
   function heads(D) { return arr(D, "h").map(function (x) { return x.n; }); }
@@ -275,20 +381,20 @@
 
   /* ---------------- রিটার্ন-সহায়ক (পুরনো rets/retV/retQ/retCg) ---------------- */
   function rets(D, o) { return arr(D, "r").filter(function (r) { return r.ref === o.id; }); }
-  function retV(D, o) { return rets(D, o).reduce(function (a, r) { return a + (r.items || []).reduce(function (b, x) { return b + num(x.v); }, 0); }, 0); }
+  function retV(D, o) { return round2(rets(D, o).reduce(function (a, r) { return a + (r.items || []).reduce(function (b, x) { return b + num(x.v); }, 0); }, 0)); }
   function retQ(D, o, i) { return rets(D, o).reduce(function (a, r) { return a + (r.items || []).filter(function (x) { return x.i === i; }).reduce(function (b, x) { return b + num(x.q); }, 0); }, 0); }
   function retCg(D, o, m) { return rets(D, o).reduce(function (a, r) { return a + (r.items || []).reduce(function (b, x) { return b + num(x.q) * (m[x.i] ? m[x.i].avg : 0); }, 0); }, 0); }
 
   /* ---------------- বকেয়া ও ব্যালেন্স (পুরনো paidOf/dueOf/bal) ---------------- */
   function paidOf(D, o, k) {
-    return arr(D, "t").filter(function (t) { return t.ref === o.id && (t.rk === k || t.rk === k + "r"); })
-      .reduce(function (a, t) { return a + (t.rk === k ? num(t.a) : -num(t.a)); }, 0);
+    return round2(arr(D, "t").filter(function (t) { return t.ref === o.id && (t.rk === k || t.rk === k + "r"); })
+      .reduce(function (a, t) { return a + (t.rk === k ? num(t.a) : -num(t.a)); }, 0));
   }
   /* dueOfInvoice: পুরনো dueOf হুবহু; বিক্রয়ে dlv (নতুন) প্রদেয়তে যোগ হয়।
    * pm===undefined = লেগ্যাসি ইনভয়েজ → ভিত্তি 0 (পরিশোধিত ধরা)। */
   function dueOfInvoice(D, k, o) {
     var base = o.pm === undefined ? 0 : (k === "s" ? st(o) + dlv(o) : st(o) + tc(o));
-    return base - retV(D, o) - paidOf(D, o, k);
+    return round2(base - retV(D, o) - paidOf(D, o, k));
   }
   function invoiceKind(D, o) {
     if (!o) return null;
@@ -313,26 +419,26 @@
       arr(D, "s").forEach(function (o) { if (nk(o.who || "") === key) sum += dueOfInvoice(D, "s", o); });
       arr(D, "p").forEach(function (o) { if (nk(o.who || "") === key) sum += dueOfInvoice(D, "p", o); });
       sum += khataNet(D, "s", party) + khataNet(D, "p", party);
-      return sum;
+      return round2(sum);
     }
     return 0;
   }
   function mediumBalance(D, medium, branchId) {
     var mk = mediumKey(D, medium);
-    return arr(D, "t").filter(function (t) { return t.m === mk && (!branchId || branchOf(t) === branchId); })
-      .reduce(function (a, t) { return a + (t.k === "in" ? num(t.a) : -num(t.a)); }, 0);
+    return round2(arr(D, "t").filter(function (t) { return t.m === mk && txInScope(t, branchId); })
+      .reduce(function (a, t) { return a + (t.k === "in" ? num(t.a) : -num(t.a)); }, 0));
   }
   function allBalances(D, branchId) {
     var out = {}, tot = 0;
     mediums(D).forEach(function (m) { var v = mediumBalance(D, m.label, branchId); out[m.label] = v; tot += v; });
-    out._total = tot;
+    out._total = round2(tot);
     return out;
   }
   /* পাওনা/দেনা তালিকা — পুরনো renderMoney-এর শ্রেণিবিভাগ হুবহু */
   function duesList(D, branchId) {
     var all = [];
-    arr(D, "s").forEach(function (o) { if (!branchId || branchOf(o) === branchId) all.push({ k: "s", o: o, d: dueOfInvoice(D, "s", o) }); });
-    arr(D, "p").forEach(function (o) { if (!branchId || branchOf(o) === branchId) all.push({ k: "p", o: o, d: dueOfInvoice(D, "p", o) }); });
+    arr(D, "s").forEach(function (o) { if (!branchId || inBranchScope(branchOf(o), branchId)) all.push({ k: "s", o: o, d: dueOfInvoice(D, "s", o) }); });
+    arr(D, "p").forEach(function (o) { if (!branchId || inBranchScope(branchOf(o), branchId)) all.push({ k: "p", o: o, d: dueOfInvoice(D, "p", o) }); });
     all = all.filter(function (x) { return Math.abs(x.d) > EPS.due; });
     var recv = all.filter(function (x) { return (x.k === "s") === (x.d > 0); });
     var pay = all.filter(function (x) { return (x.k === "s") !== (x.d > 0); });
@@ -398,16 +504,16 @@
   }
   function khataEntries(D, k, name, branchId) {
     return arr(D, "khata").filter(function (e) {
-      return e.k === k && nk(e.who || "") === nk(name || "") && (!branchId || branchOf(e) === branchId);
+      return e.k === k && nk(e.who || "") === nk(name || "") && (!branchId || inBranchScope(branchOf(e), branchId));
     }).slice().sort(function (a, b) { return String(a.d).localeCompare(String(b.d)) || String(a.id).localeCompare(String(b.id)); });
   }
   function khataNet(D, k, name, branchId) {
-    return khataEntries(D, k, name, branchId).reduce(function (a, e) { return a + khataSign(k, e.dir) * num(e.a); }, 0);
+    return round2(khataEntries(D, k, name, branchId).reduce(function (a, e) { return a + khataSign(k, e.dir) * num(e.a); }, 0));
   }
   function khataPartyNets(D, branchId) {
     var g = {};
     arr(D, "khata").forEach(function (e) {
-      if (branchId && branchOf(e) !== branchId) return;
+      if (branchId && !inBranchScope(branchOf(e), branchId)) return;
       if (!e.who) return;
       var key = e.k + "|" + nk(e.who);
       var pn = g[key] || (g[key] = { k: e.k, name: e.who, ph: "", net: 0, gross: 0, count: 0, lastDate: "" });
@@ -498,7 +604,7 @@
   function branchRecordCount(D, branchId) {
     var total = 0, byKind = {};
     BRANCH_COUNT_KEYS.forEach(function (k) {
-      var c = arr(D, k).filter(function (o) { return branchOf(o) === branchId; }).length;
+      var c = arr(D, k).filter(function (o) { return inBranchScope(branchOf(o), branchId); }).length;
       if (c) { byKind[k] = c; total += c; }
     });
     var tr = arr(D, "transfers").filter(function (o) { return o.from === branchId || o.to === branchId; }).length;
@@ -508,8 +614,8 @@
   function branchPartyCounts(D, branchId) {
     function distinct(list, kind) {
       var set = {};
-      list.forEach(function (o) { if (o.who && branchOf(o) === branchId) set[nk(o.who)] = 1; });
-      arr(D, "khata").forEach(function (o) { if (o.k === kind && o.who && branchOf(o) === branchId) set[nk(o.who)] = 1; });
+      list.forEach(function (o) { if (o.who && inBranchScope(branchOf(o), branchId)) set[nk(o.who)] = 1; });
+      arr(D, "khata").forEach(function (o) { if (o.k === kind && o.who && inBranchScope(branchOf(o), branchId)) set[nk(o.who)] = 1; });
       return Object.keys(set).length;
     }
     return { customers: distinct(arr(D, "s"), "s"), suppliers: distinct(arr(D, "p"), "p") };
@@ -528,6 +634,39 @@
    *    শাখার স্টক (avg বৈশ্বিক)। branchId ছাড়া ফল পুরনো calc-এর সমান।
    * প্রতিটা পণ্যের এন্ট্রিতে byBranch: {branchId:{bq,sq,xq,left,inTransit}}
    * ==================================================================== */
+  /* v1.0.16 (#15): পাঠানো পণ্যের পাওয়া পরিমাণ — পুরনো "received" চালানে
+   * receivedItems না থাকলে পুরোটাই পাওয়া ধরা হয়। */
+  function transferReceivedQty(tr, name) {
+    if (!tr) return 0;
+    if (Array.isArray(tr.receivedItems)) {
+      return tr.receivedItems.filter(function (x) { return x.i === name; }).reduce(function (a, x) { return a + num(x.q); }, 0);
+    }
+    if (tr.status === "received" || !tr.status) {
+      var it = (tr.items || []).find(function (x) { return x.i === name; });
+      return it ? num(it.q) : 0;
+    }
+    return 0;
+  }
+  function transferRemaining(tr, name) {
+    var list = (tr.items || []).map(function (x) {
+      var got = transferReceivedQty(tr, x.i);
+      return { i: x.i, sent: num(x.q), received: got, remaining: Math.max(0, num(x.q) - got) };
+    });
+    if (name !== undefined) {
+      var hit = list.find(function (r) { return nk(r.i) === nk(name); });
+      return hit ? hit.remaining : 0;
+    }
+    return list;
+  }
+  function transferState(tr) {
+    if (!tr || tr.kind !== "product") return tr ? tr.status : "";
+    var rem = transferRemaining(tr);
+    var anyGot = rem.some(function (r) { return r.received > 0; });
+    var allGot = rem.length && rem.every(function (r) { return r.remaining <= 0; });
+    if (allGot) return "received";
+    if (anyGot) return "partial";
+    return tr.status || "in-transit";
+  }
   function calc(D, opts) {
     opts = opts || {};
     var from = opts.from || "", to = opts.to || "", branchId = opts.branchId || null;
@@ -554,7 +693,7 @@
       var t = tv(s), f = t ? 1 - dc(s) / t : 1, inR = inRange(s.d, from, to), sb = branchOf(s);
       (s.items || []).forEach(function (x) {
         var o = g(x.i); o.sq += num(x.q); gb(o, sb).sq += num(x.q);
-        if (inR && (!branchId || sb === branchId)) { o.rq += num(x.q); o.rv += lv(x) * f; }
+        if (inR && (!branchId || inBranchScope(sb, branchId))) { o.rq += num(x.q); o.rv += lv(x) * f; }
       });
     });
     /* রিটার্ন: বিক্রয়-রিটার্ন sq কমায়; ক্রয়-রিটার্ন bq/bc কমায় (v-তে খরচ নেই — quirk হুবহু) */
@@ -564,7 +703,7 @@
         var o = g(x.i);
         if (r.k === "s") {
           o.sq -= num(x.q); gb(o, rb).sq -= num(x.q);
-          if (inR && (!branchId || rb === branchId)) { o.rq -= num(x.q); o.rv -= num(x.v); }
+          if (inR && (!branchId || inBranchScope(rb, branchId))) { o.rq -= num(x.q); o.rv -= num(x.v); }
         } else {
           o.bq -= num(x.q); o.bc -= num(x.v); gb(o, rb).bq -= num(x.q);
         }
@@ -575,12 +714,15 @@
     /* শাখা-পাঠানো (পণ্য): বৈশ্বিক স্টক বদলায় না; পথে থাকা মাল আলাদা */
     arr(D, "transfers").forEach(function (tr) {
       if (tr.kind !== "product" || tr.status === "cancelled") return;
-      var received = tr.status === "received" || !tr.status;
+      /* v1.0.16 (#15): আংশিক পাওয়া — পাওয়া পরিমাণই গন্তব্যে ঢোকে,
+       * বাকিটা পথে থাকে। */
       (tr.items || []).forEach(function (x) {
         var o = g(x.i);
+        var rq = transferReceivedQty(tr, x.i);
         gb(o, tr.fromBranch || MAIN_BRANCH).trOut += num(x.q);
-        if (received) gb(o, tr.toBranch || MAIN_BRANCH).trIn += num(x.q);
-        else gb(o, tr.fromBranch || MAIN_BRANCH).inTransit += num(x.q);
+        if (rq > 0) gb(o, tr.toBranch || MAIN_BRANCH).trIn += rq;
+        var rem = num(x.q) - rq;
+        if (rem > 0) gb(o, tr.fromBranch || MAIN_BRANCH).inTransit += rem;
       });
     });
     Object.keys(m).forEach(function (name) {
@@ -592,8 +734,13 @@
       });
       var globalLeft = o.bq - o.sq - o.xq;
       if (branchId) {
-        var be = o.byBranch[branchId] || { left: 0, inTransit: 0 };
-        o.left = be.left; o.inTransit = be.inTransit || 0;
+        /* v1.0.12: scope array হলে অনুমোদিত শাখাগুলোর স্টক যোগ হয় */
+        var scopeIds = Array.isArray(branchId) ? branchId : [branchId];
+        o.left = 0; o.inTransit = 0;
+        scopeIds.forEach(function (bid) {
+          var be = o.byBranch[bid] || { left: 0, inTransit: 0 };
+          o.left += be.left; o.inTransit += be.inTransit || 0;
+        });
       } else {
         o.left = globalLeft;
         o.inTransit = Object.keys(o.byBranch).reduce(function (a, b) { return a + (o.byBranch[b].inTransit || 0); }, 0);
@@ -739,7 +886,7 @@
   function deliveryAccounts(D, opts) {
     opts = opts || {};
     var branchId = opts.branchId || null;
-    function bf(o) { return !branchId || branchOf(o) === branchId; }
+    function bf(o) { return !branchId || inBranchScope(branchOf(o), branchId); }
     var map = {}, seenSettlement = {};
     function ensure(acct) {
       if (!acct || !acct.key) return null;
@@ -814,7 +961,7 @@
   function deliveryStuckTotal(D, opts) {
     opts = opts || {};
     var branchId = opts.branchId || null;
-    return arr(D, "s").filter(function (s) { return !branchId || branchOf(s) === branchId; })
+    return arr(D, "s").filter(function (s) { return !branchId || inBranchScope(branchOf(s), branchId); })
       .reduce(function (a, s) { var stt = deliveryBillState(D, s); return a + stt.outstanding; }, 0);
   }
   /* বিল ধরে প্রাপ্তি: কুরিয়ার/ডেলিভারি ম্যান থেকে পাওয়া টাকা ওই বিলের
@@ -869,7 +1016,7 @@
   function saleReport(D, from, to, opts) {
     opts = opts || {};
     var m = calc(D, { from: from, to: to, branchId: opts.branchId });
-    var sales = arr(D, "s").filter(function (s) { return inRange(s.d, from, to) && (!opts.branchId || branchOf(s) === opts.branchId); });
+    var sales = arr(D, "s").filter(function (s) { return inRange(s.d, from, to) && inBranchScope(branchOf(s), opts.branchId); });
     /* v1.0.10: ডেলিভারির ধরন অনুযায়ী ছাঁকনি ("__none" = ধরন ছাড়া পুরনো) */
     if (opts.deliveryMethod) {
       sales = sales.filter(function (s) {
@@ -879,10 +1026,12 @@
       });
     }
     var rows = sales.slice().sort(function (a, b) { return b.d.localeCompare(a.d); }).map(function (s) {
+      /* v1.0.17 (#5): income/cost 2dp-পরিষ্কার; cogs গড়-খরচভিত্তিক
+       * আসল ভগ্নাংশসহ থাকে (difftest-চুক্তি) — পর্দায় মোট স্ক্রিনে মেলে। */
       var a = st(s), cg = saleCogs(s, m), c = tc(s);
       var r = resolveDelivery(D, s);
       var dst = deliveryBillState(D, s);
-      return { id: s.id, no: s.no, d: s.d, who: s.who || "", branchId: branchOf(s), income: a, dlv: dlv(s), cogs: cg, cost: c, totalCost: cg + c, profit: a - cg - c, deliveryMethod: r ? r.id : "", deliveryLabel: r ? r.label : "—", deliveryMan: r ? r.man : "", deliveryText: deliveryTextOf(D, s), deliveryCod: r ? !!r.cod : false, deliveryAccountKey: dst.account ? dst.account.key : "", deliveryAccountLabel: dst.account ? dst.account.label : "", courierSettled: dst.courierSettled, stuck: dst.outstanding };
+      return { id: s.id, no: s.no, d: s.d, who: s.who || "", branchId: branchOf(s), income: a, dlv: dlv(s), cogs: cg, cost: c, totalCost: cg + c, profit: a - cg - c, deliveryMethod: r ? r.id : "", deliveryLabel: r ? r.label : "—", deliveryMan: r ? r.man : "", deliveryText: deliveryTextOf(D, s), deliveryCod: r ? !!r.cod : false, deliveryAccountKey: dst.account ? dst.account.key : "", deliveryAccountLabel: dst.account ? dst.account.label : "", courierSettled: round2(dst.courierSettled), stuck: round2(dst.outstanding) };
     });
     /* v1.0.10: ডেলিভারি অনুযায়ী মোট (কুরিয়ার/ডেলিভারি ম্যানভিত্তিক):
      * সংখ্যা, মোট বিক্রি, ডেলিভারি চার্জ, লাভ, আটকে থাকা ও প্রাপ্ত টাকা। */
@@ -903,12 +1052,13 @@
       if (ia < 0) ia = 999; if (ib < 0) ib = 999;
       return ia - ib || String(a.label).localeCompare(String(b.label), "bn");
     });
+    byDelivery.forEach(function (g) { g.amount = round2(g.amount); g.dlv = round2(g.dlv); g.profit = round2(g.profit); g.stuck = round2(g.stuck); g.settled = round2(g.settled); });
     return {
       rows: rows,
       byDelivery: byDelivery,
-      rev: rows.reduce(function (a, r) { return a + r.income; }, 0),
+      rev: round2(rows.reduce(function (a, r) { return a + r.income; }, 0)),
       cogs: rows.reduce(function (a, r) { return a + r.cogs; }, 0),
-      sc: rows.reduce(function (a, r) { return a + r.cost; }, 0),
+      sc: round2(rows.reduce(function (a, r) { return a + r.cost; }, 0)),
       profit: rows.reduce(function (a, r) { return a + r.profit; }, 0)
     };
   }
@@ -916,27 +1066,27 @@
    * পণ্য st, খরচ tc, মোট st+tc, পরিশোধিত paidOf, বকেয়া dueOfInvoice। */
   function purchaseReport(D, from, to, opts) {
     opts = opts || {};
-    var purs = arr(D, "p").filter(function (p) { return inRange(p.d, from, to) && (!opts.branchId || branchOf(p) === opts.branchId); });
+    var purs = arr(D, "p").filter(function (p) { return inRange(p.d, from, to) && inBranchScope(branchOf(p), opts.branchId); });
     var rows = purs.slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)) || String(b.no).localeCompare(String(a.no)); }).map(function (p) {
       var items = st(p), costs = tc(p), ret = retV(D, p);
       return {
         id: p.id, no: p.no, d: p.d, who: p.who || "", ph: p.ph || "", branchId: branchOf(p),
-        items: items, costs: costs, total: items + costs, returns: ret,
+        items: items, costs: costs, total: round2(items + costs), returns: ret,
         paid: paidOf(D, p, "p"), due: dueOfInvoice(D, "p", p)
       };
     });
-    var rets2 = arr(D, "r").filter(function (r) { return r.k === "p" && inRange(r.d, from, to) && (!opts.branchId || branchOf(r) === opts.branchId); })
+    var rets2 = arr(D, "r").filter(function (r) { return r.k === "p" && inRange(r.d, from, to) && inBranchScope(branchOf(r), opts.branchId); })
       .slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)) || String(b.no).localeCompare(String(a.no)); })
-      .map(function (r) { return { id: r.id, no: r.no, d: r.d, who: r.who || "", ref: r.ref || "", refno: r.refno || "", value: (r.items || []).reduce(function (a, x) { return a + num(x.v); }, 0) }; });
+      .map(function (r) { return { id: r.id, no: r.no, d: r.d, who: r.who || "", ref: r.ref || "", refno: r.refno || "", value: round2((r.items || []).reduce(function (a, x) { return a + num(x.v); }, 0)) }; });
     return {
       rows: rows, returns: rets2,
       count: rows.length,
-      items: rows.reduce(function (a, r) { return a + r.items; }, 0),
-      costs: rows.reduce(function (a, r) { return a + r.costs; }, 0),
-      total: rows.reduce(function (a, r) { return a + r.total; }, 0),
-      returnsTotal: rets2.reduce(function (a, r) { return a + r.value; }, 0),
-      paid: rows.reduce(function (a, r) { return a + r.paid; }, 0),
-      due: rows.reduce(function (a, r) { return a + r.due; }, 0)
+      items: round2(rows.reduce(function (a, r) { return a + r.items; }, 0)),
+      costs: round2(rows.reduce(function (a, r) { return a + r.costs; }, 0)),
+      total: round2(rows.reduce(function (a, r) { return a + r.total; }, 0)),
+      returnsTotal: round2(rets2.reduce(function (a, r) { return a + r.value; }, 0)),
+      paid: round2(rows.reduce(function (a, r) { return a + r.paid; }, 0)),
+      due: round2(rows.reduce(function (a, r) { return a + r.due; }, 0))
     };
   }
   function productProfit(D, from, to, opts) {
@@ -944,7 +1094,9 @@
     var m = calc(D, { from: from, to: to, branchId: opts.branchId });
     var rows = Object.keys(m).sort().filter(function (n) { return m[n].rq > 0; }).map(function (n) {
       var o = m[n], pr = prod(D, n);
-      return { name: n, unit: pr ? (pr.unit || "") : "", rq: o.rq, rv: o.rv, cogs: o.cogs, gp: o.gp, avg: o.avg, left: o.left, val: o.val, margin: o.rv ? o.gp / o.rv * 100 : 0 };
+      /* v1.0.17 (#5): গড়-খরচভিত্তিক rv/cogs/gp আসল ভগ্নাংশসহ (difftest-চুক্তি) */
+      var gp = o.rv - o.cogs;
+      return { name: n, unit: pr ? (pr.unit || "") : "", rq: o.rq, rv: o.rv, cogs: o.cogs, gp: gp, avg: o.avg, left: o.left, val: o.val, margin: o.rv ? gp / o.rv * 100 : 0 };
     });
     return rows;
   }
@@ -971,11 +1123,11 @@
   function aBookAt(a, t) { return num(a.cost) - aAcc(a, t); }
   function dispGL(a) { return (a.st === "sold" ? num(a.sp) || 0 : 0) - aBookAt(a, a.ed); }
   function depRange(D, f, t, branchId) {
-    return arr(D, "x").filter(function (a) { return !branchId || branchOf(a) === branchId; })
+    return arr(D, "x").filter(function (a) { return !branchId || inBranchScope(branchOf(a), branchId); })
       .reduce(function (s, a) { return s + aDep(a, f, t); }, 0);
   }
   function dispRange(D, f, t, branchId) {
-    return arr(D, "x").filter(function (a) { return a.st !== "on" && a.ed && a.ed >= f && a.ed <= t && (!branchId || branchOf(a) === branchId); })
+    return arr(D, "x").filter(function (a) { return a.st !== "on" && a.ed && a.ed >= f && a.ed <= t && (!branchId || inBranchScope(branchOf(a), branchId)); })
       .reduce(function (s, a) { return s + dispGL(a); }, 0);
   }
   /* H.depreciation(asset, date): date পর্যন্ত অবচয়ের পূর্ণ ছবি */
@@ -992,7 +1144,7 @@
   }
   function assetSummary(D, date, branchId) {
     date = date || todayStr();
-    var list = arr(D, "x").filter(function (a) { return !branchId || branchOf(a) === branchId; });
+    var list = arr(D, "x").filter(function (a) { return !branchId || inBranchScope(branchOf(a), branchId); });
     var on = list.filter(function (a) { return a.st === "on"; });
     return {
       cost: on.reduce(function (s, a) { return s + num(a.cost); }, 0),
@@ -1017,10 +1169,10 @@
     var today = opts.today || todayStr(), branchId = opts.branchId || null;
     var m = calc(D, { from: from, to: to, branchId: branchId });
     var names = Object.keys(m);
-    var bf = function (o) { return !branchId || branchOf(o) === branchId; };
+    var bf = function (o) { return !branchId || inBranchScope(branchOf(o), branchId); };
     var sales = arr(D, "s").filter(function (s) { return inRange(s.d, from, to) && bf(s); });
     var purs = arr(D, "p").filter(function (p) { return inRange(p.d, from, to) && bf(p); });
-    var ex = arr(D, "e").filter(function (e) { return inRange(e.d, from, to) && bf(e); });
+    var ex = arr(D, "e").filter(function (e) { return inRange(e.d, from, to) && expInScope(e, branchId); });
     var sdc = sales.reduce(function (a, s) { return a + tdc(s); }, 0);
     var rev = sales.reduce(function (a, s) { return a + st(s); }, 0);
     var dlvIncome = sales.reduce(function (a, s) { return a + dlv(s); }, 0);
@@ -1034,32 +1186,40 @@
     var gp = revN - cogsN;
     var sc = sales.reduce(function (a, s) { return a + tc(s); }, 0);
     var exTot = ex.reduce(function (a, e) { return a + num(e.a); }, 0);
+    /* v1.0.16 (#8): সাধারণ খরচ আলাদা লাইনে — শাখা-দৃশ্যে exTot-এ নেই,
+     * মিলিত দৃশ্যে exTot-এর ভেতরেই আছে (মোট বদলায় না)। */
+    var commonExTot = arr(D, "e").filter(function (e) { return inRange(e.d, from, to) && isCommonExpense(e); })
+      .reduce(function (a, e) { return a + num(e.a); }, 0);
     var byCat = {}; ex.forEach(function (e) { byCat[e.c] = (byCat[e.c] || 0) + num(e.a); });
     var net = gp + dlvIncome - loss - sc - exTot - dep + dg;
     var pItems = purs.reduce(function (a, p) { return a + st(p); }, 0) - prv;
     var pCosts = purs.reduce(function (a, p) { return a + tc(p); }, 0);
     var stockVal = names.reduce(function (a, n) { return a + m[n].val; }, 0);
     var sr = saleReport(D, from, to, { branchId: branchId });
+    /* v1.0.17 (#5): বিল/খরচ থেকে আসা মোটগুলো 2dp (সারির যোগফলের সঙ্গে মেলে);
+     * গড়-দাম/অবচয়ভিত্তিক মোট (cogsN/loss/dep/stockVal/net) পূর্ণ নির্ভুলতায়
+     * থাকে — পুরনো অ্যাপের সূত্রের সঙ্গে হুবহু মিল (difftest) রক্ষায়। */
+    Object.keys(byCat).forEach(function (k) { byCat[k] = round2(byCat[k]); });
     return {
       from: from, to: to, branchId: branchId,
-      rev: rev, sdc: sdc, revN: revN, cogsN: cogsN, srv: srv, prv: prv,
-      gp: gp, dlvIncome: dlvIncome, loss: loss, sc: sc, exTot: exTot, byCat: byCat,
+      rev: round2(rev), sdc: round2(sdc), revN: revN, cogsN: cogsN, srv: round2(srv), prv: round2(prv),
+      gp: gp, dlvIncome: round2(dlvIncome), loss: loss, sc: round2(sc), exTot: round2(exTot), commonExTot: round2(commonExTot), byCat: byCat,
       dep: dep, dg: dg, net: net,
-      pItems: pItems, pCosts: pCosts, purchasesTotal: pItems + pCosts, stockVal: stockVal,
+      pItems: round2(pItems), pCosts: round2(pCosts), purchasesTotal: round2(pItems + pCosts), stockVal: stockVal,
       saleRep: sr, products: productProfit(D, from, to, { branchId: branchId }),
       purchases: purs.slice().sort(function (a, b) { return b.d.localeCompare(a.d); }).map(function (p) {
-        return { id: p.id, no: p.no, d: p.d, who: p.who || "", items: st(p), costs: tc(p), total: st(p) + tc(p) };
+        return { id: p.id, no: p.no, d: p.d, who: p.who || "", items: st(p), costs: tc(p), total: round2(st(p) + tc(p)) };
       }),
       returns: arr(D, "r").filter(function (r) { return inRange(r.d, from, to) && bf(r); })
         .slice().sort(function (a, b) { return b.d.localeCompare(a.d) || String(b.no).localeCompare(String(a.no)); })
-        .map(function (r) { return { id: r.id, no: r.no, d: r.d, k: r.k, refno: r.refno, who: r.who || "", value: (r.items || []).reduce(function (a, x) { return a + num(x.v); }, 0) }; })
+        .map(function (r) { return { id: r.id, no: r.no, d: r.d, k: r.k, refno: r.refno, who: r.who || "", value: round2((r.items || []).reduce(function (a, x) { return a + num(x.v); }, 0)) }; })
     };
   }
   /* মাসভিত্তিক তুলনা — পুরনো renderMore-এর monthly হুবহু */
   function monthlyComparison(D, from, to, opts) {
     opts = opts || {};
     var today = opts.today || todayStr(), branchId = opts.branchId || null;
-    var m = calc(D, { branchId: branchId }), bf = function (o) { return !branchId || branchOf(o) === branchId; };
+    var m = calc(D, { branchId: branchId }), bf = function (o) { return !branchId || inBranchScope(branchOf(o), branchId); };
     var mm = {};
     function gm(d) { var k = monthOf(d); if (!mm[k]) mm[k] = { month: k, rev: 0, cg: 0, loss: 0, sc: 0, ex: 0, dep: 0, dg: 0, dlv: 0 }; return mm[k]; }
     arr(D, "s").filter(bf).forEach(function (s) { var e = gm(s.d); e.rev += st(s); e.cg += saleCogs(s, m); e.sc += tc(s); e.dlv += dlv(s); });
@@ -1102,9 +1262,9 @@
       var bs = allBalances(D, branchId); tot = bs._total; balances = bs;
       var dl = duesList(D, branchId); rc = dl.rc; py = dl.py;
       stockV = Object.keys(m).reduce(function (a, n) { return a + m[n].val; }, 0);
-      assetV = arr(D, "x").filter(function (a) { return a.st === "on" && (!branchId || branchOf(a) === branchId); })
+      assetV = arr(D, "x").filter(function (a) { return a.st === "on" && (!branchId || inBranchScope(branchOf(a), branchId)); })
         .reduce(function (s, a) { return s + num(a.cost) - aAcc(a, asOf); }, 0);
-      function S(rk) { return arr(D, "t").filter(function (t) { return t.rk === rk && (!branchId || branchOf(t) === branchId); }).reduce(function (a, t) { return a + num(t.a); }, 0); }
+      function S(rk) { return arr(D, "t").filter(function (t) { return t.rk === rk && (!branchId || inBranchScope(branchOf(t), branchId)); }).reduce(function (a, t) { return a + num(t.a); }, 0); }
       inv = S("inv"); dr = S("dr"); ln = S("loan"); lr = S("lr");
     } else {
       /* ঐতিহাসিক: asOf পর্যন্ত এন্ট্রি দিয়ে স্ন্যাপশট হিসাব */
@@ -1150,7 +1310,7 @@
     opts = opts || {};
     var branchId = opts.branchId || null, medium = opts.medium || null;
     var mk = medium ? mediumKey(D, medium) : null;
-    function sel(t) { return (!branchId || branchOf(t) === branchId) && (!mk || t.m === mk); }
+    function sel(t) { return (!branchId || inBranchScope(branchOf(t), branchId)) && (!mk || t.m === mk); }
     function sg(t) { return t.k === "in" ? num(t.a) : -num(t.a); }
     var opening = from ? arr(D, "t").filter(function (t) { return sel(t) && t.d < from; }).reduce(function (a, t) { return a + sg(t); }, 0) : 0;
     var rows = arr(D, "t").filter(function (t) { return sel(t) && inRange(t.d, from, to); });
@@ -1193,58 +1353,65 @@
   /* ======================================================================
    * ঋণ ও বিনিয়োগ (পুরনো fundBal/fundApply হুবহু)
    * ==================================================================== */
-  function fundBalance(D, pt, kind) {
-    function S(rk) { return arr(D, "t").filter(function (t) { return t.rk === rk && (t.pt || "") === (pt || ""); }).reduce(function (a, t) { return a + num(t.a); }, 0); }
-    return kind === "inv" ? S("inv") - S("dr") : S("loan") - S("lr");
+  /* v1.0.17 (#1): ঋণ-বিনিয়োগের হিসাবে শাখা-পরিধি (scope) — সীমাবদ্ধ
+   * সদস্যের সারাংশ/বাকি/লেজারে শুধু নিজের শাখার এন্ট্রি। scope না দিলে
+   * আগের মতো সব শাখা মিলিয়ে (difftest-এর fundBal-এর সঙ্গে মিল অক্ষুণ্ণ)। */
+  function fundBalance(D, pt, kind, scope) {
+    function S(rk) { return arr(D, "t").filter(function (t) { return t.rk === rk && (t.pt || "") === (pt || "") && (!scope || inBranchScope(branchOf(t), scope)); }).reduce(function (a, t) { return a + num(t.a); }, 0); }
+    return round2(kind === "inv" ? S("inv") - S("dr") : S("loan") - S("lr"));
   }
-  function fundSummary(D) {
-    function S(pt, rk) { return arr(D, "t").filter(function (t) { return t.rk === rk && (t.pt || "") === pt; }).reduce(function (a, t) { return a + num(t.a); }, 0); }
-    function I(pt) { return arr(D, "n").filter(function (f) { return (f.pt || "") === pt; }).reduce(function (a, f) { return a + (num(f.int) || 0); }, 0); }
+  function fundSummary(D, scope) {
+    function S(pt, rk) { return round2(arr(D, "t").filter(function (t) { return t.rk === rk && (t.pt || "") === pt && (!scope || inBranchScope(branchOf(t), scope)); }).reduce(function (a, t) { return a + num(t.a); }, 0)); }
+    function I(pt) { return round2(arr(D, "n").filter(function (f) { return (f.pt || "") === pt && (!scope || inBranchScope(branchOf(f), scope)); }).reduce(function (a, f) { return a + (num(f.int) || 0); }, 0)); }
     var pts = [""].concat(arr(D, "u").map(function (u) { return u.id; }));
     var rows = pts.map(function (pt) {
       var u = arr(D, "u").find(function (x) { return x.id === pt; });
       var v = { pt: pt, name: u ? u.n : "মালিক (নিজে)", ph: u ? (u.ph || "") : "", invIn: S(pt, "inv"), invOut: S(pt, "dr"), loanIn: S(pt, "loan"), loanOut: S(pt, "lr"), interest: I(pt) };
-      v.invBalance = v.invIn - v.invOut; v.loanBalance = v.loanIn - v.loanOut;
+      v.invBalance = round2(v.invIn - v.invOut); v.loanBalance = round2(v.loanIn - v.loanOut);
       return v;
     }).filter(function (v) { return v.pt || v.invIn || v.invOut || v.loanIn || v.loanOut || v.interest; });
     var tot = rows.reduce(function (a, v) {
       a.invIn += v.invIn; a.invOut += v.invOut; a.invBalance += v.invBalance; a.loanIn += v.loanIn; a.loanOut += v.loanOut; a.loanBalance += v.loanBalance; a.interest += v.interest; return a;
     }, { invIn: 0, invOut: 0, invBalance: 0, loanIn: 0, loanOut: 0, loanBalance: 0, interest: 0 });
+    Object.keys(tot).forEach(function (k) { tot[k] = round2(tot[k]); });
     return { rows: rows, total: tot };
   }
-  function fundLedger(D, pt, from, to) {
+  function fundLedger(D, pt, from, to, scope) {
     pt = pt || "";
     var u = arr(D, "u").find(function (x) { return x.id === pt; });
     var LB = { inv: "বিনিয়োগ নিলাম", dr: "বিনিয়োগ ফেরত", loan: "ঋণ নিলাম", lr: "ঋণ ফেরত" }, ev = [];
-    arr(D, "t").filter(function (t) { return LB[t.rk] && (t.pt || "") === pt; }).forEach(function (t) { ev.push({ d: t.d, t: LB[t.rk], m: t.m, a: num(t.a), rk: t.rk, n: t.n || "" }); });
-    arr(D, "n").filter(function (f) { return (f.pt || "") === pt && num(f.int) > 0; }).forEach(function (f) { ev.push({ d: f.d, t: "সুদ/অতিরিক্ত দিলাম", m: f.m, a: num(f.int), rk: "i", n: "" }); });
+    arr(D, "t").filter(function (t) { return LB[t.rk] && (t.pt || "") === pt && (!scope || inBranchScope(branchOf(t), scope)); }).forEach(function (t) { ev.push({ d: t.d, t: LB[t.rk], m: t.m, a: num(t.a), rk: t.rk, n: t.n || "" }); });
+    arr(D, "n").filter(function (f) { return (f.pt || "") === pt && num(f.int) > 0 && (!scope || inBranchScope(branchOf(f), scope)); }).forEach(function (f) { ev.push({ d: f.d, t: "সুদ/অতিরিক্ত দিলাম", m: f.m, a: num(f.int), rk: "i", n: "" }); });
     ev.sort(function (a, b) { return a.d.localeCompare(b.d); });
     var ib = 0, lb = 0;
     function step(e) { if (e.rk === "inv") ib += e.a; else if (e.rk === "dr") ib -= e.a; else if (e.rk === "loan") lb += e.a; else if (e.rk === "lr") lb -= e.a; }
     ev.filter(function (e) { return from && e.d < from; }).forEach(step);
-    var opening = { invBalance: ib, loanBalance: lb }, rows = [];
-    ev.filter(function (e) { return inRange(e.d, from, to); }).forEach(function (e) { step(e); rows.push({ d: e.d, t: e.t, m: e.m, a: e.a, rk: e.rk, invBalance: ib, loanBalance: lb }); });
-    return { pt: pt, name: u ? u.n : "মালিক (নিজে)", ph: u ? (u.ph || "") : "", ad: u ? (u.ad || "") : "", opening: opening, rows: rows, invBalance: ib, loanBalance: lb };
+    var opening = { invBalance: round2(ib), loanBalance: round2(lb) }, rows = [];
+    ev.filter(function (e) { return inRange(e.d, from, to); }).forEach(function (e) { step(e); rows.push({ d: e.d, t: e.t, m: e.m, a: round2(e.a), rk: e.rk, invBalance: round2(ib), loanBalance: round2(lb) }); });
+    return { pt: pt, name: u ? u.n : "মালিক (নিজে)", ph: u ? (u.ph || "") : "", ad: u ? (u.ad || "") : "", opening: opening, rows: rows, invBalance: round2(ib), loanBalance: round2(lb) };
   }
 
   /* ======================================================================
    * স্থায়ী খরচ (পুরনো fxPay/runAuto/fxOverdue হুবহু)
    * ==================================================================== */
   function fxPaidEntry(D, fxId, mon) { return arr(D, "e").find(function (x) { return x.fx === fxId && x.fm === mon; }) || null; }
-  function fxMonthStatus(D, mon, today) {
+  /* v1.0.17 (#3): স্থায়ী খরচের মাসিক অবস্থা শাখা-পরিধিতে — সাধারণ
+   * (branchId "") স্থায়ী খরচ সীমাবদ্ধ সদস্যের তালিকা/মোটে আসে না। */
+  function fxInScope(t, scope) { if (!scope) return true; if (t && t.branchId === "") return false; return inBranchScope(branchOf(t), scope); }
+  function fxMonthStatus(D, mon, today, scope) {
     today = today || todayStr();
     var pend = 0;
-    var rows = arr(D, "f").filter(function (t) { return t.on !== false && (t.from || mon) <= mon; }).map(function (t) {
+    var rows = arr(D, "f").filter(function (t) { return t.on !== false && (t.from || mon) <= mon && fxInScope(t, scope); }).map(function (t) {
       var due = dueDate(t, mon), e = fxPaidEntry(D, t.id, mon), late = !e && due < today;
       if (!e) pend += num(t.a);
       return { id: t.id, c: t.c, n: t.n || "", amount: e ? num(e.a) : num(t.a), dueDate: due, paid: !!e, late: late, status: e ? "paid" : (late ? "overdue" : "pending"), medium: t.m, auto: !!t.auto, branchId: branchOf(t) };
     });
-    return { month: mon, rows: rows, pendingTotal: pend };
+    return { month: mon, rows: rows, pendingTotal: round2(pend) };
   }
-  function fxOverdue(D, today) {
+  function fxOverdue(D, today, scope) {
     today = today || todayStr();
     var out = [], cm = monthOf(today);
-    arr(D, "f").filter(function (t) { return t.on !== false; }).forEach(function (t) {
+    arr(D, "f").filter(function (t) { return t.on !== false && fxInScope(t, scope); }).forEach(function (t) {
       for (var m = t.from || cm, g = 0; m <= cm && g < 60; m = nextM(m), g++) {
         if (!fxPaidEntry(D, t.id, m) && dueDate(t, m) < today) out.push({ t: t, mon: m, dueDate: dueDate(t, m) });
       }
@@ -1273,7 +1440,7 @@
     from = from || today; to = to || from;
     var branchId = opts.branchId || null;
     var mk = medium && medium !== "সব" ? mediumKey(D, medium) : null;
-    function sel(x) { return (!mk || x.m === mk) && (!branchId || branchOf(x) === branchId); }
+    function sel(x) { return (!mk || x.m === mk) && (!branchId || inBranchScope(branchOf(x), branchId)); }
     function sg(x) { return x.k === "in" ? num(x.a) : -num(x.a); }
     var opening = arr(D, "t").filter(function (x) { return sel(x) && x.d < from; }).reduce(function (s, x) { return s + sg(x); }, 0);
     var tr = arr(D, "t").filter(function (x) { return sel(x) && x.d >= from && x.d <= to; }).sort(function (x, y) { return x.d.localeCompare(y.d); });
@@ -1285,7 +1452,7 @@
     var byMedium = null;
     if (!mk) {
       byMedium = mediums(D).map(function (md) {
-        return { medium: md.label, closing: arr(D, "t").filter(function (x) { return x.m === md.label && x.d <= to && (!branchId || branchOf(x) === branchId); }).reduce(function (s, x) { return s + sg(x); }, 0) };
+        return { medium: md.label, closing: arr(D, "t").filter(function (x) { return x.m === md.label && x.d <= to && (!branchId || inBranchScope(branchOf(x), branchId)); }).reduce(function (s, x) { return s + sg(x); }, 0) };
       });
     }
     return { from: from, to: to, medium: medium || "সব", opening: opening, rows: rows, totalIn: ti, totalOut: to2, closing: bl, byMedium: byMedium };
@@ -1297,47 +1464,54 @@
   function dueLabel(k, d, settings) {
     return d >= 0 ? (k === "s" ? "পাওনা " : "দেনা ") + fmtMoney(d, settings) : (k === "s" ? "ফেরত দিতে হবে " : "ফেরত পাবেন ") + fmtMoney(-d, settings);
   }
-  function partyLedger(D, k, name, from, to) {
-    var list = (k === "s" ? arr(D, "s") : arr(D, "p")).filter(function (o) { return nk(o.who || "") === nk(name); });
-    var khataList = khataEntries(D, k, name);
+  /* v1.0.13: branchId দিলে শুধু ওই শাখার লেজার — ইনভয়েজ তার শাখার,
+   * পরিশোধ/ফেরত/রিটার্ন ইনভয়েজের শাখা অনুসরণ করে, খাতা এন্ট্রি নিজের শাখার।
+   * branchId না দিলে আগের মতো সব শাখা মিলিয়ে (হুবহু একই ফল)। */
+  function partyLedger(D, k, name, from, to, branchId) {
+    var list = (k === "s" ? arr(D, "s") : arr(D, "p")).filter(function (o) { return nk(o.who || "") === nk(name) && (!branchId || inBranchScope(branchOf(o), branchId)); });
+    var khataList = khataEntries(D, k, name, branchId);
     if (!list.length && !khataList.length) return null;
     var ev = [];
     list.forEach(function (o) {
       var tot = k === "s" ? st(o) + dlv(o) : st(o) + tc(o);
-      ev.push({ d: o.d, o: 0, no: o.no, id: o.id, kind: "invoice", t: (k === "s" ? "বিক্রয়" : "ক্রয়") + " ইনভয়েজ", dr: tot, cr: 0 });
-      if (o.pm === undefined) ev.push({ d: o.d, o: 1, no: o.no, id: o.id, kind: "legacy", t: "আগের হিসাব (পরিশোধিত ধরা)", dr: 0, cr: tot });
-      arr(D, "r").filter(function (r) { return r.ref === o.id; }).forEach(function (r) { ev.push({ d: r.d, o: 2, no: r.no, id: o.id, kind: "return", t: "রিটার্ন", dr: 0, cr: (r.items || []).reduce(function (a, x) { return a + num(x.v); }, 0) }); });
+      ev.push({ d: o.d, o: 0, no: o.no, id: o.id, kind: "invoice", branch: branchOf(o), t: (k === "s" ? "বিক্রয়" : "ক্রয়") + " ইনভয়েজ", dr: tot, cr: 0 });
+      if (o.pm === undefined) ev.push({ d: o.d, o: 1, no: o.no, id: o.id, kind: "legacy", branch: branchOf(o), t: "আগের হিসাব (পরিশোধিত ধরা)", dr: 0, cr: tot });
+      arr(D, "r").filter(function (r) { return r.ref === o.id; }).forEach(function (r) { ev.push({ d: r.d, o: 2, no: r.no, id: o.id, kind: "return", branch: branchOf(o), t: "রিটার্ন", dr: 0, cr: (r.items || []).reduce(function (a, x) { return a + num(x.v); }, 0) }); });
       arr(D, "t").filter(function (t) { return t.ref === o.id && (t.rk === k || t.rk === k + "r"); }).forEach(function (t) {
         var nr = t.rk === k;
         var payLabel = nr && t.viaDelivery ? "কুরিয়ার থেকে প্রাপ্তি (" + (t.deliveryLabel || "") + ")" : (nr ? (k === "s" ? "টাকা প্রাপ্তি" : "পরিশোধ") : "ফেরত");
-        ev.push({ d: t.d, o: 3, no: o.no, id: o.id, kind: nr ? "pay" : "refund", t: payLabel + " (" + t.m + ")", dr: nr ? 0 : num(t.a), cr: nr ? num(t.a) : 0 });
+        ev.push({ d: t.d, o: 3, no: o.no, id: o.id, kind: nr ? "pay" : "refund", branch: branchOf(o), t: payLabel + " (" + t.m + ")", dr: nr ? 0 : num(t.a), cr: nr ? num(t.a) : 0 });
       });
     });
     khataList.forEach(function (e) {
       var inc = khataSign(k, e.dir) > 0;
-      ev.push({ d: e.d, o: 4, no: "খাতা", id: e.id, kind: "khata", t: khataLabel(e), dr: inc ? num(e.a) : 0, cr: inc ? 0 : num(e.a) });
+      ev.push({ d: e.d, o: 4, no: "খাতা", id: e.id, kind: "khata", branch: branchOf(e), t: khataLabel(e), dr: inc ? num(e.a) : 0, cr: inc ? 0 : num(e.a) });
     });
     ev.sort(function (a, b) { return a.d.localeCompare(b.d) || a.o - b.o || String(a.no).localeCompare(String(b.no)); });
     var bl = 0;
-    ev.filter(function (e) { return from && e.d < from; }).forEach(function (e) { bl += e.dr - e.cr; });
+    ev.filter(function (e) { return from && e.d < from; }).forEach(function (e) { bl = round2(bl + e.dr - e.cr); });
     var opening = bl, rows = [];
-    ev.filter(function (e) { return inRange(e.d, from, to); }).forEach(function (e) { bl += e.dr - e.cr; rows.push({ d: e.d, no: e.no, id: e.id, kind: e.kind, t: e.t, dr: e.dr, cr: e.cr, balance: bl }); });
+    ev.filter(function (e) { return inRange(e.d, from, to); }).forEach(function (e) { bl = round2(bl + e.dr - e.cr); rows.push({ d: e.d, no: e.no, id: e.id, kind: e.kind, branch: e.branch || MAIN_BRANCH, t: e.t, dr: round2(e.dr), cr: round2(e.cr), balance: bl }); });
     var ph = list.slice().reverse().find(function (o) { return o.ph; }), ad = list.slice().reverse().find(function (o) { return o.ad; });
     if (!ph) ph = khataList.slice().reverse().find(function (e) { return e.ph; });
     var dispName = list.length ? list[0].who : khataList[0].who;
     return {
       k: k, name: dispName, ph: ph ? ph.ph : "", ad: ad ? ad.ad : "",
       opening: from ? opening : 0, hasOpening: !!from, rows: rows, balance: bl,
+      branchId: branchId || null,
       label: dueLabel(k, bl, settingsOf(D))
     };
   }
   /* সবার বাকির সারাংশ (পুরনো lsum হুবহু) */
-  function partySummary(D, kind) {
+  /* v1.0.13: branchId দিলে শুধু ওই শাখার বকেয়া/মোট (লেজার শাখা-দৃশ্য);
+   * না দিলে সব শাখা মিলিয়ে — আগের ফল হুবহু। */
+  function partySummary(D, kind, branchId) {
     var g = {};
     [["s", arr(D, "s")], ["p", arr(D, "p")]].forEach(function (pair) {
       var k = pair[0];
       pair[1].forEach(function (o) {
         if (!o.who) return;
+        if (branchId && !inBranchScope(branchOf(o), branchId)) return;
         var key = k + "|" + nk(o.who);
         var e = g[key] || (g[key] = { k: k, n: o.who, ph: "", ad: "", due: 0, tot: 0, count: 0, lastDate: "" });
         e.due += dueOfInvoice(D, k, o);
@@ -1347,7 +1521,7 @@
         e.count++; if (o.d > e.lastDate) e.lastDate = o.d;
       });
     });
-    khataPartyNets(D).forEach(function (pn) {
+    khataPartyNets(D, branchId).forEach(function (pn) {
       var key = pn.k + "|" + nk(pn.name);
       var e = g[key] || (g[key] = { k: pn.k, n: pn.name, ph: "", ad: "", due: 0, tot: 0, count: 0, lastDate: "" });
       e.due += pn.net;
@@ -1361,6 +1535,40 @@
     rows.sort(function (x, y) { return Math.abs(y.due) - Math.abs(x.due); });
     return rows;
   }
+  /* v1.0.12: লেজার সারাংশ সাজানো — dueDesc (বকেয়া বড়→ছোট, ডিফল্ট),
+   * dueAsc (ছোট→বড়), lastDesc (শেষ লেনদেন নতুন→পুরনো), lastAsc (পুরনো→নতুন)।
+   * লেনদেন-না-হওয়া পার্টি (lastDate খালি) তারিখ-সাজানোতে সবার শেষে থাকে। */
+  function sortPartyRows(rows, mode) {
+    var out = (rows || []).slice();
+    function byName(a, b) { return String(a.n || "").localeCompare(String(b.n || ""), "bn"); }
+    function dueDesc(a, b) {
+      var d = Math.abs(num(b.due)) - Math.abs(num(a.due));
+      if (d) return d;
+      var ld = String(b.lastDate || "").localeCompare(String(a.lastDate || ""));
+      return ld || byName(a, b);
+    }
+    if (mode === "dueAsc") {
+      out.sort(function (a, b) {
+        var d = Math.abs(num(a.due)) - Math.abs(num(b.due));
+        if (d) return d;
+        var ld = String(b.lastDate || "").localeCompare(String(a.lastDate || ""));
+        return ld || byName(a, b);
+      });
+    } else if (mode === "lastDesc" || mode === "lastAsc") {
+      var dir = mode === "lastDesc" ? -1 : 1;
+      out.sort(function (a, b) {
+        var ad = a.lastDate || "", bd = b.lastDate || "";
+        if (!ad && !bd) return dueDesc(a, b);
+        if (!ad) return 1;
+        if (!bd) return -1;
+        var c = ad.localeCompare(bd) * dir;
+        return c || dueDesc(a, b);
+      });
+    } else {
+      out.sort(dueDesc);
+    }
+    return out;
+  }
 
   /* ======================================================================
    * খরচের লেজার (পুরনো exEntries হুবহু)
@@ -1370,8 +1578,8 @@
     var today = opts.today || todayStr(), branchId = opts.branchId || null;
     var out = [];
     function inr(d) { return d >= f && d <= t; }
-    function bf(o) { return !branchId || branchOf(o) === branchId; }
-    arr(D, "e").forEach(function (e) { if (inr(e.d) && bf(e)) out.push({ d: e.d, h: e.c || "(নাম নেই)", src: "সাধারণ খরচ", ref: "", det: e.n || "", a: num(e.a), kd: "g" }); });
+    function bf(o) { return !branchId || inBranchScope(branchOf(o), branchId); }
+    arr(D, "e").forEach(function (e) { if (inr(e.d) && expInScope(e, branchId)) out.push({ d: e.d, h: e.c || "(নাম নেই)", src: "সাধারণ খরচ", ref: "", det: e.n || "", a: num(e.a), kd: "g", branch: e.branchId === "" ? "" : branchOf(e) }); });
     arr(D, "p").forEach(function (p) { if (inr(p.d) && bf(p)) (p.costs || []).forEach(function (x) { out.push({ d: p.d, h: x.n || "(নাম নেই)", src: "ক্রয় ইনভয়েজ", ref: p.no, det: p.who || "", a: num(x.a), kd: "p" }); }); });
     arr(D, "s").forEach(function (s) { if (inr(s.d) && bf(s)) (s.costs || []).forEach(function (x) { out.push({ d: s.d, h: x.n || "(নাম নেই)", src: "বিক্রয় ইনভয়েজ", ref: s.no, det: s.who || "", a: num(x.a), kd: "s" }); }); });
     arr(D, "x").filter(bf).forEach(function (a) {
@@ -1415,7 +1623,7 @@
   function stockFlow(D, branchId, from, to) {
     var out = {};
     function g(n) { if (!out[n]) out[n] = { inQ: 0, outQ: 0 }; return out[n]; }
-    function bf(o) { return !branchId || branchOf(o) === branchId; }
+    function bf(o) { return !branchId || inBranchScope(branchOf(o), branchId); }
     function inR(d) { return inRange(d, from || "", to || ""); }
     arr(D, "p").filter(bf).forEach(function (p) { if (!inR(p.d)) return; (p.items || []).forEach(function (x) { g(x.i).inQ += num(x.q); }); });
     arr(D, "s").filter(bf).forEach(function (s) { if (!inR(s.d)) return; (s.items || []).forEach(function (x) { g(x.i).outQ += num(x.q); }); });
@@ -1425,8 +1633,8 @@
       if (tr.kind !== "product" || tr.status === "cancelled") return;
       var received = tr.status === "received" || !tr.status;
       (tr.items || []).forEach(function (x) {
-        if ((!branchId || tr.fromBranch === branchId) && inR(tr.d)) g(x.i).outQ += num(x.q);
-        if (received && (!branchId || tr.toBranch === branchId) && inR(tr.receivedDate || tr.d)) g(x.i).inQ += num(x.q);
+        if ((!branchId || inBranchScope(tr.fromBranch, branchId)) && inR(tr.d)) g(x.i).outQ += num(x.q);
+        if (received && (!branchId || inBranchScope(tr.toBranch, branchId)) && inR(tr.receivedDate || tr.d)) g(x.i).inQ += num(x.q);
       });
     });
     return out;
@@ -1445,7 +1653,7 @@
   function batchEvents(D, n, branchId, opts) {
     opts = opts || {};
     var key = nk(n);
-    function bf(o) { return !branchId || branchOf(o) === branchId; }
+    function bf(o) { return !branchId || inBranchScope(branchOf(o), branchId); }
     function isN(x) { return nk(x && x.i) === key; }
     var ev = [];
     arr(D, "p").filter(bf).forEach(function (p) { (p.items || []).filter(isN).forEach(function (x) { ev.push({ d: p.d, kind: "purchase", no: p.no, q: num(x.q), exp: x.exp || "", bt: x.bt || "" }); }); });
@@ -1461,8 +1669,8 @@
     arr(D, "transfers").forEach(function (tr) {
       if (tr.kind !== "product" || tr.status === "cancelled") return;
       (tr.items || []).filter(isN).forEach(function (x) {
-        if (!branchId || tr.fromBranch === branchId) ev.push({ d: tr.d, kind: "transferOut", no: tr.no || "", q: num(x.q), ba: Array.isArray(x.ba) ? x.ba : null });
-        if ((tr.status === "received" || !tr.status) && (!branchId || tr.toBranch === branchId)) ev.push({ d: tr.receivedDate || tr.d, kind: "transferIn", no: tr.no || "", q: num(x.q), exp: x.exp || "", bt: x.bt || "", ba: Array.isArray(x.ba) ? x.ba : null });
+        if (!branchId || inBranchScope(tr.fromBranch, branchId)) ev.push({ d: tr.d, kind: "transferOut", no: tr.no || "", q: num(x.q), ba: Array.isArray(x.ba) ? x.ba : null });
+        if ((tr.status === "received" || !tr.status) && (!branchId || inBranchScope(tr.toBranch, branchId))) ev.push({ d: tr.receivedDate || tr.d, kind: "transferIn", no: tr.no || "", q: num(x.q), exp: x.exp || "", bt: x.bt || "", ba: Array.isArray(x.ba) ? x.ba : null });
       });
     });
     var pr = prod(D, n) || arr(D, "k").find(function (x) { return nk(x.n) === key; }) || null;
@@ -1573,7 +1781,7 @@
     return batches;
   }
   function batchStock(D, n, branchId, opts) {
-    if (branchId && typeof branchId === "object") { opts = branchId; branchId = branchId.branchId || null; }
+    if (branchId && typeof branchId === "object" && !Array.isArray(branchId)) { opts = branchId; branchId = branchId.branchId || null; }
     opts = opts || {};
     var ev = batchEvents(D, n, branchId, opts);
     ev.forEach(function (e) { e.key = nk(n); });
@@ -1650,7 +1858,7 @@
       return {
         name: n, unit: pr ? (pr.unit || "") : "", bq: o.bq, sq: o.sq, xq: o.xq || 0,
         opening: opening, inQ: f.inQ, outQ: f.outQ, closing: closing,
-        left: left, avg: o.avg, val: ranged ? left * o.avg : o.val, inTransit: o.inTransit || 0,
+        left: left, avg: o.avg, val: round2(ranged ? left * o.avg : o.val), inTransit: o.inTransit || 0,
         min: min, sp: pr ? num(pr.sp) : 0,
         image: pr ? (pr.image || "") : "", barcode: pr ? (pr.barcode || "") : "",
         batches: batchStock(D, n, branchId || null, ranged && to ? { asOf: to } : {}).batches,
@@ -1660,12 +1868,12 @@
       };
     });
     return {
-      rows: rows, totalVal: rows.reduce(function (a, r) { return a + r.val; }, 0),
-      totalOpening: rows.reduce(function (a, r) { return a + r.opening; }, 0),
-      totalIn: rows.reduce(function (a, r) { return a + r.inQ; }, 0),
-      totalOut: rows.reduce(function (a, r) { return a + r.outQ; }, 0),
-      totalClosing: rows.reduce(function (a, r) { return a + r.closing; }, 0),
-      totalLeft: rows.reduce(function (a, r) { return a + r.left; }, 0)
+      rows: rows, totalVal: round2(rows.reduce(function (a, r) { return a + r.val; }, 0)),
+      totalOpening: round2(rows.reduce(function (a, r) { return a + r.opening; }, 0)),
+      totalIn: round2(rows.reduce(function (a, r) { return a + r.inQ; }, 0)),
+      totalOut: round2(rows.reduce(function (a, r) { return a + r.outQ; }, 0)),
+      totalClosing: round2(rows.reduce(function (a, r) { return a + r.closing; }, 0)),
+      totalLeft: round2(rows.reduce(function (a, r) { return a + r.left; }, 0))
     };
   }
   /* পণ্যের চলাচল বিবরণী — পুরনো stockDetail হুবহু (তারিখ, ইনভয়েজ নম্বর,
@@ -1674,10 +1882,10 @@
    * ({branchId: x}) এবং পণ্যের নাম nk-মিলে খোঁজা হয় যাতে পুরনো ডাটায়
    * নামের সামান্য ফারাক থাকলেও চলাচল দেখা যায়। হিসাবের সূত্র অপরিবর্তিত। */
   function stockDetail(D, n, branchId) {
-    if (branchId && typeof branchId === "object") branchId = branchId.branchId || null;
+    if (branchId && typeof branchId === "object" && !Array.isArray(branchId)) branchId = branchId.branchId || null;
     var ev = [];
     var key = nk(n);
-    function bf(o) { return !branchId || branchOf(o) === branchId; }
+    function bf(o) { return !branchId || inBranchScope(branchOf(o), branchId); }
     function isN(x) { return nk(x && x.i) === key; }
     arr(D, "p").filter(bf).forEach(function (p) { (p.items || []).filter(isN).forEach(function (x) { ev.push({ d: p.d, t: 0, no: p.no, w: p.who || "", q: num(x.q), u: num(x.u), kind: "purchase", id: p.id, refKind: "p" }); }); });
     arr(D, "s").filter(bf).forEach(function (s) { (s.items || []).filter(isN).forEach(function (x) { ev.push({ d: s.d, t: 1, no: s.no, w: s.who || "", q: num(x.q), u: num(x.u), kind: "sale", id: s.id, refKind: "s" }); }); });
@@ -1686,18 +1894,19 @@
     arr(D, "transfers").forEach(function (tr) {
       if (tr.kind !== "product" || tr.status === "cancelled") return;
       (tr.items || []).filter(isN).forEach(function (x) {
-        if (!branchId || tr.fromBranch === branchId) ev.push({ d: tr.d, t: 1, no: tr.no || "পাঠানো", w: branchName(D, tr.toBranch) + "-এ পাঠানো", q: num(x.q), u: 0, kind: "transferOut", id: tr.id, refKind: "tr" });
-        if ((tr.status === "received" || !tr.status) && (!branchId || tr.toBranch === branchId)) ev.push({ d: tr.receivedDate || tr.d, t: 0, no: tr.no || "পাঠানো", w: branchName(D, tr.fromBranch) + " থেকে পাওয়া", q: num(x.q), u: 0, kind: "transferIn", id: tr.id, refKind: "tr" });
+        if (!branchId || inBranchScope(tr.fromBranch, branchId)) ev.push({ d: tr.d, t: 1, no: tr.no || "পাঠানো", w: branchName(D, tr.toBranch) + "-এ পাঠানো", q: num(x.q), u: 0, kind: "transferOut", id: tr.id, refKind: "tr" });
+        var rq2 = transferReceivedQty(tr, x.i);
+        if (rq2 > 0 && (!branchId || inBranchScope(tr.toBranch, branchId))) ev.push({ d: tr.receivedDate || tr.partialDate || tr.d, t: 0, no: tr.no || "পাঠানো", w: branchName(D, tr.fromBranch) + " থেকে পাওয়া" + (rq2 < num(x.q) ? " (আংশিক)" : ""), q: rq2, u: 0, kind: "transferIn", id: tr.id, refKind: "tr" });
       });
     });
     ev.sort(function (a, b) { return String(a.d || "").localeCompare(String(b.d || "")) || a.t - b.t || String(a.no).localeCompare(String(b.no)); });
     var bal = 0, ti = 0, to2 = 0;
     var rows = ev.map(function (e) {
       if (e.t) { bal -= e.q; to2 += e.q; } else { bal += e.q; ti += e.q; }
-      return { d: e.d, no: e.no, w: e.w, kind: e.kind, inQ: e.t ? 0 : e.q, outQ: e.t ? e.q : 0, u: e.u, value: e.q * e.u, balance: bal, id: e.id || "", refKind: e.refKind || "", ref: e.ref || "", refno: e.refno || "" };
+      return { d: e.d, no: e.no, w: e.w, kind: e.kind, inQ: e.t ? 0 : e.q, outQ: e.t ? e.q : 0, u: e.u, value: round2(e.q * e.u), balance: round2(bal), id: e.id || "", refKind: e.refKind || "", ref: e.ref || "", refno: e.refno || "" };
     });
     var pr = prod(D, n) || arr(D, "k").find(function (x) { return nk(x.n) === key; }) || null;
-    return { name: n, unit: pr ? (pr.unit || "") : "", rows: rows, totalIn: ti, totalOut: to2, left: ti - to2 };
+    return { name: n, unit: pr ? (pr.unit || "") : "", rows: rows, totalIn: round2(ti), totalOut: round2(to2), left: round2(ti - to2) };
   }
 
   /* ======================================================================
@@ -1706,8 +1915,10 @@
    * সেভ/Firestore সিঙ্ক store.js করবে (put/del দিয়ে)।
    * ==================================================================== */
   function buildTx(k, m, a, d, rk, ref, n, x) {
-    if (!(num(a) > 0)) return null; // পুরনো addTx: a<=0 হলে লেনদেন হয় না
-    var t = { id: uid(), d: d, k: k, m: m, a: num(a), rk: rk, ref: ref || "", n: n || "" };
+    /* v1.0.16 (#14): সংরক্ষিত টাকার অঙ্ক সবসময় 2dp — পয়সার ভগ্নাংশের ধুলো থাকে না */
+    a = round2(num(a));
+    if (!(a > 0)) return null; // পুরনো addTx: a<=0 হলে লেনদেন হয় না
+    var t = { id: uid(), d: d, k: k, m: m, a: a, rk: rk, ref: ref || "", n: n || "" };
     if (x) Object.assign(t, x);
     return t;
   }
@@ -1739,13 +1950,16 @@
     opts = opts || {};
     var items = cleanItems(input.items, D), costs = cleanCosts(input.costs);
     var draft = { items: items, costs: costs };
-    var dcv = input.dc != null ? num(input.dc) : invoiceDiscount(input.dv, input.du === "%", tv(draft));
+    var dcv = round2(input.dc != null ? num(input.dc) : invoiceDiscount(input.dv, input.du === "%", tv(draft))); /* v1.0.16 (#14) */
     var po = {
       id: input.id || uid(), no: input.no || nextNo(D, "p", opts.code || ""),
       d: input.d || todayStr(), who: canon(input.who || "", partyNames(arr(D, "p"))),
       ph: nm(input.ph || ""), ad: nm(input.ad || ""), items: items, costs: costs, pm: 1, dc: dcv,
       branchId: input.branchId || MAIN_BRANCH
     };
+    /* v1.0.13: কে ইনভয়েজ বানালেন (কর্মীভিত্তিক বিক্রয় রিপোর্টের জন্য) */
+    if (opts.byId) po.byId = opts.byId;
+    if (opts.by) po.by = opts.by;
     if (input.dueDate) po.dueDate = input.dueDate;
     var txs = [];
     var pay = Math.min(num(input.paid), st(po) + tc(po));
@@ -1758,14 +1972,17 @@
     opts = opts || {};
     var items = cleanItems(input.items, D), costs = cleanCosts(input.costs);
     var draft = { items: items, costs: costs };
-    var dcv = input.dc != null ? num(input.dc) : invoiceDiscount(input.dv, input.du === "%", tv(draft));
+    var dcv = round2(input.dc != null ? num(input.dc) : invoiceDiscount(input.dv, input.du === "%", tv(draft))); /* v1.0.16 (#14) */
     var so = {
       id: input.id || uid(), no: input.no || nextNo(D, "s", opts.code || ""),
       d: input.d || todayStr(), who: canon(input.who || "", partyNames(arr(D, "s"))),
       ph: nm(input.ph || ""), ad: nm(input.ad || ""), items: items, costs: costs, pm: 1, dc: dcv,
       branchId: input.branchId || MAIN_BRANCH
     };
-    if (num(input.dlv) > 0) so.dlv = num(input.dlv);
+    /* v1.0.13: কে ইনভয়েজ বানালেন (কর্মীভিত্তিক বিক্রয় রিপোর্টের জন্য) */
+    if (opts.byId) so.byId = opts.byId;
+    if (opts.by) so.by = opts.by;
+    if (num(input.dlv) > 0) so.dlv = round2(num(input.dlv));
     if (input.dueDate) so.dueDate = input.dueDate;
     if (input.src) so.src = input.src;
     if (input.webOrderId) so.webOrderId = input.webOrderId;
@@ -1787,35 +2004,63 @@
     var tx = addTx(D, "out", mediumKey(D, medium || (removed[0] && removed[0].m) || "নগদ"), tc(o), o.d, "c", o.id, o.no + " এর বিক্রির খরচ", { branchId: branchOf(o) });
     return { removed: removed, tx: tx };
   }
+  /* v1.0.16 (#7): পণ্যের প্রথম ক্রয়ের তারিখ ও পেছনের-তারিখের বিক্রি শনাক্ত।
+   * নিয়ম (অডিটের ক্ষেত্র): বিক্রির তারিখ ওই পণ্যের প্রথম ক্রয়ের তারিখের
+   * আগে হলে "পেছনের তারিখ" — বিক্রি চলবে, কিন্তু সতর্কতা + তালিকায় চিহ্ন। */
+  function firstPurchaseDate(D, name) {
+    var key = nk(name), best = "";
+    arr(D, "p").forEach(function (p) {
+      if ((p.items || []).some(function (x) { return nk(x.i) === key; })) {
+        if (!best || String(p.d) < best) best = String(p.d || "");
+      }
+    });
+    return best;
+  }
+  function saleBackdatedItems(D, sale) {
+    if (!sale || !sale.d) return [];
+    var out = [];
+    (sale.items || []).forEach(function (x) {
+      var fp = firstPurchaseDate(D, x.i);
+      if (fp && String(sale.d) < fp) out.push({ i: x.i, firstPurchase: fp });
+    });
+    return out;
+  }
+  function isBackdatedSale(D, sale) { return saleBackdatedItems(D, sale).length > 0; }
   /* পরবর্তী পেমেন্ট (পুরনো payDlg হুবহু) */
   function buildPayment(D, k, o, input) {
     input = input || {};
     var due = dueOfInvoice(D, k, o), ad = Math.abs(due);
     var inn = (k === "s") === (due > 0), rk = due > 0 ? k : k + "r";
     var ttl = k === "s" ? (due > 0 ? "টাকা গ্রহণ" : "ক্রেতাকে ফেরত") : (due > 0 ? "টাকা পরিশোধ" : "সরবরাহকারীর কাছ থেকে ফেরত");
-    var a = Math.min(num(input.amount), ad);
+    /* v1.0.16 (#5): বকেয়ার বেশি দিলে নীরবে কাটা হয় না — excess আলাদা করে
+     * ফেরত যায়; স্টোর/UI নিশ্চিতকরণ ছাড়া সেভ করে না। */
+    var entered = round2(num(input.amount));
+    var a = Math.min(entered, ad);
+    var excess = round2(entered - a);
     var tx = buildTx(inn ? "in" : "out", mediumKey(D, input.medium || "নগদ"), a, input.d || todayStr(), rk, o.id, o.no + " — " + ttl, { branchId: branchOf(o) });
-    return { tx: tx, due: due, title: ttl, amount: a };
+    return { tx: tx, due: due, title: ttl, amount: a, entered: entered, excess: excess > 0 ? excess : 0, overpay: excess > 0.004 };
   }
   /* সাধারণ খরচ তৈরি (পুরনো esave হুবহু) */
   function buildExpense(D, input) {
-    var eo = { id: input.id || uid(), d: input.d || todayStr(), c: input.c, n: nm(input.n || ""), a: num(input.a), branchId: input.branchId || MAIN_BRANCH };
+    /* v1.0.16 (#8): branchId "" মানে সাধারণ খরচ (কোনো শাখার নয়); না দিলে প্রধান শাখা */
+    var eo = { id: input.id || uid(), d: input.d || todayStr(), c: input.c, n: nm(input.n || ""), a: round2(num(input.a)), branchId: input.branchId !== undefined ? input.branchId : MAIN_BRANCH };
     var tx = buildTx("out", mediumKey(D, input.medium || "নগদ"), eo.a, eo.d, "e", eo.id, "খরচ: " + eo.c, { branchId: eo.branchId });
     return { expense: eo, tx: tx };
   }
   /* খরচ এডিট (পুরনো editExp: e ও তার লেনদেন একসঙ্গে বদলায়) */
   function editExpense(D, e, input) {
     if (e.fn) return { ok: false, error: "এটি ঋণ-বিনিয়োগের সুদ। ঋণ-বিনিয়োগ ট্যাব থেকে বদলান।" };
-    var a = num(input.a); if (!(a > 0)) return { ok: false, error: "টাকার অঙ্ক দিন।" };
+    var a = round2(num(input.a)); if (!(a > 0)) return { ok: false, error: "টাকার অঙ্ক দিন।" };
     var before = clone(e);
     e.d = input.d || e.d; e.c = input.c || e.c; e.a = a; e.n = nm(input.n || "");
+    if (input.branchId !== undefined) e.branchId = input.branchId;
     var t = arr(D, "t").find(function (x) { return x.ref === e.id && x.rk === "e"; });
-    if (t) { t.a = a; t.d = e.d; if (input.medium) t.m = mediumKey(D, input.medium); t.n = "খরচ: " + e.c; }
+    if (t) { t.a = a; t.d = e.d; if (input.medium) t.m = mediumKey(D, input.medium); t.n = "খরচ: " + e.c; if (input.branchId !== undefined) t.branchId = input.branchId; }
     return { ok: true, before: before, expense: e, tx: t || null };
   }
   /* লেনদেন এডিট (পুরনো editTx: শুধু তারিখ/টাকা/মাধ্যম/বিবরণ) */
   function editTx(D, t, input) {
-    var a = num(input.a); if (!(a > 0)) return { ok: false, error: "টাকার অঙ্ক দিন।" };
+    var a = round2(num(input.a)); if (!(a > 0)) return { ok: false, error: "টাকার অঙ্ক দিন।" };
     var before = clone(t);
     t.d = input.d || t.d; t.a = a; if (input.medium) t.m = mediumKey(D, input.medium); t.n = nm(input.n || "");
     return { ok: true, before: before, tx: t };
@@ -1826,7 +2071,7 @@
   }
   /* ম্যানুয়াল লেনদেন (পুরনো tsave হুবহু) */
   function buildManualTx(D, input) {
-    var a = num(input.amount), kind = input.kind, m = mediumKey(D, input.medium || "নগদ"), d = input.d || todayStr(), n = nm(input.n || "");
+    var a = round2(num(input.amount)), kind = input.kind, m = mediumKey(D, input.medium || "নগদ"), d = input.d || todayStr(), n = nm(input.n || "");
     var branchId = input.branchId || MAIN_BRANCH;
     if (!(a > 0)) return { txs: [], error: "টাকার অঙ্ক দিন।" };
     if (kind === "tr") {
@@ -1981,7 +2226,9 @@
   function fxPay(D, fx, mon, a, m, date) {
     var id = IDS.fxExpense(fx.id, mon);
     if (arr(D, "e").some(function (x) { return x.id === id; }) || !(num(a) > 0)) return null;
-    var e = { id: id, d: date, c: fx.c, n: fx.n || "স্থায়ী খরচ", a: num(a), fx: fx.id, fm: mon, branchId: branchOf(fx) };
+    /* v1.0.13: স্থায়ী খরচে শাখা বাছা না থাকলে branchId খালি থাকে —
+     * ওই খরচ শুধু সব-শাখা-মিলিয়ে দৃশ্যে গণনা হয় (expInScope)। */
+    var e = { id: id, d: date, c: fx.c, n: fx.n || "স্থায়ী খরচ", a: round2(num(a)), fx: fx.id, fm: mon, branchId: fx.branchId || "" };
     D.e.push(e);
     var tx = addTx(D, "out", mediumKey(D, m), num(a), date, "e", id, "খরচ: " + fx.c + " (" + mon + ")", { id: IDS.fxTx(fx.id, mon), branchId: e.branchId });
     return { expense: e, tx: tx };
@@ -2005,6 +2252,12 @@
     if (k === "u" && arr(D, "n").some(function (f) { return f.pt === id; })) return { ok: false, error: "এই পক্ষের লেনদেন আছে, তাই মুছা যাবে না।" };
     if (k === "employees" && o && arr(D, "payroll").some(function (p) { return p.employeeId === id; })) {
       return { ok: false, error: "এই কর্মচারীর বেতনের রেকর্ড আছে, তাই মুছা যাবে না।" };
+    }
+    /* v1.0.16 (#9): ইতিহাস থাকা পণ্য মোছা যাবে না — লুকিয়ে (archive) রাখতে হবে,
+     * যাতে পুরনো বিল/স্টক রিপোর্টের হিসাব না ভাঙে। */
+    if (k === "k" && o && productUsed(D, o.n)) {
+      var hc = productHistoryCounts(D, o.n);
+      return { ok: false, code: "product-has-history", error: "«" + o.n + "» পণ্যের ইতিহাস আছে (ক্রয় " + hc.purchases + "টি, বিক্রয় " + hc.sales + "টি বিলে) — মোছা যাবে না। পণ্যটি লুকিয়ে রাখুন, তাহলে বাছাইয়ের তালিকায় আসবে না কিন্তু পুরনো হিসাব ঠিক থাকবে।" };
     }
     /* প্রথমে cascade-সহ মোছার তালিকা জোগাড় (D এখনো বদলানো হয়নি) */
     var targets = [];
@@ -2093,8 +2346,17 @@
       arr(D, "f").some(function (f) { return f.c === n; });
   }
   function productUsed(D, n) {
-    return arr(D, "p").some(function (p) { return (p.items || []).some(function (x) { return x.i === n; }); }) ||
-      arr(D, "s").some(function (s) { return (s.items || []).some(function (x) { return x.i === n; }); });
+    var key = nk(n);
+    function hasItems(list) { return (list || []).some(function (o) { return (o.items || []).some(function (x) { return nk(x.i) === key; }); }); }
+    return hasItems(arr(D, "p")) || hasItems(arr(D, "s")) || hasItems(arr(D, "r")) ||
+      arr(D, "a").some(function (a) { return nk(a.i) === key; }) ||
+      hasItems(arr(D, "transfers")) || hasItems(arr(D, "quotations")) || hasItems(arr(D, "purchaseOrders")) ||
+      arr(D, "stockCounts").some(function (sc) { return (sc.lines || []).some(function (l) { return nk(l.i) === key; }); });
+  }
+  function productHistoryCounts(D, n) {
+    var key = nk(n);
+    function cnt(list) { return (list || []).filter(function (o) { return (o.items || []).some(function (x) { return nk(x.i) === key; }); }).length; }
+    return { purchases: cnt(arr(D, "p")), sales: cnt(arr(D, "s")), returns: cnt(arr(D, "r")) };
   }
 
   /* ---------------- ইতিহাসের snapshot (পুরনো snapOf হুবহু) ---------------- */
@@ -2133,7 +2395,7 @@
     var q = nz(query).trim();
     var qPhone = normPhone(query);
     var qWords = q.split(/\s+/).filter(Boolean);
-    var rows = partySummary(D, opts.kind || null).map(function (e) {
+    var rows = partySummary(D, opts.kind || null, opts.branchId || null).map(function (e) {
       return { k: e.k, kind: e.k === "s" ? "customer" : "supplier", name: e.n, ph: e.ph, ad: e.ad, due: e.due, total: e.tot, count: e.count, lastDate: e.lastDate, source: "invoice" };
     });
     arr(D, "u").forEach(function (u) {
@@ -2162,20 +2424,25 @@
   }
   function searchBills(D, query, opts) {
     opts = opts || {};
+    /* v1.0.16 (#1): শাখা-সীমা — opts.branchScope (array) বা opts.user থেকে;
+     * সীমাবদ্ধ সদস্যের সার্চে অন্য শাখার বিল আসবে না। */
+    var scope = opts.branchScope !== undefined ? opts.branchScope : (opts.user ? allowedBranches(D, opts.user) : null);
+    function inScope(o) { return !scope || inBranchScope(branchOf(o), scope); }
+    function trInScope(o) { return !scope || inBranchScope(o.fromBranch || MAIN_BRANCH, scope) || inBranchScope(o.toBranch || MAIN_BRANCH, scope); }
     var q = nz(query).trim(), qPhone = normPhone(query);
     var words = q.split(/\s+/).filter(Boolean);
     var out = [];
     function push(kind, o, total, due) {
       out.push({ kind: kind, id: o.id, no: o.no || "", d: o.d || "", who: o.who || "", ph: o.ph || "", total: total, due: due, branchId: branchOf(o), refno: o.refno || "" });
     }
-    arr(D, "p").forEach(function (o) { push("p", o, st(o) + tc(o), dueOfInvoice(D, "p", o)); });
-    arr(D, "s").forEach(function (o) { push("s", o, st(o) + dlv(o), dueOfInvoice(D, "s", o)); });
-    arr(D, "r").forEach(function (o) { push("r", o, (o.items || []).reduce(function (a, x) { return a + num(x.v); }, 0), null); });
-    arr(D, "quotations").forEach(function (o) { push("quotation", o, st(o), null); });
-    arr(D, "challans").forEach(function (o) { push("challan", o, num(o.total), null); });
-    arr(D, "purchaseOrders").forEach(function (o) { push("purchaseOrder", o, (o.items || []).reduce(function (a, x) { return a + num(x.q) * num(x.u); }, 0), null); });
-    arr(D, "transfers").forEach(function (o) { push("transfer", o, num(o.amount), null); });
-    arr(D, "webOrders").forEach(function (o) { push("webOrder", o, num(o.total), null); });
+    arr(D, "p").forEach(function (o) { if (inScope(o)) push("p", o, st(o) + tc(o), dueOfInvoice(D, "p", o)); });
+    arr(D, "s").forEach(function (o) { if (inScope(o)) push("s", o, st(o) + dlv(o), dueOfInvoice(D, "s", o)); });
+    arr(D, "r").forEach(function (o) { if (inScope(o)) push("r", o, (o.items || []).reduce(function (a, x) { return a + num(x.v); }, 0), null); });
+    arr(D, "quotations").forEach(function (o) { if (inScope(o)) push("quotation", o, st(o), null); });
+    arr(D, "challans").forEach(function (o) { if (inScope(o)) push("challan", o, num(o.total), null); });
+    arr(D, "purchaseOrders").forEach(function (o) { if (inScope(o)) push("purchaseOrder", o, round2((o.items || []).reduce(function (a, x) { return a + lv(x); }, 0)), null); });
+    arr(D, "transfers").forEach(function (o) { if (trInScope(o)) push("transfer", o, num(o.amount), null); });
+    arr(D, "webOrders").forEach(function (o) { if (webOrderInScope(o, scope)) push("webOrder", o, round2(num(o.total)), null); });
     if (!words.length && !qPhone) return out.slice(0, opts.limit || 40);
     var res = out.filter(function (r) {
       var o = findBill(D, r.kind, r.id);
@@ -2218,6 +2485,24 @@
     var hits = r.filter(function (x) { return q.every(function (w) { return nz(x.x + " " + x.t + " " + x.l).indexOf(w) >= 0; }); });
     /* opts.user থাকলে শুধু ওই ব্যবহারকারীর দেখার অনুমতির kind (পুরনো kindV-এর মতো) */
     if (opts.user) hits = hits.filter(function (x) { return kindCanView(opts.user, x.k); });
+    /* v1.0.16 (#1): শাখা-সীমা — সীমাবদ্ধ সদস্যের গ্লোবাল সার্চে অন্য শাখার
+     * বিল/খরচ/লেনদেন আসবে না।
+     * v1.0.17 (#1/#2/#3): ঋণ-বিনিয়োগ (n) ও স্থায়ী সম্পদ (x) ও স্থায়ী
+     * খরচ (f)-ও শাখা-ছাঁকনিতে; সাধারণ খরচ (branchId "") সীমাবদ্ধ
+     * সদস্যের সার্চে আসবে না (অঙ্ক দেখা যেত); ওয়েব অর্ডারে শাখা-বসানো-
+     * হয়নি অর্ডার শুধু মালিক/সব-শাখার (webOrderInScope)। */
+    var bScope = opts.branchScope !== undefined ? opts.branchScope : (opts.user ? allowedBranches(D, opts.user) : null);
+    if (bScope) {
+      var bMap = { p: "p", s: "s", r: "r", e: "e", t: "t", a: "a", n: "n", x: "x", f: "f", quotations: "quotations", challans: "challans", purchaseOrders: "purchaseOrders", webOrders: "webOrders" };
+      hits = hits.filter(function (x) {
+        var coll = bMap[x.k]; if (!coll) return true;
+        var rec = arr(D, coll).find(function (o) { return o.id === x.id; });
+        if (!rec) return true;
+        if (x.k === "webOrders") return webOrderInScope(rec, bScope);
+        if ((x.k === "e" || x.k === "t" || x.k === "f") && rec.branchId === "") return false; /* সাধারণ খরচ সীমাবদ্ধ সদস্যের নয় */
+        return inBranchScope(branchOf(rec), bScope);
+      });
+    }
     return hits.slice(0, opts.limit || 40);
   }
   function findProductByBarcode(D, code) {
@@ -2237,6 +2522,11 @@
     var ser = barcodeSerial(c);
     if (ser) return arr(D, "k").find(function (p) { return p.barcode && barcodeSerial(p.barcode) === ser; }) || null;
     return null;
+  }
+  /* v1.0.16 (#10): বারকোডের মালিক পণ্য (ডুপ্লিকেট আটকাতে) */
+  function barcodeOwner(D, code, excludeId) {
+    var c = normBarcode(code); if (!c) return null;
+    return arr(D, "k").find(function (p) { return p.id !== excludeId && p.barcode && normBarcode(p.barcode) === c; }) || null;
   }
   function barcodeAliasesOf(D) {
     var a = settingsOf(D).barcodeAliases;
@@ -2312,6 +2602,8 @@
     [["s", arr(D, "s")], ["p", arr(D, "p")]].forEach(function (pair) {
       var k = pair[0];
       pair[1].forEach(function (o) {
+        /* v1.0.13: শাখা-দৃশ্যে শুধু ওই শাখার বকেয়া */
+        if (opts.branchId && !inBranchScope(branchOf(o), opts.branchId)) return;
         var due = dueOfInvoice(D, k, o);
         if (Math.abs(due) <= EPS.due) return;
         var party = parties[nk(o.who || "") + "|" + (k === "s" ? "customer" : "supplier")] || parties[nk(o.who || "") + "|"] || null;
@@ -2341,7 +2633,7 @@
     return {
       lowStock: lowStockAlerts(D, opts),
       expiry: expiryAlerts(D, opts.expiryWithinDays, opts),
-      fxOverdue: fxOverdue(D, today).map(function (x) { return { id: x.t.id, c: x.t.c, mon: x.mon, dueDate: x.dueDate, amount: num(x.t.a) }; }),
+      fxOverdue: fxOverdue(D, today, opts.branchId || null).map(function (x) { return { id: x.t.id, c: x.t.c, mon: x.mon, dueDate: x.dueDate, amount: num(x.t.a) }; }),
       dues: dueReminders(D, opts),
       cheques: chequeSummary(D, opts)
     };
@@ -2384,14 +2676,15 @@
   function installmentSummary(D, opts) {
     opts = opts || {};
     var today = opts.today || todayStr();
-    var rows = arr(D, "n").filter(function (f) { return f.inst && num(f.inst.count) > 0; }).map(function (f) {
+    /* v1.0.17 (#1): কিস্তির তালিকাও শাখা-পরিধিতে */
+    var rows = arr(D, "n").filter(function (f) { return f.inst && num(f.inst.count) > 0 && (!opts.branchScope || inBranchScope(branchOf(f), opts.branchScope)); }).map(function (f) {
       var sch = installmentSchedule(f, opts);
       var p = arr(D, "u").find(function (u) { return u.id === f.pt; });
       return { id: f.id, pt: f.pt || "", party: p ? p.n : "মালিক", ty: f.ty, d: f.d, schedule: sch, overdue: sch.rows.filter(function (r) { return r.status === "overdue"; }).length };
     });
     return {
       rows: rows,
-      totalRemaining: rows.reduce(function (a, r) { return a + r.schedule.remaining; }, 0),
+      totalRemaining: round2(rows.reduce(function (a, r) { return a + r.schedule.remaining; }, 0)),
       overdueCount: rows.reduce(function (a, r) { return a + r.overdue; }, 0),
       today: today
     };
@@ -2488,25 +2781,214 @@
     var txs = [];
     if (tr.kind === "product") {
       tr.items = (input.items || []).map(function (x) { return { i: canon(x.i, prodNames(D)), q: num(x.q) }; }).filter(function (x) { return x.i && x.q > 0; });
-      if (tr.status === "received") tr.receivedDate = input.receivedDate || tr.d;
+      if (tr.status === "received") { tr.receivedDate = input.receivedDate || tr.d; tr.receivedItems = tr.items.map(function (x) { return { i: x.i, q: x.q }; }); }
     } else {
-      tr.amount = num(input.amount);
+      tr.amount = round2(num(input.amount));
       tr.fromMedium = mediumKey(D, input.fromMedium || "নগদ");
       tr.toMedium = mediumKey(D, input.toMedium || input.fromMedium || "নগদ");
-      var t1 = buildTx("out", tr.fromMedium, tr.amount, tr.d, "o", "", "শাখা ট্রান্সফার → " + branchName(D, tr.toBranch) + (tr.note ? ": " + tr.note : ""), { branchId: tr.fromBranch, tr: tr.id });
-      var t2 = buildTx("in", tr.toMedium, tr.amount, tr.d, "o", "", "শাখা ট্রান্সফার ← " + branchName(D, tr.fromBranch) + (tr.note ? ": " + tr.note : ""), { branchId: tr.toBranch, tr: tr.id });
-      if (t1) txs.push(t1); if (t2) txs.push(t2);
+      /* v1.0.13: বড় টাকা পাঠানোতে মালিকের অনুমোদন লাগলে টাকা নড়ে না —
+       * অনুমোদনের পর executeMoneyTransfer জোড়া লেনদেন বানায়। */
+      if (opts.requireApproval) {
+        tr.status = "pending-approval";
+        tr.requestedBy = opts.by || "";
+      } else {
+        txs = executeMoneyTransfer(D, tr);
+      }
     }
     return { transfer: tr, txs: txs };
+  }
+  /* টাকা পাঠানোর জোড়া লেনদেন (এক শাখা থেকে বের, অন্য শাখায় ঢোকা) */
+  function executeMoneyTransfer(D, tr) {
+    var txs = [];
+    var t1 = buildTx("out", tr.fromMedium, tr.amount, tr.d, "o", "", "শাখা ট্রান্সফার → " + branchName(D, tr.toBranch) + (tr.note ? ": " + tr.note : ""), { branchId: tr.fromBranch, tr: tr.id });
+    var t2 = buildTx("in", tr.toMedium, tr.amount, tr.d, "o", "", "শাখা ট্রান্সফার ← " + branchName(D, tr.fromBranch) + (tr.note ? ": " + tr.note : ""), { branchId: tr.toBranch, tr: tr.id });
+    if (t1) txs.push(t1); if (t2) txs.push(t2);
+    return txs;
   }
   function transferSummary(D, from, to) {
     var list = arr(D, "transfers").filter(function (t) { return inRange(t.d, from, to); });
     return {
       list: list,
       productCount: list.filter(function (t) { return t.kind === "product"; }).length,
-      moneyTotal: list.filter(function (t) { return t.kind === "money"; }).reduce(function (a, t) { return a + num(t.amount); }, 0),
-      inTransit: list.filter(function (t) { return t.kind === "product" && t.status === "sent"; })
+      moneyTotal: list.filter(function (t) { return t.kind === "money" && t.status === "received"; }).reduce(function (a, t) { return a + num(t.amount); }, 0),
+      pendingApproval: list.filter(function (t) { return t.kind === "money" && t.status === "pending-approval"; }),
+      /* v1.0.13 সারানো: UI "in-transit" রাখে — আগে "sent" খোঁজায় পথে-থাকা তালিকা আসত না */
+      /* v1.0.16 (#15): আংশিক পাওয়া চালানও পথে-থাকা তালিকায় (বাকি পরিমাণসহ) */
+      inTransit: list.filter(function (t) { return t.kind === "product" && transferState(t) !== "received" && t.status !== "rejected" && t.status !== "pending-approval"; })
     };
+  }
+
+  /* ======================================================================
+   * v1.0.13: শাখা তুলনা / কর্মী বিক্রয় / পাঠানোর পরামর্শ / মিলিত স্টক /
+   * ক্যাশ মেলানো / শাখার বিক্রয়মূল্য / দিনের সারসংক্ষেপ লেখা
+   * ==================================================================== */
+  function branchComparison(D, from, to, opts) {
+    opts = opts || {};
+    /* v1.0.16 (#1): সীমাবদ্ধ সদস্য শুধু নিজের শাখার সারি দেখবেন; মোটও
+     * শুধু দেখা-যাওয়া শাখার উপর। (#8) সাধারণ খরচ আলাদা কলামে। */
+    var scope = opts.branchScope !== undefined ? opts.branchScope : (opts.user ? allowedBranches(D, opts.user) : null);
+    var visBranches = branchesOf(D).filter(function (b) { return !scope || scope.indexOf(b.id) >= 0; });
+    var rows = visBranches.map(function (b) {
+      var pl = profitLoss(D, from, to, { branchId: b.id });
+      var dues = duesList(D, b.id);
+      var sales = arr(D, "s").filter(function (s) { return inRange(s.d, from, to) && branchOf(s) === b.id; });
+      return {
+        id: b.id, name: b.name,
+        salesCount: sales.length,
+        sales: round2(sales.reduce(function (a, s) { return a + st(s) + dlv(s); }, 0)),
+        profit: round2(pl.net), expenses: pl.exTot,
+        receivable: round2(dues.rc), payable: round2(dues.py),
+        stockVal: round2(stockValTotal(D, b.id))
+      };
+    });
+    var tpl = profitLoss(D, from, to, scope ? { branchId: scope } : {});
+    var tdues = duesList(D, scope || null);
+    var tsales = arr(D, "s").filter(function (s) { return inRange(s.d, from, to) && inBranchScope(branchOf(s), scope); });
+    /* v1.0.16 (#8): সাধারণ খরচের আলাদা কলাম — কোনো শাখার লাভে ঢোকে না;
+     * শাখার লাভের যোগ + সাধারণ খরচের প্রভাব = মিলিত লাভ। */
+    var commonExp = tpl.commonExTot || 0;
+    var branchProfitSum = round2(rows.reduce(function (a, r) { return a + r.profit; }, 0));
+    /* v1.0.17 (#5): মোট লাভ দেখানো সারিগুলোর যোগফল থেকেই — সারির যোগ − সাধারণ খরচ = মোট */
+    var totalProfit = scope ? branchProfitSum : round2(branchProfitSum - commonExp);
+    return {
+      from: from, to: to, rows: rows, branchScope: scope,
+      common: {
+        id: "__common", name: "সাধারণ খরচ",
+        salesCount: 0, sales: 0,
+        profit: scope ? 0 : -commonExp, expenses: scope ? 0 : commonExp,
+        receivable: 0, payable: 0, stockVal: 0
+      },
+      branchProfitSum: branchProfitSum,
+      total: {
+        id: "__all", name: scope ? "আমার শাখা মিলিয়ে" : "সব শাখা মিলিয়ে",
+        salesCount: tsales.length,
+        sales: round2(tsales.reduce(function (a, s) { return a + st(s) + dlv(s); }, 0)),
+        profit: totalProfit, expenses: tpl.exTot,
+        receivable: round2(tdues.rc), payable: round2(tdues.py),
+        stockVal: round2(stockValTotal(D, scope || null))
+      }
+    };
+  }
+  /* কর্মীভিত্তিক বিক্রয়: ইনভয়েজের byId/by (কে বানালেন); পুরনো ইনভয়েজে
+   * রেকর্ড না থাকলে "—" দলে। লাভ = বিক্রয় − পণ্যের খরচ (গড় ক্রয়মূল্যে) − বিক্রির খরচ। */
+  function employeeSales(D, from, to, opts) {
+    opts = opts || {};
+    var m = calc(D, { from: from, to: to, branchId: opts.branchId || null });
+    var users = arr(D, "users"), emps = arr(D, "employees");
+    function whoName(s) {
+      if (s.byId) {
+        var u = users.find(function (x) { return x.id === s.byId || x.uid === s.byId; });
+        if (u) {
+          var e = u.employeeId ? emps.find(function (x) { return x.id === u.employeeId; }) : null;
+          return e ? e.name : u.name;
+        }
+      }
+      return s.by || "";
+    }
+    var g = {};
+    arr(D, "s").filter(function (s) { return inRange(s.d, from, to) && (!opts.branchId || inBranchScope(branchOf(s), opts.branchId)); }).forEach(function (s) {
+      var name = whoName(s) || "—";
+      var key = name + "|" + branchOf(s);
+      var e = g[key] || (g[key] = { name: name, branchId: branchOf(s), branch: branchName(D, branchOf(s)), count: 0, total: 0, profit: 0 });
+      e.count++;
+      e.total += st(s) + dlv(s);
+      e.profit += st(s) - saleCogs(s, m) - tc(s);
+    });
+    var rows = Object.keys(g).map(function (k) { return g[k]; }).sort(function (a, b) { return b.total - a.total; });
+    return {
+      from: from, to: to, rows: rows,
+      total: {
+        count: rows.reduce(function (a, r) { return a + r.count; }, 0),
+        total: rows.reduce(function (a, r) { return a + r.total; }, 0),
+        profit: rows.reduce(function (a, r) { return a + r.profit; }, 0)
+      }
+    };
+  }
+  /* কম-স্টকের পাঠানোর পরামর্শ: এক শাখায় স্টক সীমার নিচে/শেষ, অন্য শাখায় আছে */
+  function transferSuggestions(D, opts) {
+    opts = opts || {};
+    if (!hasBranches(D)) return [];
+    /* v1.0.16 (#1): সীমাবদ্ধ সদস্যের পরামর্শে অন্য শাখার স্টক দেখা যাবে না */
+    var scope = opts.branchScope !== undefined ? opts.branchScope : (opts.user ? allowedBranches(D, opts.user) : null);
+    var bs = branchesOf(D).filter(function (b) { return !scope || scope.indexOf(b.id) >= 0; });
+    var perBranch = {};
+    bs.forEach(function (b) { perBranch[b.id] = calc(D, { branchId: b.id }); });
+    var out = [];
+    arr(D, "k").forEach(function (p) {
+      var threshold = num(p.min);
+      var qty = {};
+      bs.forEach(function (b) { var e = calcEntry(perBranch[b.id], p.n); qty[b.id] = e ? num(e.left) : 0; });
+      bs.forEach(function (low) {
+        if (qty[low.id] > threshold) return;
+        var donor = null, donorAvail = 0;
+        bs.forEach(function (b) {
+          if (b.id === low.id) return;
+          var avail = qty[b.id] - threshold;
+          if (avail > donorAvail) { donorAvail = avail; donor = b; }
+        });
+        if (!donor || donorAvail <= 0) return;
+        var target = threshold > 0 ? threshold * 2 : 1;
+        var suggested = Math.min(donorAvail, target - qty[low.id]);
+        if (suggested <= 0) return;
+        out.push({
+          product: p.n, fromBranch: donor.id, toBranch: low.id,
+          fromName: donor.name, toName: low.name,
+          fromQty: qty[donor.id], toQty: qty[low.id], threshold: threshold, qty: suggested
+        });
+      });
+    });
+    return out;
+  }
+  /* মিলিত স্টক: পণ্যভিত্তিক মোট + শাখাভিত্তিক পরিমাণ ও মূল্য */
+  function combinedStock(D, opts) {
+    opts = opts || {};
+    /* v1.0.16 (#1): সীমাবদ্ধ সদস্যের মিলিত স্টকে শুধু অনুমোদিত শাখা */
+    var scope = opts.branchScope !== undefined ? opts.branchScope : (opts.user ? allowedBranches(D, opts.user) : null);
+    var bs = branchesOf(D).filter(function (b) { return !scope || scope.indexOf(b.id) >= 0; });
+    var perBranch = {}, all = calc(D, scope ? { branchId: scope } : {});
+    bs.forEach(function (b) { perBranch[b.id] = calc(D, { branchId: b.id }); });
+    var names = {};
+    arr(D, "k").forEach(function (p) { names[p.n] = p; });
+    Object.keys(all).forEach(function (n) { if (!names[n]) names[n] = { n: n }; });
+    var rows = Object.keys(names).map(function (n) {
+      var p = names[n];
+      var e = calcEntry(all, n);
+      var bq = {}, total = 0;
+      bs.forEach(function (b) { var be = calcEntry(perBranch[b.id], n); bq[b.id] = be ? num(be.left) : 0; total += bq[b.id]; });
+      /* v1.0.16 (#1): মূল্য দেখা-যাওয়া শাখার স্টকের উপর (scope থাকলে) */
+      var avg = e ? num(e.avg) : 0;
+      return { name: n, total: total, branches: bq, val: scope ? total * avg : (e ? num(e.val) : 0), avg: avg, min: num(p.min) };
+    }).filter(function (r) { return r.total !== 0 || r.val !== 0; })
+      .sort(function (a, b) { return b.val - a.val; });
+    return { branches: bs.map(function (b) { return { id: b.id, name: b.name }; }), rows: rows, totalVal: rows.reduce(function (a, r) { return a + r.val; }, 0) };
+  }
+  /* দিনের শেষে প্রত্যাশিত নগদ (শাখা অনুযায়ী, ওই তারিখ পর্যন্ত) */
+  function expectedCash(D, branchId, date) {
+    var mk = mediumKey(D, "নগদ");
+    var sum = arr(D, "t").filter(function (t) { return t.m === mk && t.d <= date && txInScope(t, branchId || null); })
+      .reduce(function (a, t) { return a + (t.k === "in" ? num(t.a) : -num(t.a)); }, 0);
+    return { branchId: branchId || null, date: date, medium: "নগদ", expected: sum };
+  }
+  /* শাখার বিক্রয়মূল্য: শাখাভিত্তিক দাম থাকলে সেটা, নইলে পণ্যের সাধারণ দাম */
+  function sellPriceFor(D, name, branchId) {
+    var p = prod(D, name);
+    if (!p) return 0;
+    if (branchId && p.branchPrices && num(p.branchPrices[branchId]) > 0) return num(p.branchPrices[branchId]);
+    return num(p.sp);
+  }
+  /* দিনের সারসংক্ষেপের লেখা (নোটিফিকেশন): এক শাখা হলে আগের লেখাই;
+   * শাখা থাকলে মোটের পর শাখাভিত্তিক লাইন। */
+  function daySummaryText(D, date, opts) {
+    opts = opts || {};
+    var ds = daySummary(D, date, { branchId: opts.branchId || null, today: opts.today });
+    var head = "বিক্রি " + fmtMoney(ds.sales, settingsOf(D)) + " • লাভ " + fmtMoney(ds.net, settingsOf(D)) + " • পাওনা " + fmtMoney(ds.receivable, settingsOf(D));
+    if (!hasBranches(D)) return head;
+    var lines = [head];
+    branchesOf(D).forEach(function (b) {
+      var bd = daySummary(D, date, { branchId: b.id, today: opts.today });
+      lines.push(b.name + ": বিক্রি " + fmtMoney(bd.sales, settingsOf(D)) + ", লাভ " + fmtMoney(bd.net, settingsOf(D)) + ", পাওনা " + fmtMoney(bd.receivable, settingsOf(D)));
+    });
+    return lines.join("\n");
   }
 
   /* ======================================================================
@@ -2528,13 +3010,13 @@
       id: input.id || uid(), no: input.no || nextNo(D, "q", opts.code || ""),
       d: input.d || todayStr(), who: canon(input.who || "", partyNames(arr(D, "s"))),
       ph: nm(input.ph || ""), ad: nm(input.ad || ""), items: items, costs: costs,
-      dc: input.dc != null ? num(input.dc) : invoiceDiscount(input.dv, input.du === "%", tv(draft)),
-      dlv: num(input.dlv) || 0, validTill: input.validTill || "", status: "open",
+      dc: round2(input.dc != null ? num(input.dc) : invoiceDiscount(input.dv, input.du === "%", tv(draft))),
+      dlv: round2(num(input.dlv)) || 0, validTill: input.validTill || "", status: "open",
       note: nm(input.note || ""), branchId: input.branchId || MAIN_BRANCH
     };
   }
   function quotationToSaleInput(q) {
-    return { who: q.who, ph: q.ph, ad: q.ad, items: clone(q.items || []), costs: clone(q.costs || []), dc: num(q.dc), dlv: num(q.dlv), branchId: branchOf(q) };
+    return { who: q.who, ph: q.ph, ad: q.ad, items: clone(q.items || []), costs: clone(q.costs || []), dc: round2(num(q.dc)), dlv: round2(num(q.dlv)), branchId: branchOf(q) };
   }
   function buildChallan(D, input, opts) {
     opts = opts || {};
@@ -2588,7 +3070,7 @@
           var total = num(x.total != null ? x.total : x.subtotal);
           return { i: nm(x.name), q: q, u: q ? total / q : 0, d: 0 };
         }).filter(function (x) { return x.i && x.q > 0; }),
-        deliveryCharge: num(raw.shipping_total), total: num(raw.total),
+        deliveryCharge: round2(num(raw.shipping_total)), total: round2(num(raw.total)),
         status: "new", source: "website", rawStatus: raw.status || ""
       };
     }
@@ -2596,25 +3078,25 @@
       extId: String(raw.extId != null ? raw.extId : (raw.id != null ? raw.id : "")),
       d: String(raw.d || raw.date || "").slice(0, 10) || todayStr(),
       who: nm(raw.who || raw.name || ""), ph: nm(raw.ph || raw.phone || ""), ad: nm(raw.ad || raw.address || ""),
-      items: (raw.items || []).map(function (x) { return { i: nm(x.i || x.name), q: num(x.q || x.quantity), u: num(x.u || x.price), d: num(x.d) }; }).filter(function (x) { return x.i && x.q > 0; }),
-      deliveryCharge: num(raw.deliveryCharge), total: num(raw.total),
+      items: (raw.items || []).map(function (x) { return { i: nm(x.i || x.name), q: num(x.q || x.quantity), u: num(x.u || x.price), d: round2(num(x.d)) }; }).filter(function (x) { return x.i && x.q > 0; }),
+      deliveryCharge: round2(num(raw.deliveryCharge)), total: round2(num(raw.total)),
       status: "new", source: raw.source || "website", rawStatus: raw.status || ""
     };
   }
   function webOrderSaleInput(wo) {
     return {
       who: wo.who, ph: wo.ph, ad: wo.ad, items: clone(wo.items || []), costs: [],
-      dc: 0, dlv: num(wo.deliveryCharge), src: "web", webOrderId: wo.id, branchId: branchOf(wo)
+      dc: 0, dlv: round2(num(wo.deliveryCharge)), src: "web", webOrderId: wo.id, branchId: webOrderBranch(wo) || MAIN_BRANCH
     };
   }
   /* বেতন: খরচ (কর্মচারীর বেতন) + লেনদেন, নির্ণেয় id-সহ */
   function buildPayroll(D, input) {
     var emp = arr(D, "employees").find(function (e) { return e.id === input.employeeId; });
-    var amount = num(input.amount != null ? input.amount : (emp ? emp.salary : 0)) + num(input.bonus) - num(input.deduction);
+    var amount = round2(num(input.amount != null ? input.amount : (emp ? emp.salary : 0)) + num(input.bonus) - num(input.deduction));
     var pr = {
       id: input.id || uid(), month: input.month || monthOf(input.d || todayStr()), d: input.d || todayStr(),
       employeeId: input.employeeId || "", employeeName: emp ? emp.name : nm(input.employeeName || ""),
-      amount: amount, bonus: num(input.bonus), deduction: num(input.deduction),
+      amount: amount, bonus: round2(num(input.bonus)), deduction: round2(num(input.deduction)),
       medium: mediumKey(D, input.medium || "নগদ"), note: nm(input.note || ""), branchId: input.branchId || (emp ? branchOf(emp) : MAIN_BRANCH)
     };
     var expense = { id: IDS.payrollExpense(pr.id), d: pr.d, c: "কর্মচারীর বেতন", n: "বেতন: " + pr.employeeName + " (" + pr.month + ")", a: amount, pr: pr.id, branchId: pr.branchId };
@@ -2626,7 +3108,7 @@
     var byEmp = {};
     list.forEach(function (p) { byEmp[p.employeeId || p.employeeName] = (byEmp[p.employeeId || p.employeeName] || 0) + num(p.amount); });
     return {
-      month: month || "", total: list.reduce(function (a, p) { return a + num(p.amount); }, 0),
+      month: month || "", total: round2(list.reduce(function (a, p) { return a + num(p.amount); }, 0)),
       count: list.length, byEmployee: byEmp, rows: list,
       unpaid: arr(D, "employees").filter(function (e) { return e.active !== false && month && !list.some(function (p) { return p.employeeId === e.id; }); })
         .map(function (e) { return { id: e.id, name: e.name, salary: num(e.salary) }; })
@@ -2757,6 +3239,31 @@
       });
       var zeroWarns = zeroPriceWarnings(D, draft, kind);
       zeroWarns.forEach(function (w) { warn(w.code, w.msg, w); });
+      /* v1.0.16 (#6): ১০০%-এর বেশি ছাড় বাধা; ঠিক ১০০% (ফ্রি বিল) নিশ্চিতকরণ লাগবে */
+      var rawItems = entry.items || [];
+      var linePctOver = rawItems.some(function (x) { return (x.du === "%" || x.isPct) && num(x.dv) > 100; });
+      if ((entry.du === "%" && num(entry.dv) > 100) || linePctOver) {
+        err("discount-over-100", "ছাড় ১০০%-এর বেশি দেওয়া যাবে না। ছাড়ের শতাংশ ঠিক করুন।");
+      } else {
+        var grossTv = tv({ items: items }) + items.reduce(function (a, x) { return a + num(x.d); }, 0);
+        var effDisc = tdc(draft);
+        if (grossTv > 0 && effDisc >= grossTv - 0.004) {
+          warn("discount-full", "ছাড়ে পুরো বিল ফ্রি (০ টাকা) হয়ে যাচ্ছে — সত্যিই ফ্রি দিতে চাইলে নিশ্চিত করুন।", { needsConfirm: true, confirmCode: "discount-full" });
+        }
+      }
+      /* v1.0.16 (#7): ক্রয়ের আগের তারিখে বিক্রি — সতর্কতা (নিশ্চিতকরণ লাগবে)।
+       * v1.0.17 (#4): নিশ্চিতকরণ শুধু তখনই, যখন বিলের তারিখ পেছনের তারিখ
+       * "হয়ে যায়" — নতুন বিল, বা এডিটে তারিখ বদলে পেছনের পরিসরে যাওয়া।
+       * আগেই পেছনের-তারিখের বিল তারিখ না বদলে এডিট করলে আবার জিজ্ঞাসা
+       * করা হয় না (তালিকার চিহ্ন থাকে)। এডিটে নতুন পণ্য যোগ হয়ে বিল
+       * প্রথমবার পেছনের-তারিখের হলে জিজ্ঞাসা করা হয়। */
+      if (kind === "s" && d) {
+        var bd = saleBackdatedItems(D, { d: d, items: items });
+        var alreadyBackdatedSameDate = !!(editing && String(editing.d || "") === String(d) && isBackdatedSale(D, editing));
+        if (bd.length && !alreadyBackdatedSameDate) {
+          warn("backdated-sale", "বিক্রির তারিখ (" + d + ") «" + bd[0].i + "» পণ্যের প্রথম ক্রয়ের (" + bd[0].firstPurchase + ") আগের তারিখ — মাসভিত্তিক লাভের হিসাব মিলতে নাও পারে। তবুও সেভ করবেন?", { needsConfirm: true, confirmCode: "backdated-sale", items: bd });
+        }
+      }
       if (kind === "s") {
         if (editing) {
           var e1 = stockCheckEdit(D, "s", editing, items);
@@ -2774,6 +3281,15 @@
         var dlvOpt = resolveDelivery(D, entry);
         if (!dlvOpt) err("delivery-required", "ডেলিভারির ধরন বাছুন — বিক্রয় ইনভয়েজে ডেলিভারি কিভাবে হয়েছে তা দেওয়া বাধ্যতামূলক।");
         else if (dlvOpt.needsName && !dlvOpt.man) err("delivery-man-required", "ডেলিভারি ম্যানের নাম লিখুন।");
+        /* v1.0.13: কর্মীর ছাড়ের সীমা — কার্যকর ছাড়ের % সীমা ছাড়ালে সেভ আটকায়।
+         * মালিক ও cfg-অধিকারী ছাড় পান; সীমা বসানো না থাকলে (null) কোনো বাধা নেই। */
+        var dUser = opts.user;
+        if (dUser && dUser.role !== "owner" && !userFlag(dUser, "cfg") && dUser.discountLimit != null && dUser.discountLimit !== "") {
+          var dLimit = num(dUser.discountLimit);
+          var grossBase = tv(draft) + items.reduce(function (a, x) { return a + num(x.d); }, 0);
+          var effPct = grossBase > 0 ? tdc(draft) / grossBase * 100 : 0;
+          if (effPct > dLimit + 0.001) err("discount-limit", "ছাড়ের সীমা " + fmtNum(dLimit, settingsOf(D)) + "% — এর বেশি দিতে পারবেন না।");
+        }
       } else {
         /* v1.0.6: ক্রয়ে মেয়াদের তারিখ বাধ্যতামূলক (মেয়াদ ফিচার চালু থাকলে)।
          * এডিটের ক্ষেত্রে আগের অপরিবর্তিত লাইনে তারিখ না থাকলে ছাড় — নতুন/বদলানো
@@ -2828,7 +3344,8 @@
       if (!(num(entry.a) > 0)) err("bad-amount", "টাকার অঙ্ক দিন।");
       var rep = String(entry.ty || "").endsWith("r");
       if (rep && !editing) {
-        var out = fundBalance(D, entry.pt || "", entry.ty === "invr" ? "inv" : "loan");
+        /* v1.0.17 (#1): ফেরতের সতর্কতায় বাকি শুধু এন্ট্রির শাখার — অন্য শাখার অঙ্ক নয় */
+        var out = fundBalance(D, entry.pt || "", entry.ty === "invr" ? "inv" : "loan", entry.branchId || (opts.user ? allowedBranches(D, opts.user) : null));
         if (num(entry.a) > out + EPS.money) warn("fund-overpay", "বাকির (" + fmtMoney(out, settingsOf(D)) + ") চেয়ে বেশি ফেরত দেওয়া হচ্ছে।");
         var balM = mediumBalance(D, mediumKey(D, entry.m || "নগদ"), entry.branchId || null);
         if (balM < num(entry.a) + num(entry.int)) warn("low-balance", "এই মাধ্যমে এখন " + fmtMoney(balM, settingsOf(D)) + " আছে।");
@@ -2843,6 +3360,8 @@
     } else if (kind === "transfer") {
       var fb = entry.fromBranch || MAIN_BRANCH, tb = entry.toBranch || MAIN_BRANCH;
       if (fb === tb) err("same-branch", "দুটি আলাদা শাখা বাছুন।");
+      /* v1.0.12: সীমাবদ্ধ সদস্য শুধু নিজের অনুমোদিত শাখা থেকে পাঠাতে পারবেন */
+      if (opts.user && !branchAllowed(D, opts.user, fb)) err("branch-denied", "এই শাখায় কাজের অনুমতি নেই।");
       if ((entry.transferKind || entry.kind2 || "product") === "product") {
         var g2 = saleStockGuard(D, items, fb);
         if (g2) err("stock", g2.replace("স্টক কম", "উৎস শাখায় স্টক কম"));
@@ -2857,7 +3376,8 @@
       var pAmt = num(entry.amount != null ? entry.amount : 0);
       if (!(pAmt > 0) && !entry.employeeId) err("bad-amount", "বেতনের অঙ্ক দিন।");
       var mon = entry.month || monthOf(d);
-      if (entry.employeeId && arr(D, "payroll").some(function (p) { return p.employeeId === entry.employeeId && p.month === mon && p.id !== (editing && editing.id); })) warn("duplicate-payroll", "এই কর্মচারীর এই মাসের বেতন আগেই দেওয়া হয়েছে।");
+      var dupPay = entry.employeeId ? arr(D, "payroll").find(function (p) { return p.employeeId === entry.employeeId && p.month === mon && p.id !== (editing && editing.id); }) : null;
+      if (dupPay) warn("duplicate-payroll", "এই কর্মচারীর এই মাসের বেতন আগেই দেওয়া হয়েছে (" + (dupPay.d || "") + " তারিখে, " + fmtMoney(num(dupPay.amount) + num(dupPay.bonus) - num(dupPay.deduction), settingsOf(D)) + ")। আবার দিলে নগদ থেকে আবার কাটবে।", { needsConfirm: true, confirmCode: "duplicate-payroll", existing: { d: dupPay.d || "", amount: num(dupPay.amount) + num(dupPay.bonus) - num(dupPay.deduction), month: mon } });
     } else if (kind === "cheque") {
       if (!(num(entry.amount) > 0)) err("bad-amount", "চেকের অঙ্ক দিন।");
       if (entry.dueDate && !isDateStr(entry.dueDate)) err("bad-date", "চেকের তারিখ সঠিক নয়।");
@@ -2886,23 +3406,26 @@
         image: pr ? (pr.image || "") : "", barcode: pr ? (pr.barcode || "") : ""
       };
     });
+    var brRec = branchesOf(D).find(function (b) { return b.id === branchOf(o); }) || null;
     var out = {
       shop: shopInfo(D), kind: k, title: isP ? "ক্রয় ইনভয়েজ" : "বিক্রয় ইনভয়েজ",
+      /* v1.0.13: শাখা থাকলে ইনভয়েজে শাখার নাম/ঠিকানা/মোবাইল */
+      branch: hasBranches(D) && brRec ? { id: brRec.id, name: brRec.name, addr: brRec.addr || "", ph: brRec.ph || "" } : null,
       no: o.no, d: o.d, who: o.who || "—", ph: o.ph || "—", ad: o.ad || "—",
       /* v1.0.10: ডেলিভারির ধরন (শুধু বিক্রয়ে; পুরনো ইনভয়েজে খালি) */
       deliveryMethod: isP ? "" : deliveryLabelOf(D, o) === "—" ? "" : deliveryLabelOf(D, o),
       deliveryMan: isP ? "" : nm(o.deliveryMan || ""),
       deliveryText: isP ? "" : deliveryTextOf(D, o) === "—" ? "" : deliveryTextOf(D, o),
       lines: lines, hasLineDiscount: lines.some(function (l) { return l.d > 0; }),
-      subtotal: sub, discount: dc(o), dlv: dlv(o), costs: (o.costs || []).map(function (x) { return { n: x.n || "খরচ", a: num(x.a) }; }), costsTotal: c,
-      returns: rets(D, o).map(function (r) { return { no: r.no, d: r.d, items: (r.items || []).map(function (x) { return { i: x.i, q: num(x.q) }; }), value: (r.items || []).reduce(function (a, x) { return a + num(x.v); }, 0) }; }),
+      subtotal: sub, discount: dc(o), dlv: dlv(o), costs: (o.costs || []).map(function (x) { return { n: x.n || "খরচ", a: round2(num(x.a)) }; }), costsTotal: c,
+      returns: rets(D, o).map(function (r) { return { no: r.no, d: r.d, items: (r.items || []).map(function (x) { return { i: x.i, q: num(x.q) }; }), value: round2((r.items || []).reduce(function (a, x) { return a + num(x.v); }, 0)) }; }),
       retV: retV(D, o), receiptType: (settingsOf(D).receipt || {}).type || "a4"
     };
-    if (isP) out.grandTotal = sub - dc(o) + c - out.retV;
-    else out.grandTotal = sub - dc(o) + dlv(o);
+    if (isP) out.grandTotal = round2(sub - dc(o) + c - out.retV);
+    else out.grandTotal = round2(sub - dc(o) + dlv(o));
     if (o.pm !== undefined) {
       var kk = isP ? "p" : "s";
-      out.payment = { total: isP ? sub - dc(o) + c : sub - dc(o) + dlv(o), retV: out.retV, paid: paidOf(D, o, kk), due: dueOfInvoice(D, kk, o) };
+      out.payment = { total: round2(isP ? sub - dc(o) + c : sub - dc(o) + dlv(o)), retV: out.retV, paid: paidOf(D, o, kk), due: dueOfInvoice(D, kk, o) };
       if (!isP) {
         var dst = deliveryBillState(D, o);
         out.payment.courierSettled = dst.courierSettled;
@@ -2913,17 +3436,31 @@
       }
     }
     if (!isP && opts.internal) {
-      var cg = saleCogs(o, m) - retCg(D, o, m);
-      out.internal = { income: sub - dc(o) + dlv(o) - out.retV, cogs: cg, costs: out.costs, totalCost: cg + c, profit: sub - dc(o) + dlv(o) - out.retV - cg - c };
+      var cg = round2(saleCogs(o, m) - retCg(D, o, m));
+      var inc = round2(sub - dc(o) + dlv(o) - out.retV);
+      out.internal = { income: inc, cogs: cg, costs: out.costs, totalCost: round2(cg + c), profit: round2(inc - cg - c) };
     }
     return out;
+  }
+  /* v1.0.15: বিক্রয় বিল থেকেই ডেলিভারি চালান — আলাদা চালান বানাতে হয় না।
+   * চালানে দাম থাকে না (শুধু পণ্য ও পরিমাণ); দামসহ চাইলে withPrice। */
+  function challanDataFromSale(D, o) {
+    var rd = receiptData(D, "s", o, {});
+    return {
+      shop: rd.shop, branch: rd.branch, title: "ডেলিভারি চালান",
+      no: rd.no, d: rd.d, who: rd.who, ph: rd.ph, ad: rd.ad,
+      deliveryText: rd.deliveryText || "", deliveryMan: rd.deliveryMan || "",
+      lines: rd.lines.map(function (l) { return { name: l.name, q: l.q, unit: l.unit || "", u: l.u, total: l.total }; }),
+      totalQty: rd.lines.reduce(function (a, l) { return a + num(l.q); }, 0),
+      subtotal: rd.subtotal, discount: rd.discount, dlv: rd.dlv, grandTotal: rd.grandTotal
+    };
   }
   function returnReceiptData(D, r) {
     return {
       shop: shopInfo(D), title: r.k === "s" ? "বিক্রয় রিটার্ন (ক্রেডিট নোট)" : "ক্রয় রিটার্ন (ডেবিট নোট)",
       no: r.no, d: r.d, refno: r.refno, who: r.who || "—", ph: r.ph || "—", ad: r.ad || "—",
-      lines: (r.items || []).map(function (x) { return { name: x.i, q: num(x.q), value: num(x.v) }; }),
-      total: (r.items || []).reduce(function (a, x) { return a + num(x.v); }, 0), note: r.note || ""
+      lines: (r.items || []).map(function (x) { return { name: x.i, q: num(x.q), value: round2(num(x.v)) }; }),
+      total: round2((r.items || []).reduce(function (a, x) { return a + num(x.v); }, 0)), note: r.note || ""
     };
   }
   /* বকেয়ার WhatsApp/SMS বার্তা */
@@ -2931,9 +3468,13 @@
     opts = opts || {};
     var shop = shopInfo(D), S = settingsOf(D);
     var due = party.due != null ? party.due : dueOf(D, party.name || party);
+    /* v1.0.13: শাখা-দৃশ্যে তাগাদায় শাখার নাম যোগ হয়; মিলিয়ে দৃশ্যে আগের লেখাই */
+    var fromLine = (opts.branchId && hasBranches(D))
+      ? shop.name + " (" + branchName(D, opts.branchId) + " শাখা) থেকে বলছি, আপনার বকেয়া " + fmtMoney(Math.abs(due), S) + "।"
+      : shop.name + " থেকে জানানো যাচ্ছে, আপনার বকেয়া " + fmtMoney(Math.abs(due), S) + "।";
     var lines = [
       "আসসালামু আলাইকুম " + (party.name || party.who || party.n || "") + ",",
-      shop.name + " থেকে জানানো যাচ্ছে, আপনার বকেয়া " + fmtMoney(Math.abs(due), S) + "।"
+      fromLine
     ];
     if (party.no) lines.push("বিল নং: " + party.no);
     if (party.dueDate) lines.push("পরিশোধের শেষ তারিখ: " + party.dueDate);
@@ -2961,7 +3502,7 @@
       purchases: pl.purchasesTotal, cashIn: cf.totalIn, cashOut: cf.totalOut, cashNet: cf.net,
       receivable: dues.rc, payable: dues.py,
       lowStock: lowStockAlerts(D, opts).length, expiry: expiryAlerts(D, undefined, { today: date }).length,
-      fxOverdue: fxOverdue(D, date).length
+      fxOverdue: fxOverdue(D, date, opts.branchId || null).length
     };
   }
   function chartData(D, opts) {
@@ -3213,12 +3754,21 @@
         if (opts.updateExisting) {
           var upd = Object.assign({}, p);
           if (!normBarcode(upd.barcode || "")) delete upd.barcode;
+          /* v1.0.16 (#10): অন্য পণ্যের বারকোড বসানো যাবে না */
+          if (upd.barcode && barcodeOwner(D, upd.barcode, ex.id)) {
+            parsed.errors.push("«" + p.n + "»: বারকোড " + upd.barcode + " আগেই «" + barcodeOwner(D, upd.barcode, ex.id).n + "» পণ্যে আছে — বারকোড বদলানো হয়নি।");
+            delete upd.barcode;
+          }
           Object.assign(ex, upd, { n: ex.n }); updated.push(ex);
         }
         else skipped.push(p);
       } else {
         var rec = Object.assign({ id: uid() }, p);
         if (!normBarcode(rec.barcode || "")) rec.barcode = nextAutoCode();
+        else if (barcodeOwner(D, rec.barcode, rec.id)) {
+          parsed.errors.push("«" + p.n + "»: বারকোড " + rec.barcode + " আগেই «" + barcodeOwner(D, rec.barcode, rec.id).n + "» পণ্যে আছে — পণ্যটি বাদ দেওয়া হয়েছে।");
+          skipped.push(p); return;
+        }
         else usedBc[normBarcode(rec.barcode)] = 1;
         D.k.push(rec); added.push(rec);
       }
@@ -3254,6 +3804,8 @@
       appLock: { enabled: false, pinHash: "", salt: "", biometric: false },
       customRoles: [],
       expiryWarnDays: 30, dueWarnDays: 3, belowCostWarn: true,
+      /* v1.0.13: এই অঙ্কের বেশি টাকা পাঠালে মালিকের অনুমোদন লাগবে (0 = লাগবে না) */
+      transferApprovalThreshold: 0,
       theme: "system"
     };
   }
@@ -3281,7 +3833,7 @@
       id: entry.id, ts: entry.ts, by: entry.by || "", byId: entry.byId || "",
       action: entry.act || "", entity: entry.ent || "", k: entry.k || "", ref: entry.ref || "",
       detail: entry.ch ? entry.ch.map(function (c) { return c[0] + ": " + (c[1] || "—") + " → " + (c[2] || "—"); }).join("; ") : (entry.snap ? entry.snap.map(function (c) { return c[0] + ": " + c[1]; }).join(" | ") : ""),
-      ch: entry.ch || null, snap: entry.snap || null, branchId: entry.branchId || MAIN_BRANCH
+      ch: entry.ch || null, snap: entry.snap || null, branchId: entry.branchId !== undefined ? entry.branchId : MAIN_BRANCH /* v1.0.17 (#3): "" = সাধারণ */
     };
   }
   /* migration: পুরনো D-তে নতুন ফিল্ড default দিয়ে পূরণ (কিছু মোছে না)।
@@ -3316,9 +3868,10 @@
     if (!D.branches.some(function (b) { return b.id === MAIN_BRANCH; })) {
       D.branches.unshift({ id: MAIN_BRANCH, name: "প্রধান শাখা", addr: "", ph: "", main: true, active: true });
     }
-    /* রেকর্ডে branchId না থাকলে প্রধান শাখা (স্ট্যাম্প; হিসাব বদলায় না) */
+    /* রেকর্ডে branchId না থাকলে প্রধান শাখা (স্ট্যাম্প; হিসাব বদলায় না)।
+     * v1.0.16 (#8): branchId "" মানে সাধারণ খরচ — সেটা মুছে প্রধান করা যাবে না। */
     ["p", "s", "e", "t", "r", "a", "f", "n", "x", "quotations", "challans", "purchaseOrders", "stockCounts", "webOrders", "cheques", "payroll", "khata", "notes", "dsettle"].forEach(function (k) {
-      arr(D, k).forEach(function (o) { if (o && !o.branchId) o.branchId = MAIN_BRANCH; });
+      arr(D, k).forEach(function (o) { if (o && o.branchId === undefined) o.branchId = MAIN_BRANCH; });
     });
     /* পণ্যের নতুন ফিল্ড */
     arr(D, "k").forEach(function (p) {
@@ -3338,6 +3891,28 @@
     arr(D, "l").forEach(function (e) { if (e && e.id && !histById[e.id]) histById[e.id] = historyFromLog(e); });
     D.history = Object.keys(histById).map(function (id) { return histById[id]; })
       .sort(function (a, b) { return String(a.ts || "").localeCompare(String(b.ts || "")); });
+    /* v1.0.17 (#3): পুরনো ইতিহাসে সাধারণ খরচের এন্ট্রি ভুল করে প্রধান
+     * শাখা হয়ে আছে (logHistory-র "" → প্রধান বাগ)। একমাত্র মিল থাকলে
+     * (খাত+তারিখে একটাই রেকর্ড ও সেটা সাধারণ) এন্ট্রিটা সাধারণে ফেরে। */
+    function snapVal(snap, key) {
+      if (!snap) return "";
+      if (Array.isArray(snap)) { for (var i = 0; i < snap.length; i++) if (snap[i] && snap[i][0] === key) return snap[i][1]; return ""; }
+      return snap[key] || "";
+    }
+    function reclassifyHist(h) {
+      if (!h || h.branchId !== MAIN_BRANCH) return;
+      var coll = h.k === "e" ? "e" : h.k === "t" ? "t" : h.k === "f" ? "f" : null;
+      if (!coll) return;
+      var d = snapVal(h.snap, "তারিখ"), ref = h.ref || "";
+      var cands = arr(D, coll).filter(function (o) {
+        if (coll === "e") return o.c === ref && (!d || o.d === d);
+        if (coll === "f") return o.c === ref;
+        return (o.n === ref || o.d === ref) && (!d || o.d === d);
+      });
+      if (cands.length === 1 && cands[0].branchId === "") h.branchId = "";
+    }
+    arr(D, "history").forEach(reclassifyHist);
+    arr(D, "l").forEach(reclassifyHist);
     D.schema = 2;
     return D;
   }
@@ -3378,7 +3953,7 @@
    * স্তর: 0=নেই, 1=শুধু দেখা, 2=দেখা+লেখা
    * ==================================================================== */
   var AREAS = [["sale", "বিক্রয়"], ["purchase", "ক্রয়"], ["ret", "রিটার্ন"], ["stock", "পণ্য ও স্টক"], ["expense", "খরচ (সাধারণ ও স্থায়ী)"], ["money", "টাকার হিসাব ও ক্যাশ বুক"], ["fund", "ঋণ-বিনিয়োগ"], ["asset", "স্থায়ী সম্পদ"], ["ledger", "ক্রেতা/সরবরাহকারীর লেজার"], ["report", "রিপোর্ট ও খরচের লেজার"], ["branch", "শাখা ও পাঠানো"], ["hr", "বেতন ও কর্মচারী"], ["orders", "কোটেশন/চালান/অর্ডার"]];
-  var FLAGS = [["edit", "এডিট করতে পারবে"], ["del", "মুছতে পারবে"], ["cost", "ক্রয়মূল্য ও লাভ দেখতে পারবে"], ["hist", "ইতিহাস দেখতে পারবে"]];
+  var FLAGS = [["edit", "এডিট করতে পারবে"], ["del", "মুছতে পারবে"], ["cost", "ক্রয়মূল্য ও লাভ দেখতে পারবে"], ["hist", "ইতিহাস দেখতে পারবে"], ["cfg", "অনুমোদন ও সেটিংসের কাজ করতে পারবে"]];
   var PRESETS = {
     "CEO": { role: "ceo", p: { sale: 2, purchase: 2, ret: 2, stock: 2, expense: 2, money: 2, fund: 2, asset: 2, ledger: 2, report: 2, branch: 2, hr: 2, orders: 2 }, f: { cost: true, hist: true, edit: true, del: true } },
     "COO": { role: "coo", p: { sale: 2, purchase: 2, ret: 2, stock: 2, expense: 2, money: 1, fund: 1, asset: 1, ledger: 2, report: 2, branch: 2, hr: 2, orders: 2 }, f: { cost: true, hist: true, edit: true } },
@@ -3397,7 +3972,7 @@
   /* area → লেখাযোগ্য kind (পুরনো AREA_W + নতুন kind) */
   var AREA_W = {
     sale: ["s", "t", "dsettle"], purchase: ["p", "t"], ret: ["r", "t"], expense: ["e", "t", "h", "f"],
-    money: ["t", "cheques", "bankRecons", "dsettle"], fund: ["n", "u", "t", "e"], asset: ["x", "t"],
+    money: ["t", "cheques", "bankRecons", "dsettle", "cashClosings"], fund: ["n", "u", "t", "e"], asset: ["x", "t"],
     stock: ["k", "a", "stockCounts"], branch: ["branches", "transfers"], hr: ["employees", "payroll", "e", "t"],
     orders: ["quotations", "challans", "purchaseOrders", "webOrders"], ledger: ["parties", "khata", "notes", "t", "dsettle"], report: ["yearClosings"]
   };
@@ -3462,7 +4037,7 @@
     D.settings.customRoles = D.settings.customRoles.filter(function (r) { return r.id !== id; });
     return D.settings.customRoles.length < before ? { ok: true } : { ok: false, error: "রোল পাওয়া যায়নি।" };
   }
-  var KIND_AREA = { p: ["purchase"], s: ["sale"], r: ["ret"], e: ["expense", "fund", "hr"], t: ["money", "sale", "purchase", "expense", "fund", "asset", "ret", "hr"], a: ["stock"], f: ["expense"], k: ["stock"], n: ["fund"], u: ["fund"], x: ["asset"], h: ["expense"], branches: ["branch"], transfers: ["branch"], employees: ["hr"], payroll: ["hr"], cheques: ["money"], bankRecons: ["money"], quotations: ["orders"], challans: ["orders"], purchaseOrders: ["orders"], webOrders: ["orders"], stockCounts: ["stock"], parties: ["ledger"], yearClosings: ["report"], khata: ["ledger"], notes: ["ledger"], dsettle: ["money", "ledger", "sale"], l: [], history: [] };
+  var KIND_AREA = { p: ["purchase"], s: ["sale"], r: ["ret"], e: ["expense", "fund", "hr"], t: ["money", "sale", "purchase", "expense", "fund", "asset", "ret", "hr"], a: ["stock"], f: ["expense"], k: ["stock"], n: ["fund"], u: ["fund"], x: ["asset"], h: ["expense"], branches: ["branch"], transfers: ["branch"], employees: ["hr"], payroll: ["hr"], cheques: ["money"], bankRecons: ["money"], quotations: ["orders"], challans: ["orders"], purchaseOrders: ["orders"], webOrders: ["orders"], stockCounts: ["stock"], parties: ["ledger"], yearClosings: ["report"], khata: ["ledger"], notes: ["ledger"], dsettle: ["money", "ledger", "sale"], cashClosings: ["money"], l: [], history: [] };
   function kindCanWrite(user, kind) {
     if (!user) return false;
     if (user.role === "owner") return true;
@@ -3471,7 +4046,7 @@
   function kindCanView(user, kind) {
     if (!user) return false;
     if (user.role === "owner") return true;
-    var viewMap = { p: ["purchase"], s: ["sale"], r: ["ret", "sale", "purchase"], e: ["expense", "report"], t: ["money", "sale", "purchase"], a: ["stock"], f: ["expense"], k: ["stock"], n: ["fund"], u: ["fund"], x: ["asset"], branches: ["branch"], transfers: ["branch"], employees: ["hr"], payroll: ["hr"], cheques: ["money"], bankRecons: ["money"], quotations: ["orders"], challans: ["orders"], purchaseOrders: ["orders"], webOrders: ["orders"], stockCounts: ["stock"], parties: ["ledger"], yearClosings: ["report"], khata: ["ledger"], notes: ["ledger"], dsettle: ["money", "ledger", "report", "sale"] };
+    var viewMap = { p: ["purchase"], s: ["sale"], r: ["ret", "sale", "purchase"], e: ["expense", "report"], t: ["money", "sale", "purchase"], a: ["stock"], f: ["expense"], k: ["stock"], n: ["fund"], u: ["fund"], x: ["asset"], branches: ["branch"], transfers: ["branch"], employees: ["hr"], payroll: ["hr"], cheques: ["money"], bankRecons: ["money"], quotations: ["orders"], challans: ["orders"], purchaseOrders: ["orders"], webOrders: ["orders"], stockCounts: ["stock"], parties: ["ledger"], yearClosings: ["report"], khata: ["ledger"], notes: ["ledger"], dsettle: ["money", "ledger", "report", "sale"], cashClosings: ["money", "report"] };
     return (viewMap[kind] || []).some(function (a) { return userCan(user, a, 1); });
   }
 
@@ -3491,13 +4066,13 @@
     inRange: inRange, dhakaToday: dhakaToday, todayStr: todayStr, todayUTC: todayUTC, dateRange: dateRange,
     uid: uid, newId: newId, makeNo: makeNo, seqMax: seqMax, seqCounters: seqCounters, nextNo: nextNo,
     fmtNum: fmtNum, fmtMoney: fmtMoney, numLocaleOf: numLocaleOf, settingsOf: settingsOf,
-    branchOf: branchOf, branchesOf: branchesOf, branchName: branchName, hasBranches: hasBranches,
+    branchOf: branchOf, branchesOf: branchesOf, inBranchScope: inBranchScope, allowedBranches: allowedBranches, branchAllowed: branchAllowed, branchName: branchName, hasBranches: hasBranches,
     mediums: mediums, mediumLabel: mediumLabel, mediumKey: mediumKey,
     /* ইনভয়েজ সূত্র */
     lv: lv, tv: tv, tc: tc, dc: dc, st: st, tdc: tdc, dlv: dlv,
     lineDiscountRaw: lineDiscountRaw, makeLineItem: makeLineItem, invoiceDiscount: invoiceDiscount,
     cleanItems: cleanItems, cleanCosts: cleanCosts, invoiceTotals: invoiceTotals,
-    prodNames: prodNames, partyNames: partyNames, prod: prod, heads: heads, shopInfo: shopInfo,
+    prodNames: prodNames, searchProducts: searchProducts, partyNames: partyNames, prod: prod, heads: heads, shopInfo: shopInfo,
     /* বকেয়া/ব্যালেন্স */
     rets: rets, retV: retV, retQ: retQ, retCg: retCg, paidOf: paidOf,
     dueOf: dueOf, dueOfInvoice: dueOfInvoice, invoiceKind: invoiceKind,
@@ -3522,7 +4097,7 @@
     /* স্থায়ী খরচ */
     fxPaidEntry: fxPaidEntry, fxMonthStatus: fxMonthStatus, fxOverdue: fxOverdue, runAutoList: runAutoList, fxPay: fxPay, runAuto: runAuto,
     /* লেজার/রিপোর্ট */
-    cashBook: cashBook, dueLabel: dueLabel, partyLedger: partyLedger, partySummary: partySummary,
+    cashBook: cashBook, dueLabel: dueLabel, partyLedger: partyLedger, partySummary: partySummary, sortPartyRows: sortPartyRows,
     exEntries: exEntries, expenseLedger: expenseLedger, stockReport: stockReport, stockDetail: stockDetail,
     /* রেকর্ড তৈরি */
     buildTx: buildTx, addTx: addTx, ensureHead: ensureHead, seedHeads: seedHeads,
@@ -3536,6 +4111,10 @@
     headUsed: headUsed, productUsed: productUsed, snapOf: snapOf, refOf: refOf, diffSnap: diffSnap,
     /* সার্চ */
     searchParties: searchParties, searchBills: searchBills, searchAll: searchAll, findBill: findBill,
+    isCommonExpense: isCommonExpense, webOrderBranch: webOrderBranch, webOrderInScope: webOrderInScope, labelProducts: labelProducts, barcodeOwner: barcodeOwner,
+    firstPurchaseDate: firstPurchaseDate, saleBackdatedItems: saleBackdatedItems, isBackdatedSale: isBackdatedSale,
+    transferReceivedQty: transferReceivedQty, transferRemaining: transferRemaining, transferState: transferState,
+    productHistoryCounts: productHistoryCounts,
     findProductByBarcode: findProductByBarcode, partyByMobile: partyByMobile, sx: sx,
     /* সতর্কতা */
     lowStockAlerts: lowStockAlerts, expiryAlerts: expiryAlerts, dueReminders: dueReminders, alerts: alerts,
@@ -3560,7 +4139,12 @@
     chequeSummary: chequeSummary, buildChequeClearTx: buildChequeClearTx,
     stockCountDiff: stockCountDiff, applyStockCount: applyStockCount,
     /* শাখা-পাঠানো */
-    buildTransfer: buildTransfer, transferSummary: transferSummary,
+    buildTransfer: buildTransfer, transferSummary: transferSummary, executeMoneyTransfer: executeMoneyTransfer,
+    /* v1.0.13: শাখা তুলনা/কর্মী বিক্রয়/পাঠানোর পরামর্শ/মিলিত স্টক/ক্যাশ মেলানো/শাখার দাম */
+    branchComparison: branchComparison, employeeSales: employeeSales,
+    transferSuggestions: transferSuggestions, combinedStock: combinedStock,
+    expectedCash: expectedCash, sellPriceFor: sellPriceFor, daySummaryText: daySummaryText,
+    expInScope: expInScope, txInScope: txInScope,
     /* নতুন ডকুমেন্ট */
     quotationTotals: quotationTotals, quotationStatus: quotationStatus, buildQuotation: buildQuotation, quotationToSaleInput: quotationToSaleInput,
     buildChallan: buildChallan, poReceivedQty: poReceivedQty, poPending: poPending, poStatus: poStatus, buildPurchaseOrder: buildPurchaseOrder,
@@ -3573,7 +4157,7 @@
     /* যাচাই */
     effectiveUnitPrice: effectiveUnitPrice, belowCostWarnings: belowCostWarnings, zeroPriceWarnings: zeroPriceWarnings, validateEntry: validateEntry,
     /* রসিদ/বার্তা/সারসংক্ষেপ */
-    receiptData: receiptData, returnReceiptData: returnReceiptData, dueMessage: dueMessage, whatsappLink: whatsappLink,
+    receiptData: receiptData, challanDataFromSale: challanDataFromSale, returnReceiptData: returnReceiptData, dueMessage: dueMessage, whatsappLink: whatsappLink,
     daySummary: daySummary, chartData: chartData, bankRecon: bankRecon,
     parseProductRows: parseProductRows, importProducts: importProducts,
     /* ডাটা কাঠামো */

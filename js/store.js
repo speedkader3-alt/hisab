@@ -41,8 +41,109 @@
   }
   storage = defaultStorage();
   function sget(k) { try { return storage.getItem(k); } catch (e) { return null; } }
-  function sset(k, v) { try { storage.setItem(k, v); } catch (e) { /* উপেক্ষা */ } }
+  /* v1.0.16 (#2): সেভ ব্যর্থ হলে আর নীরব নয় — ফল ফেরত যায়, উপরের স্তর
+   * স্পষ্ট বার্তা দেখায়। ব্যর্থ সেভ কখনো "সেভ হয়েছে" বলবে না। */
+  function sset(k, v) { try { storage.setItem(k, v); return true; } catch (e) { return false; } }
   function sdel(k) { try { storage.removeItem(k); } catch (e) { /* উপেক্ষা */ } }
+  var LAST_LSAVE_OK = true, PHOTO_SAVE_OK = true, STORAGE_ERR_MSG = "";
+  function storageFail() {
+    if (LAST_LSAVE_OK) return null;
+    return { ok: false, storageFull: true, errors: [{ code: "storage-full", msg: "ফোনের স্টোরেজ ভরে গেছে — এই সেভ ফোনে সংরক্ষণ হয়নি। এখনই ব্যাকআপ নিন, তারপর অপ্রয়োজনীয় ছবি/ডাটা কমিয়ে আবার সেভ করুন।" }], warnings: [] };
+  }
+  function storageError() { return { failed: !LAST_LSAVE_OK, photoFailed: !PHOTO_SAVE_OK, msg: STORAGE_ERR_MSG }; }
+  /* v1.0.16 (#2): ছবি মূল ডাটা থেকে আলাদা কী-তে থাকে — ছবির জায়গা ভরলেও
+   * বিল/এন্ট্রির সেভ আটকায় না। মূল ডাটায় ছবির বদলে "ph:<id>" রেফারেন্স;
+   * ক্লাউডে আগের মতোই পুরো ছবিসহ রেকর্ড যায় (cput মেমরির রেকর্ড পাঠায়)। */
+  var PHOTOS = {};
+  function photoKey() { return KEY + "-photos"; }
+  function collectPhotos() {
+    var map = {};
+    (D.k || []).forEach(function (p) { if (p && p.id && typeof p.image === "string" && p.image.indexOf("data:") === 0) map[p.id] = p.image; });
+    (D.khata || []).forEach(function (e) { if (e && e.id && typeof e.photo === "string" && e.photo.indexOf("data:") === 0) map["kh_" + e.id] = e.photo; });
+    return map;
+  }
+  function persistedData() {
+    var copy = Object.assign({}, D);
+    copy.k = (D.k || []).map(function (p) {
+      return (p && typeof p.image === "string" && p.image.indexOf("data:") === 0) ? Object.assign({}, p, { image: "ph:" + p.id }) : p;
+    });
+    copy.khata = (D.khata || []).map(function (e) {
+      return (e && typeof e.photo === "string" && e.photo.indexOf("data:") === 0) ? Object.assign({}, e, { photo: "ph:kh_" + e.id }) : e;
+    });
+    return copy;
+  }
+  function rehydratePhotos() {
+    (D.k || []).forEach(function (p) {
+      if (p && typeof p.image === "string" && p.image.indexOf("ph:") === 0) p.image = PHOTOS[p.image.slice(3)] || "";
+    });
+    (D.khata || []).forEach(function (e) {
+      if (e && typeof e.photo === "string" && e.photo.indexOf("ph:") === 0) e.photo = PHOTOS[e.photo.slice(3)] || "";
+    });
+  }
+  function loadPhotos() {
+    PHOTOS = {};
+    try { var o = JSON.parse(sget(photoKey()) || "null"); if (o && typeof o === "object" && !Array.isArray(o)) PHOTOS = o; } catch (e) { PHOTOS = {}; }
+  }
+  function storageUsage() {
+    var main = (sget(KEY) || "").length, ph = (sget(photoKey()) || "").length;
+    var quota = 5 * 1024 * 1024;
+    return { bytes: main + ph, mainBytes: main, photoBytes: ph, quota: quota, pct: quota ? (main + ph) / quota : 0 };
+  }
+  function storageUsageAsync() {
+    var base = storageUsage();
+    try {
+      if (typeof navigator !== "undefined" && navigator.storage && navigator.storage.estimate) {
+        return navigator.storage.estimate().then(function (est) {
+          if (est && est.quota) { base.quota = est.quota; base.pct = base.bytes / est.quota; }
+          return base;
+        }).catch(function () { return base; });
+      }
+    } catch (e) {}
+    return Promise.resolve(base);
+  }
+  /* ছবি ছোট করার যন্ত্র: ব্রাউজারে Native.downscaleImage; টেস্টে বসানো যায় */
+  var downscalerForTest = null;
+  function imageDownscaler() {
+    if (downscalerForTest) return downscalerForTest;
+    try { if (root.Native && typeof root.Native.downscaleImage === "function") return root.Native.downscaleImage; } catch (e) {}
+    return null;
+  }
+  function photoTooBig(dataUrl) { return typeof dataUrl === "string" && dataUrl.length > 350000; }
+  function maybeDownscale(dataUrl) {
+    if (!photoTooBig(dataUrl)) return Promise.resolve({ ok: true, dataUrl: dataUrl, changed: false });
+    var ds = imageDownscaler();
+    if (!ds) return Promise.resolve({ ok: true, dataUrl: dataUrl, changed: false, noDownscaler: true });
+    return Promise.resolve(ds(dataUrl)).then(function (out) {
+      if (out && typeof out === "string" && out.indexOf("data:") === 0) return { ok: true, dataUrl: out, changed: out !== dataUrl };
+      return { ok: false, error: "ছবি পড়া যায়নি — অন্য ছবি বাছুন।" };
+    }).catch(function () { return { ok: false, error: "ছবি পড়া যায়নি — অন্য ছবি বাছুন।" }; });
+  }
+  /* v1.0.16 (#2): পুরনো বড় ছবি একবারে ছোট করা (অগ্রগতিসহ)
+   * v1.0.18: স্থায়ী পতাকা — পূর্ণ পাস শেষ হলে আর প্রতি বুটে নয়;
+   * idle-তে খণ্ডে খণ্ডে, স্ক্রিন আটকায় না। নতুন বড় ছবি যোগ হলে
+   * পতাকা সত্ত্বেও আবার পাস হয় (লক্ষ্য থাকলেই)। */
+  function migratePhotos(onProgress) {
+    var targets = (D.k || []).filter(function (p) { return photoTooBig(p.image); });
+    var khTargets = (D.khata || []).filter(function (e) { return photoTooBig(e.photo); });
+    var total = targets.length + khTargets.length;
+    if (!total) { sset(KEY + "-photomig-v1", "1"); return Promise.resolve({ ok: true, count: 0, failed: 0, total: 0 }); }
+    if (!imageDownscaler()) return Promise.resolve({ ok: true, count: 0, failed: 0, total: total, noDownscaler: true });
+    var done = 0, changed = 0, failed = 0, jobs = [];
+    function step(rec, field, kind) {
+      return maybeDownscale(rec[field]).then(function (r) {
+        done++;
+        if (onProgress) { try { onProgress(done, total); } catch (e) {} }
+        if (r.ok && r.changed) { rec[field] = r.dataUrl; changed++; jobs.push(cput(kind, rec, { skipLocalSave: true, quiet: true })); }
+        else if (!r.ok) failed++;
+        if (done % 5 === 0) return yieldIdle();
+      });
+    }
+    var chain = Promise.resolve();
+    targets.forEach(function (p) { chain = chain.then(function () { return step(p, "image", "k"); }); });
+    khTargets.forEach(function (e) { chain = chain.then(function () { return step(e, "photo", "khata"); }); });
+    return chain.then(function () { sset(KEY + "-photomig-v1", "1"); lsave(); return Promise.all(jobs); })
+      .then(function () { emit("change", { op: "migratePhotos" }); return { ok: true, count: changed, failed: failed, total: total }; });
+  }
 
   /* ---------------- অবস্থা ---------------- */
   var D = H.emptyData();
@@ -57,6 +158,37 @@
    * মোছা রেকর্ড (তালিকায় নেই) ফেরে না। localStorage-এ থাকে,
    * তাই অ্যাপ বন্ধ-খুললেও তালিকা টিকে। */
   var UNSENT = {}, unsentRetrying = false;
+  /* v1.0.18: সিঙ্ক কখনো বুট/স্ক্রিন আটকাবে না — সব ভারী সিঙ্ক কাজ
+   * idle সময়ে, ব্যাচে ব্যাচে; permission-denied হলে অটো-রিট্রাই থামে। */
+  var unsentPersistDeferred = false, unsentPersistDirty = false;
+  var retryHalt = null; /* {at, reason} — permission-denied-এ অটো-রিট্রাই বন্ধ */
+  var retryFailRounds = 0, retryTimer = null, retryPromise = null;
+  var syncBusy = false;
+  function idle(fn, timeout) {
+    if (typeof requestIdleCallback !== "undefined") return requestIdleCallback(fn, { timeout: timeout || 1000 });
+    return setTimeout(fn, 0);
+  }
+  function yieldIdle() { return new Promise(function (res) { idle(res, 500); }); }
+  function haltKey() { return KEY + "-retryhalt"; }
+  function loadRetryHalt() {
+    try { var o = JSON.parse(sget(haltKey()) || "null"); retryHalt = (o && o.at) ? o : null; } catch (e) { retryHalt = null; }
+  }
+  function setRetryHalt(reason) {
+    retryHalt = { at: Date.now(), reason: reason || "permission-denied" };
+    sset(haltKey(), JSON.stringify(retryHalt));
+  }
+  function clearRetryHalt() { retryHalt = null; sdel(haltKey()); }
+  function retryHalted() {
+    if (!retryHalt) return false;
+    if (Date.now() - retryHalt.at > 6 * 3600 * 1000) { clearRetryHalt(); return false; }
+    return true;
+  }
+  function retryHaltState() { return retryHalted() ? { halted: true, reason: retryHalt.reason, at: retryHalt.at } : { halted: false }; }
+  function setSyncBusy(b) {
+    syncBusy = !!b;
+    if (syncBusy) setStatus("সিঙ্ক হচ্ছে…");
+    else updateSyncStatus();
+  }
   var fbFactoryForTest = null;
   var subscribers = [], statusCbs = [], gateCbs = [], errorCbs = [];
   var fbOpts = {};
@@ -74,22 +206,45 @@
 
   /* ---------------- না-যাওয়া লেখা (unsent) ---------------- */
   function unsentStoreKey() { return KEY + "-unsent"; }
-  function persistUnsent() { sset(unsentStoreKey(), JSON.stringify(UNSENT)); }
+  function persistUnsent() {
+    if (unsentPersistDeferred) { unsentPersistDirty = true; return; }
+    sset(unsentStoreKey(), JSON.stringify(UNSENT));
+  }
+  function flushUnsentPersist() {
+    if (unsentPersistDirty) { unsentPersistDirty = false; sset(unsentStoreKey(), JSON.stringify(UNSENT)); }
+  }
   function loadUnsent() {
     UNSENT = {};
     try { var o = JSON.parse(sget(unsentStoreKey()) || "null"); if (o && typeof o === "object" && !Array.isArray(o)) UNSENT = o; } catch (e) { UNSENT = {}; }
   }
   function unsentCount() { return Object.keys(UNSENT).length; }
   function unsentList() { return Object.keys(UNSENT).map(function (k) { return UNSENT[k]; }); }
-  function unsentStatusText() { return "⚠ " + unsentCount() + "টি এন্ট্রি ক্লাউডে যায়নি — চাপ দিয়ে আবার পাঠান"; }
+  function unsentStatusText() {
+    if (retryHalted()) return "⚠ " + unsentCount() + "টি এন্ট্রি ক্লাউডে যায়নি — নিরাপত্তা নিয়ম আপডেট দরকার";
+    return "⚠ " + unsentCount() + "টি এন্ট্রি ক্লাউডে যায়নি — দেখতে চাপ দিন";
+  }
   function updateSyncStatus() {
     if (unsentCount() > 0) setStatus(unsentStatusText(), 1);
     else setStatus(OKT);
   }
   function markUnsent(kind, id, op) {
     var docId = docIdFor(kind, id);
-    UNSENT[docId] = { k: kind, id: kind === "settings" || kind === "lockedMonths" ? "" : (id || ""), op: op };
+    var prev = UNSENT[docId];
+    UNSENT[docId] = { k: kind, id: kind === "settings" || kind === "lockedMonths" ? "" : (id || ""), op: op, reason: (prev && prev.reason) || "" };
     persistUnsent();
+  }
+  /* v1.0.14: ব্যর্থতার কারণ সহজ বাংলায় এন্ট্রির গায়ে লিখে রাখা হয়,
+   * যাতে না-যাওয়া তালিকায় কারণসহ দেখা যায়। */
+  function unsentReasonText(e) {
+    var c = (e && e.code) || "";
+    if (c === "permission-denied") return "সার্ভারের অনুমতি নেই — নিরাপত্তা নিয়ম আপডেট করে আবার পাঠান";
+    if (c === "unavailable" || c === "auth/network-request-failed") return "সার্ভারে পৌঁছানো যায়নি — ইন্টারনেট দেখুন";
+    if (c.indexOf("auth/") === 0) return "লগইনের সমস্যা — আবার লগইন করে চেষ্টা করুন";
+    return fbErr(e);
+  }
+  function setUnsentReason(kind, id, e) {
+    var docId = docIdFor(kind, id);
+    if (UNSENT[docId]) { UNSENT[docId].reason = unsentReasonText(e); persistUnsent(); }
   }
   function clearUnsent(kind, id) {
     var docId = docIdFor(kind, id);
@@ -126,7 +281,23 @@
   function readPending() { try { return JSON.parse(sget("hisab-owner-pending") || "null"); } catch (e) { return null; } }
 
   /* ---------------- লোড/সেভ ---------------- */
-  function lsave() { sset(KEY, JSON.stringify(D)); }
+  function lsave() {
+    PHOTOS = collectPhotos();
+    var photoOk = sset(photoKey(), JSON.stringify(PHOTOS));
+    PHOTO_SAVE_OK = photoOk;
+    var ok = sset(KEY, JSON.stringify(persistedData()));
+    LAST_LSAVE_OK = ok;
+    if (!ok) {
+      STORAGE_ERR_MSG = "ফোনের স্টোরেজ ভরে গেছে — সেভ হয়নি। ব্যাকআপ নিন।";
+      setStatus("⚠ ফোনে সেভ হয়নি — স্টোরেজ ভরে গেছে। এখনই ব্যাকআপ নিন", 1);
+      emitError(new Error("storage-full"), { type: "storage-full", msg: STORAGE_ERR_MSG });
+    } else if (!photoOk) {
+      STORAGE_ERR_MSG = "ছবি সংরক্ষণের জায়গা ভরে গেছে — এন্ট্রি সেভ হয়েছে, কিন্তু ছবি ফোনে থাকবে না। ব্যাকআপ নিন।";
+      setStatus("⚠ ছবি সংরক্ষণ হয়নি — স্টোরেজ ভরে গেছে", 1);
+      emitError(new Error("photo-storage-full"), { type: "photo-storage-full", msg: STORAGE_ERR_MSG });
+    } else STORAGE_ERR_MSG = "";
+    return ok;
+  }
   function save() {
     lsave();
     if (D.settings && D.settings.numLocale) sset("hisab-num", D.settings.numLocale);
@@ -138,10 +309,16 @@
     MULTI = !!FBS;
     KEY = MULTI ? "business-hisab-mu-" + FBS.cfg.projectId + "-" + FBS.shop : "business-hisab-v2";
     loadUnsent();
+    loadPhotos();
     var parsed = null;
     try { var r = sget(KEY); if (r) parsed = JSON.parse(r); } catch (e) { parsed = null; }
     D = Object.assign(H.emptyData(), parsed || {});
+    rehydratePhotos(); /* v1.0.16 (#2) */
     H.migrateData(D, { numLocale: sget("hisab-num") || undefined });
+    loadRetryHalt();
+    /* v1.0.17 (#7) + v1.0.18: পুরনো রেকর্ডে ভিত্তি-স্ট্যাম্প — একবারই,
+     * idle-তে খণ্ডে খণ্ডে; বুট আটকায় না, প্রতি বুটে আবার হয় না। */
+    scheduleStampBackfill();
     if (!MULTI) {
       var added = H.seedHeads(D);
       var created = H.runAuto(D);
@@ -161,6 +338,11 @@
     D = H.emptyData(); FBS = null; MULTI = false; KEY = "business-hisab-v2";
     col = null; fbAuth = null; fbFs = null; fbReady = false; ME = null; ME_UID = null; MEMBERS = []; PEND = null;
     UNSENT = {}; unsentRetrying = false; fbFactoryForTest = null;
+    unsentPersistDeferred = false; unsentPersistDirty = false; retryHalt = null; retryFailRounds = 0; retryPromise = null; syncBusy = false;
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    if (snapTimer) { clearTimeout(snapTimer); snapTimer = null; }
+    lastDocsFp = null; snapPending = null; snapFirst = true; stampBfRunning = false;
+    LAST_LSAVE_OK = true; PHOTO_SAVE_OK = true; STORAGE_ERR_MSG = ""; PHOTOS = {}; PENDING_CONFLICTS = []; CONVERTING = {};
     if (startMembers.on) startMembers.on = 0;
     return load();
   }
@@ -187,32 +369,111 @@
   function isOwner() { return !MULTI || !!(ME && ME.role === "owner"); }
 
   /* ---------------- write-through (পুরনো cput/cdel হুবহু) ---------------- */
-  function cput(kind, record) {
-    lsave();
+  /* v1.0.16 (#12): প্রতিটা ক্লাউড লেখায় সময় + ডিভাইসের ছাপ — অন্য
+   * ডিভাইসের বদলে নিজের বদল বাতিল হলে তা ধরা ও জানানো যায়। */
+  function deviceId() {
+    var id = sget("hisab-device-id");
+    if (!id) { id = "dev_" + H.uid(); sset("hisab-device-id", id); }
+    return id;
+  }
+  var PENDING_CONFLICTS = [];
+  function stampRecord(record) {
+    if (record && typeof record === "object") { record._u = Date.now(); record._dev = deviceId(); delete record._bf; }
+  }
+  /* v1.0.17 (#7): v1.0.16-এর আগের রেকর্ডে ডিভাইস-স্ট্যাম্প নেই — আপডেটের
+   * পর প্রথম সিঙ্কে (ও লোডে) স্ট্যাম্প-ছাড়া রেকর্ডে বর্তমান ডিভাইস/সময়ের
+   * ছাপ বসে (_bf = ভিত্তি-ছাপ, রেকর্ডের বিষয়বস্তু/তারিখ বদলায় না), যাতে
+   * প্রথম সংঘর্ষ থেকেই নোটিশ কাজ করে। আসল এডিটে stampRecord _bf মুছে
+   * নতুন ছাপ বসায়। */
+  function backfillStampsIn(data, now) {
+    var count = 0, dev = deviceId();
+    Object.keys(data || {}).forEach(function (k) {
+      if (!Array.isArray(data[k])) return;
+      data[k].forEach(function (rec) {
+        if (rec && typeof rec === "object" && rec.id && !rec._u) { rec._u = now; rec._dev = dev; rec._bf = 1; count++; }
+      });
+    });
+    return count;
+  }
+  function backfillStamps() {
+    var c = backfillStampsIn(D, Date.now());
+    if (c) lsave();
+    return c;
+  }
+  /* v1.0.18: স্ট্যাম্প ব্যাকফিল একবারই (স্থায়ী পতাকা), idle-তে ১০০টি
+   * করে খণ্ডে; মাঝপথে বন্ধ হলে পরের বুটে বাকিটা হয় (ছাপ-ছাড়া
+   * রেকর্ড খুঁজেই এগোয়)। ব্যাকফিল কোনো রেকর্ডকে unsent করে না —
+   * ছাপ পরের আসল এডিটে ক্লাউডে পৌঁছায়। */
+  function stampBfKey() { return KEY + "-stampbf-v1"; }
+  var stampBfRunning = false;
+  function scheduleStampBackfill() {
+    if (sget(stampBfKey()) === "1" || stampBfRunning) return;
+    stampBfRunning = true;
+    var now = Date.now(), dev = deviceId(), keys = Object.keys(D || {}), ki = 0, ii = 0, changed = 0;
+    function slice() {
+      var budget = 100;
+      while (ki < keys.length && budget > 0) {
+        var arr = D[keys[ki]];
+        if (!Array.isArray(arr)) { ki++; ii = 0; continue; }
+        while (ii < arr.length && budget > 0) {
+          var rec = arr[ii++];
+          if (rec && typeof rec === "object" && rec.id && !rec._u) { rec._u = now; rec._dev = dev; rec._bf = 1; changed++; budget--; }
+        }
+        if (ii >= arr.length) { ki++; ii = 0; }
+      }
+      if (ki < keys.length) { idle(slice, 2000); return; }
+      stampBfRunning = false;
+      sset(stampBfKey(), "1");
+      if (changed) lsave();
+    }
+    idle(slice, 2000);
+  }
+  /* স্ট্যাম্প বাদে রেকর্ডের বিষয়বস্তু (কী-ক্রম স্থিতিশীল) — সংঘর্ষ যাচাইয়ে */
+  function stableContent(rec) {
+    function norm(v) {
+      if (Array.isArray(v)) return v.map(norm);
+      if (v && typeof v === "object") {
+        var o = {};
+        Object.keys(v).sort().forEach(function (k) { if (k !== "_u" && k !== "_dev" && k !== "_bf") o[k] = norm(v[k]); });
+        return o;
+      }
+      return v;
+    }
+    return JSON.stringify(norm(rec || {}));
+  }
+  function cput(kind, record, opts) {
+    opts = opts || {};
+    if (kind !== "settings" && kind !== "lockedMonths") stampRecord(record);
+    if (!opts.skipLocalSave) lsave();
     if (!col) return Promise.resolve(true);
-    setStatus("সেভ হচ্ছে…");
+    if (!opts.quiet) setStatus("সেভ হচ্ছে…");
     markUnsent(kind, record && record.id, "put");
     var body = kind === "settings" ? { j: JSON.stringify(D.settings) } :
       kind === "lockedMonths" ? { j: JSON.stringify(D.lockedMonths || []) } :
       { j: JSON.stringify(record) };
     return col.doc(docIdFor(kind, record && record.id)).set(body).then(function () {
       clearUnsent(kind, record && record.id);
-      updateSyncStatus(); return true;
+      if (!opts.quiet) updateSyncStatus(); return true;
     }).catch(function (e) {
+      setUnsentReason(kind, record && record.id, e);
+      if (opts.quiet) { if (opts.onError) { try { opts.onError(e); } catch (x) {} } return false; }
       updateSyncStatus();
       if (e && e.code === "permission-denied") emitError(e, { type: "permission-denied", kind: kind, msg: "এই কাজের অনুমতি নেই। সার্ভার আটকে দিয়েছে।" });
       else emitError(e, { type: "cput", kind: kind });
       return false;
     });
   }
-  function cdel(kind, id) {
-    lsave();
+  function cdel(kind, id, opts) {
+    opts = opts || {};
+    if (!opts.skipLocalSave) lsave();
     if (!col) return Promise.resolve(true);
     markUnsent(kind, id, "del");
     return col.doc(docIdFor(kind, id)).delete().then(function () {
       clearUnsent(kind, id);
-      updateSyncStatus(); return true;
+      if (!opts.quiet) updateSyncStatus(); return true;
     }).catch(function (e) {
+      setUnsentReason(kind, id, e);
+      if (opts.quiet) { if (opts.onError) { try { opts.onError(e); } catch (x) {} } return false; }
       updateSyncStatus();
       if (e && e.code === "permission-denied") emitError(e, { type: "permission-denied", kind: kind, msg: "এই কাজের অনুমতি নেই। সার্ভার আটকে দিয়েছে।" });
       else emitError(e, { type: "cdel", kind: kind });
@@ -220,30 +481,85 @@
     });
   }
   /* না-যাওয়া লেখা আবার পাঠানো: বর্তমান D থেকে রেকর্ড নিয়ে cput/cdel।
-   * রেকর্ড আর D-তে না থাকলে (পরে মোছা হয়েছে) তালিকা থেকে বাদ। */
-  function retryUnsent() {
-    if (!col || unsentRetrying || !unsentCount()) return Promise.resolve({ ok: true, retried: 0, remaining: unsentCount() });
-    unsentRetrying = true;
-    var entries = unsentList(), retried = 0;
-    return entries.reduce(function (p, en) {
-      return p.then(function () {
-        if (en.op === "del") { retried++; return cdel(en.k, en.id); }
-        if (en.k === "settings" || en.k === "lockedMonths") { retried++; return cput(en.k); }
-        var rec = (D[en.k] || []).find(function (x) { return x.id === en.id; });
-        if (!rec) { clearUnsent(en.k, en.id); return true; }
-        retried++;
-        return cput(en.k, rec);
-      });
-    }, Promise.resolve()).then(function () {
-      unsentRetrying = false;
+   * রেকর্ড আর D-তে না থাকলে (পরে মোছা হয়েছে) তালিকা থেকে বাদ।
+   * v1.0.18: ব্যাচ মোডে skipLocalSave+quiet — প্রতি এন্ট্রিতে পূর্ণ
+   * lsave/স্ট্যাটাস নয়; ব্যাচ শেষে একবার সেভ। */
+  function retryOneUnsent(en, batchCtx) {
+    var opts = batchCtx ? { skipLocalSave: true, quiet: true, onError: batchCtx.onError } : undefined;
+    if (en.op === "del") return cdel(en.k, en.id, opts);
+    if (en.k === "settings" || en.k === "lockedMonths") return cput(en.k, null, opts);
+    var rec = (D[en.k] || []).find(function (x) { return x.id === en.id; });
+    if (!rec) { clearUnsent(en.k, en.id); return Promise.resolve(true); }
+    return cput(en.k, rec, opts);
+  }
+  /* v1.0.14: তালিকা থেকে একটা এন্ট্রি আলাদা করে আবার পাঠানো */
+  function retryUnsentEntry(en) {
+    if (!col || !en) return Promise.resolve({ ok: false, remaining: unsentCount() });
+    return retryOneUnsent(en).then(function () {
+      var ok = !UNSENT[docIdFor(en.k, en.id)];
+      if (ok && retryHalt) { clearRetryHalt(); scheduleRetryUnsent(0); }
       updateSyncStatus();
       emit("unsent", { remaining: unsentCount() });
-      return { ok: unsentCount() === 0, retried: retried, remaining: unsentCount() };
+      return { ok: ok, remaining: unsentCount() };
+    });
+  }
+  /* v1.0.18: ব্যাচে ব্যাচে (২৫টি) idle-তে পাঠানো; permission-denied
+   * হলে অটো-রিট্রাই থামে (নিয়ম আপডেট দরকার) — ম্যানুয়াল "আবার পাঠান"
+   * বা ৬ ঘণ্টা পর আবার চেষ্টা। অন্য ব্যর্থতায় exponential backoff। */
+  var RETRY_BATCH = 25;
+  function retryUnsent(opts) {
+    opts = opts || {};
+    if (!col || !unsentCount()) return Promise.resolve({ ok: true, retried: 0, remaining: unsentCount() });
+    if (unsentRetrying) return retryPromise || Promise.resolve({ ok: false, retried: 0, remaining: unsentCount(), busy: true });
+    if (opts.manual) clearRetryHalt();
+    else if (retryHalted()) return Promise.resolve({ ok: false, retried: 0, remaining: unsentCount(), halted: true });
+    unsentRetrying = true;
+    unsentPersistDeferred = true;
+    setSyncBusy(true);
+    var retried = 0, denied = false, firstErr = null;
+    var batchCtx = { onError: function (e) {
+      if (e && e.code === "permission-denied") denied = true;
+      if (!firstErr) firstErr = e;
+    } };
+    function runBatch() {
+      var entries = unsentList().slice(0, RETRY_BATCH);
+      if (!entries.length) return Promise.resolve();
+      return entries.reduce(function (p, en) {
+        return p.then(function () { retried++; return retryOneUnsent(en, batchCtx); }).then(function () {
+          if (retried % 5 === 0) flushUnsentPersist(); /* মাঝপথে বন্ধ হলেও অগ্রগতি থাকে */
+        });
+      }, Promise.resolve()).then(function () {
+        flushUnsentPersist();
+        emit("unsent", { remaining: unsentCount() });
+        if (denied) return; /* ব্যাচেই অনুমতি আটকেছে — আর এগোনো নয় */
+        if (unsentCount() > 0) return yieldIdle().then(runBatch);
+      });
+    }
+    retryPromise = runBatch().then(function () {
+      unsentRetrying = false; unsentPersistDeferred = false; flushUnsentPersist();
+      setSyncBusy(false);
+      var remaining = unsentCount();
+      if (denied && remaining > 0) {
+        setRetryHalt("permission-denied");
+        if (firstErr) emitError(firstErr, { type: "permission-denied", msg: "এই কাজের অনুমতি নেই। সার্ভার আটকে দিয়েছে।" });
+      } else if (remaining > 0) {
+        retryFailRounds++;
+        scheduleRetryUnsent(Math.min(60000, Math.pow(2, retryFailRounds) * 2000));
+      } else retryFailRounds = 0;
+      updateSyncStatus();
+      emit("unsent", { remaining: remaining });
+      return { ok: remaining === 0, retried: retried, remaining: remaining, halted: denied && remaining > 0 };
     }).catch(function () {
-      unsentRetrying = false;
+      unsentRetrying = false; unsentPersistDeferred = false; flushUnsentPersist();
+      setSyncBusy(false);
       updateSyncStatus();
       return { ok: false, retried: retried, remaining: unsentCount() };
     });
+    return retryPromise;
+  }
+  function scheduleRetryUnsent(delayMs) {
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    retryTimer = setTimeout(function () { retryTimer = null; idle(function () { retryUnsent(); }); }, delayMs || 0);
   }
   function put(kind, record) {
     if (kind === "settings") { D.settings = record; save(); return cput("settings").then(function () { emit("put", { k: kind }); return record; }); }
@@ -276,7 +592,7 @@
       id: H.uid(), ts: new Date().toISOString(), by: currentUserName(),
       byId: (currentUser() && currentUser().id) || "",
       k: detail.k || "", ent: detail.ent || H.ENT[detail.k] || detail.k || "",
-      ref: detail.ref || "", act: action, branchId: detail.branchId || activeBranch()
+      ref: detail.ref || "", act: action, branchId: detail.branchId !== undefined ? detail.branchId : activeBranch() /* v1.0.17 (#3): "" = সাধারণ, প্রধান শাখা নয় */
     };
     if (detail.ch) entry.ch = detail.ch;
     if (detail.snap) entry.snap = detail.snap;
@@ -285,16 +601,19 @@
     lsave();
     return cput("l", entry).then(function () { emit("history", entry); return entry; });
   }
+  /* v1.0.17 (#3): সাধারণ (শাখাহীন) রেকর্ডের ইতিহাসে branchId "" থাকে —
+   * প্রধান শাখা ধরা হয় না, তাই সীমাবদ্ধ সদস্যের ইতিহাসে অঙ্ক আসে না। */
+  function histBranchId(record) { return record && record.branchId === "" ? "" : H.branchOf(record); }
   function logEdit(k, before, after) {
     var ch = H.diffSnap(D, k, before, after);
     if (!ch.length) return Promise.resolve(null);
-    return logHistory("এডিট", { k: k, ref: H.refOf(k, after), ch: ch, branchId: H.branchOf(after) });
+    return logHistory("এডিট", { k: k, ref: H.refOf(k, after), ch: ch, branchId: histBranchId(after) });
   }
   function logDel(k, record) {
-    return logHistory("মোছা", { k: k, ref: H.refOf(k, record), snap: Object.entries(H.snapOf(D, k, record)), branchId: H.branchOf(record) });
+    return logHistory("মোছা", { k: k, ref: H.refOf(k, record), snap: Object.entries(H.snapOf(D, k, record)), branchId: histBranchId(record) });
   }
   function logCreate(k, record) {
-    return logHistory("তৈরি", { k: k, ref: H.refOf(k, record), snap: Object.entries(H.snapOf(D, k, record)), branchId: H.branchOf(record) });
+    return logHistory("তৈরি", { k: k, ref: H.refOf(k, record), snap: Object.entries(H.snapOf(D, k, record)), branchId: histBranchId(record) });
   }
   function logRaw(ent, ref, act, ch) { return logHistory(act, { k: "", ent: ent, ref: ref, ch: ch }); }
   function history() {
@@ -308,6 +627,23 @@
   function del(kind, id, opts) {
     opts = opts || {};
     var record = (D[kind] || []).find(function (x) { return x.id === id; });
+    /* v1.0.16 (#1): অন্য শাখার রেকর্ড মোছা যাবে না।
+     * v1.0.17 (#1/#2/#3): ঋণ-বিনিয়োগ (n)/সম্পদ (x)সহ সব শাখা-রেকর্ডে
+     * একই বাধা (branchId না থাকলে প্রধান শাখা); সাধারণ খরচ/লেনদেন ("")
+     * ও শাখা-বসানো-হয়নি ওয়েব অর্ডার সীমাবদ্ধ সদস্য মুছতে পারবেন না। */
+    if (record && kind !== "k" && kind !== "branches" && kind !== "employees" && kind !== "parties") {
+      var branchKinds = ["s", "p", "r", "e", "t", "a", "f", "n", "x", "quotations", "challans", "purchaseOrders", "stockCounts", "cheques", "payroll", "khata", "dsettle"];
+      var recBranch;
+      if (kind === "transfers") recBranch = record.fromBranch || H.MAIN_BRANCH;
+      else if (kind === "webOrders") recBranch = record.branchId ? record.branchId : "__unassigned__";
+      else if (record.branchId === "") recBranch = "__common__";
+      else if (record.branchId !== undefined) recBranch = record.branchId;
+      else if (branchKinds.indexOf(kind) >= 0) recBranch = H.branchOf(record);
+      else recBranch = null;
+      if (recBranch && !canBranch(recBranch)) {
+        return Promise.resolve({ ok: false, code: "branch-denied", error: "এই রেকর্ড অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।" });
+      }
+    }
     /* v1.0.5 (#14b): কর্মী মুছলে তার সংযুক্ত অ্যাক্সেসও বন্ধ হবে
      * (সদস্য ডক মোছা হয় না — enabled=false, ইতিহাস/ডাটা থাকে)। */
     var linkedMember = kind === "employees" ? memberForEmployee(id) : null;
@@ -326,6 +662,7 @@
         });
       }
       emit("del", { k: kind, id: id });
+      var sf = storageFail(); if (sf) return sf;
       return result;
     });
   }
@@ -485,11 +822,21 @@
     });
     return saveSettings();
   }
+  /* v1.0.12: বর্তমান ব্যবহারকারীর অনুমোদিত শাখা (null = সব শাখা) */
+  function allowedBranchIds() { return H.allowedBranches(D, currentUser()); }
   function activeBranch() {
     var id = sget("hisab-branch") || H.primaryBranchId(D);
-    return H.branchesOf(D).some(function (b) { return b.id === id; }) ? id : H.primaryBranchId(D);
+    if (!H.branchesOf(D).some(function (b) { return b.id === id; })) id = H.primaryBranchId(D);
+    /* সীমাবদ্ধ সদস্য: সংরক্ষিত শাখা অনুমোদিত না হলে প্রথম অনুমোদিত শাখা */
+    var allowed = allowedBranchIds();
+    if (allowed && allowed.indexOf(id) < 0) id = allowed[0];
+    return id;
   }
-  function setBranch(id) { sset("hisab-branch", id || H.MAIN_BRANCH); emit("branch", { id: activeBranch() }); }
+  function setBranch(id) {
+    var allowed = allowedBranchIds();
+    if (allowed && allowed.indexOf(id) < 0) return;
+    sset("hisab-branch", id || H.MAIN_BRANCH); emit("branch", { id: activeBranch() });
+  }
 
   /* ======================================================================
    * উচ্চ-স্তরের অপারেশন (validate → engine → sync → history)
@@ -499,6 +846,25 @@
   function validateOrFail(entry) {
     var v = H.validateEntry(D, entry, { user: currentUser() });
     return v.ok ? v : fail(v);
+  }
+  /* v1.0.16 (#1): অন্য শাখার রেকর্ডে কাজের বাধা (স্টোর স্তর) */
+  function branchDeny(rec) {
+    if (!rec) return null;
+    if (canBranch(H.branchOf(rec))) return null;
+    return { ok: false, errors: [{ code: "branch-denied", msg: "এই বিল অন্য শাখার (" + H.branchName(D, H.branchOf(rec)) + ") — এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] };
+  }
+  /* v1.0.17 (#1): বিল-ছাড়া রেকর্ডের (ঋণ/সম্পদ/ওয়েব অর্ডার) শাখা-বাধা */
+  function branchDenyMsg(branchId, msg) {
+    if (canBranch(branchId)) return null;
+    return { ok: false, errors: [{ code: "branch-denied", msg: msg }], warnings: [] };
+  }
+  /* v1.0.16 (#6/#7/#11): নিশ্চিতকরণ-লাগা সতর্কতা থাকলে সেভ থামে —
+   * UI নিশ্চিত করে আবার পাঠালে তবেই সেভ হয়। */
+  var CONFIRM_FLAGS = { "discount-full": "confirmFullDiscount", "backdated-sale": "confirmBackdated", "duplicate-payroll": "confirmDuplicatePayroll" };
+  function confirmNeeded(v, input) {
+    var w = (v.warnings || []).find(function (x) { return x.needsConfirm && CONFIRM_FLAGS[x.confirmCode] && !(input && input[CONFIRM_FLAGS[x.confirmCode]]); });
+    if (!w) return null;
+    return { ok: false, needsConfirm: true, confirmCode: w.confirmCode, msg: w.msg, existing: w.existing || null, errors: [], warnings: v.warnings };
   }
   /* v1.0.7: একই মোবাইলে অন্য নামে পক্ষ তৈরি আটকানো — মোবাইল আগের পক্ষের সঙ্গে
    * মিললে (নাম আলাদা) হিসাব আগের পক্ষেই যোগ হয় (বকেয়া দুই লেজারে ভাগ হয় না);
@@ -522,52 +888,60 @@
   }
   function withPartyWarning(warnings, warn) { return warn ? (warnings || []).concat([warn]) : (warnings || []); }
   function addPurchase(input) {
+    if (!input.branchId) input = Object.assign({}, input, { branchId: activeBranch() });
     var dupEx = dupMobileReuse("p", input.who, input.ph, input.forceParty);
     if (dupEx) input = Object.assign({}, input, { who: dupEx.name });
     var v = validateOrFail(Object.assign({ kind: "p" }, input));
     if (!v.ok) return Promise.resolve(v);
-    var built = H.buildPurchase(D, input, { code: myCode() });
+    var cn = confirmNeeded(v, input); if (cn) return Promise.resolve(cn);
+    var built = H.buildPurchase(D, input, { code: myCode(), byId: (currentUser() && currentUser().id) || "", by: currentUserName() });
     return syncRecords([{ k: "p", record: built.invoice }].concat(built.txs.map(function (t) { return { k: "t", record: t }; })))
       .then(function () { return logCreate("p", built.invoice); })
-      .then(function () { emit("change", { op: "addPurchase" }); return { ok: true, warnings: withPartyWarning(v.warnings, dupEx ? dupMobileWarning("p", dupEx) : null), partyReused: dupEx || undefined, invoice: built.invoice, txs: built.txs }; });
+      .then(function () { emit("change", { op: "addPurchase" }); return storageFail() || { ok: true, warnings: withPartyWarning(v.warnings, dupEx ? dupMobileWarning("p", dupEx) : null), partyReused: dupEx || undefined, invoice: built.invoice, txs: built.txs }; });
   }
   function editPurchase(id, input) {
     var o = (D.p || []).find(function (x) { return x.id === id; });
     if (!o) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ইনভয়েজ পাওয়া যায়নি।" }], warnings: [] });
+    var bd = branchDeny(o); if (bd) return Promise.resolve(bd);
     var v = validateOrFail(Object.assign({ kind: "p", editingId: id }, input));
     if (!v.ok) return Promise.resolve(v);
+    var cn = confirmNeeded(v, input); if (cn) return Promise.resolve(cn);
     var before = H.clone(o);
     var items = H.cleanItems(input.items, D), costs = H.cleanCosts(input.costs);
     var dupExP = dupMobileReuse("p", input.who, input.ph, input.forceParty);
     o.d = input.d || o.d; o.who = dupExP ? dupExP.name : H.canon(input.who || "", H.partyNames(D.p)); o.ph = H.nm(input.ph || ""); o.ad = H.nm(input.ad || "");
     o.items = items; o.costs = costs;
-    o.dc = input.dc != null ? H.num(input.dc) : H.invoiceDiscount(input.dv, input.du === "%", H.tv(o));
+    o.dc = H.round2(input.dc != null ? H.num(input.dc) : H.invoiceDiscount(input.dv, input.du === "%", H.tv(o))); /* v1.0.17 (#5) */
     if (input.dueDate !== undefined) o.dueDate = input.dueDate;
     return put("p", o).then(function () { return logEdit("p", before, o); })
       .then(function () { emit("change", { op: "editPurchase" }); return { ok: true, warnings: withPartyWarning(v.warnings, dupExP ? dupMobileWarning("p", dupExP) : null), partyReused: dupExP || undefined, invoice: o }; });
   }
   function addSale(input) {
+    if (!input.branchId) input = Object.assign({}, input, { branchId: activeBranch() });
     var dupEx = dupMobileReuse("s", input.who, input.ph, input.forceParty);
     if (dupEx) input = Object.assign({}, input, { who: dupEx.name });
     var v = validateOrFail(Object.assign({ kind: "s" }, input));
     if (!v.ok) return Promise.resolve(v);
-    var built = H.buildSale(D, input, { code: myCode() }); /* buildSale লাইনে ব্যাচ-বরাদ্দ (ba) বসায় */
+    var cn = confirmNeeded(v, input); if (cn) return Promise.resolve(cn);
+    var built = H.buildSale(D, input, { code: myCode(), byId: (currentUser() && currentUser().id) || "", by: currentUserName() }); /* buildSale লাইনে ব্যাচ-বরাদ্দ (ba) বসায় */
     return syncRecords([{ k: "s", record: built.invoice }].concat(built.txs.map(function (t) { return { k: "t", record: t }; })))
       .then(function () { return logCreate("s", built.invoice); })
-      .then(function () { emit("change", { op: "addSale" }); return { ok: true, warnings: withPartyWarning(v.warnings, dupEx ? dupMobileWarning("s", dupEx) : null), partyReused: dupEx || undefined, invoice: built.invoice, txs: built.txs }; });
+      .then(function () { emit("change", { op: "addSale" }); return storageFail() || { ok: true, warnings: withPartyWarning(v.warnings, dupEx ? dupMobileWarning("s", dupEx) : null), partyReused: dupEx || undefined, invoice: built.invoice, txs: built.txs }; });
   }
   function editSale(id, input) {
     var o = (D.s || []).find(function (x) { return x.id === id; });
     if (!o) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ইনভয়েজ পাওয়া যায়নি।" }], warnings: [] });
+    var bd = branchDeny(o); if (bd) return Promise.resolve(bd);
     var v = validateOrFail(Object.assign({ kind: "s", editingId: id }, input));
     if (!v.ok) return Promise.resolve(v);
+    var cn = confirmNeeded(v, input); if (cn) return Promise.resolve(cn);
     var before = H.clone(o);
     var items = H.cleanItems(input.items, D), costs = H.cleanCosts(input.costs);
     var dupExS = dupMobileReuse("s", input.who, input.ph, input.forceParty);
     o.d = input.d || o.d; o.who = dupExS ? dupExS.name : H.canon(input.who || "", H.partyNames(D.s)); o.ph = H.nm(input.ph || ""); o.ad = H.nm(input.ad || "");
     o.items = items; o.costs = costs;
-    o.dc = input.dc != null ? H.num(input.dc) : H.invoiceDiscount(input.dv, input.du === "%", H.tv(o));
-    if (input.dlv !== undefined) { if (H.num(input.dlv) > 0) o.dlv = H.num(input.dlv); else delete o.dlv; }
+    o.dc = H.round2(input.dc != null ? H.num(input.dc) : H.invoiceDiscount(input.dv, input.du === "%", H.tv(o))); /* v1.0.17 (#5) */
+    if (input.dlv !== undefined) { if (H.num(input.dlv) > 0) o.dlv = H.round2(H.num(input.dlv)); else delete o.dlv; }
     if (input.dueDate !== undefined) o.dueDate = input.dueDate;
     /* v1.0.10: ডেলিভারির ধরন (বাধ্যতামূলক — validateEntry যাচাই করেছে) */
     H.applyDeliveryToSale(D, o, input);
@@ -582,6 +956,7 @@
   function addReturn(k, invoiceId, input) {
     var inv = (k === "s" ? D.s : D.p).find(function (x) { return x.id === invoiceId; });
     if (!inv) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ইনভয়েজ পাওয়া যায়নি।" }], warnings: [] });
+    var bd = branchDeny(inv); if (bd) return Promise.resolve(bd);
     var v = validateOrFail({ kind: "r", refKind: k, ref: invoiceId, invoice: inv, d: input.d, items: input.items });
     if (!v.ok) return Promise.resolve(v);
     var built = H.buildReturn(D, k, inv, input, { code: myCode() });
@@ -597,6 +972,7 @@
     if (!r) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "রিটার্ন পাওয়া যায়নি।" }], warnings: [] });
     var inv = (r.k === "s" ? D.s : D.p).find(function (x) { return x.id === r.ref; });
     if (!inv) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "মূল ইনভয়েজ পাওয়া যায়নি।" }], warnings: [] });
+    var bd = branchDeny(inv); if (bd) return Promise.resolve(bd);
     var v = validateOrFail({ kind: "r", refKind: r.k, ref: r.ref, invoice: inv, d: input.d || r.d, items: input.items, editingId: id });
     if (!v.ok) return Promise.resolve(v);
     var built = H.buildReturn(D, r.k, inv, Object.assign({}, input, { editingReturn: r }), { code: myCode() });
@@ -607,13 +983,45 @@
   function addPayment(k, invoiceId, input) {
     var inv = (k === "s" ? D.s : D.p).find(function (x) { return x.id === invoiceId; });
     if (!inv) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ইনভয়েজ পাওয়া যায়নি।" }], warnings: [] });
+    var bd = branchDeny(inv); if (bd) return Promise.resolve(bd);
     if (input.d && H.isMonthLocked(D, input.d)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: H.monthOf(input.d) + " মাস লক করা আছে।" }], warnings: [] });
     var built = H.buildPayment(D, k, inv, input);
+    /* v1.0.16 (#5): বকেয়ার বেশি টাকা — নিশ্চিতকরণ ছাড়া সেভ নয় */
+    if (built.overpay && !input.confirmOverpay) {
+      return Promise.resolve({
+        ok: false, needsConfirm: true, confirmCode: "overpay", errors: [], warnings: [],
+        due: Math.abs(built.due), entered: built.entered, excess: built.excess,
+        msg: "বকেয়া " + H.fmtMoney(Math.abs(built.due), D.settings) + ", কিন্তু লিখেছেন " + H.fmtMoney(built.entered, D.settings) + " — অতিরিক্ত " + H.fmtMoney(built.excess, D.settings) + "।"
+      });
+    }
     if (!built.tx) return Promise.resolve({ ok: false, errors: [{ code: "bad-amount", msg: "টাকার অঙ্ক দিন।" }], warnings: [] });
-    return put("t", built.tx).then(function () { return logCreate("t", built.tx); })
-      .then(function () { emit("change", { op: "addPayment" }); return { ok: true, warnings: [], tx: built.tx, due: H.dueOfInvoice(D, k, inv) }; });
+    var jobs = [put("t", built.tx)];
+    var advanceEntry = null;
+    /* v1.0.16 (#5): অতিরিক্ত অগ্রিম হিসেবে রাখা — খাতা এন্ট্রিতে পক্ষের
+     * হিসাবে অগ্রিম থাকে, নগদও মেলে (ক্রেতা: পেলাম, সরবরাহকারী: দিলাম)। */
+    if (built.overpay && input.keepAdvance && built.excess > 0) {
+      var adv = H.buildKhataEntry(D, {
+        k: k, who: inv.who || "", ph: inv.ph || "", dir: k === "s" ? "receive" : "give",
+        a: built.excess, d: input.d || H.todayStr(), m: input.medium || "নগদ",
+        n: "অগ্রিম — বিল " + (inv.no || "") + " এর অতিরিক্ত", branchId: H.branchOf(inv)
+      });
+      advanceEntry = adv.entry;
+      jobs.push(put("khata", adv.entry));
+      if (adv.tx) jobs.push(put("t", adv.tx));
+    }
+    return Promise.all(jobs).then(function () { return logCreate("t", built.tx); })
+      .then(function () {
+        emit("change", { op: "addPayment" });
+        return storageFail() || { ok: true, warnings: [], tx: built.tx, due: H.dueOfInvoice(D, k, inv), excess: built.excess || 0, advance: advanceEntry ? built.excess : 0, advanceEntry: advanceEntry || undefined };
+      });
   }
   function addExpense(input) {
+    /* v1.0.16 (#1): সাধারণ খরচ ("") বা অন্য শাখার খরচ সীমাবদ্ধ সদস্য দিতে পারবেন না।
+     * v1.0.17 (#3): সাধারণ খরচ শুধু মালিক/সব-শাখা সদস্যের (প্রধান-শাখার
+     * সীমাবদ্ধ সদস্যও নয় — canBranch("") প্রধান শাখা ধরে নিত)। */
+    if (input.branchId === undefined) input.branchId = activeBranch();
+    if (input.branchId === "" && allowedBranchIds() !== null) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "সাধারণ খরচ শুধু মালিক/সব-শাখা সদস্য দিতে পারবেন।" }], warnings: [] });
+    if (!canBranch(input.branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     var v = validateOrFail(Object.assign({ kind: "e" }, input));
     if (!v.ok) return Promise.resolve(v);
     var built = H.buildExpense(D, input);
@@ -624,6 +1032,9 @@
   function editExpenseOp(id, input) {
     var e = (D.e || []).find(function (x) { return x.id === id; });
     if (!e) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "খরচ পাওয়া যায়নি।" }], warnings: [] });
+    /* v1.0.17 (#3): সাধারণ খরচ এডিটও শুধু মালিক/সব-শাখা সদস্যের */
+    if ((e.branchId === "" || input.branchId === "") && allowedBranchIds() !== null) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "সাধারণ খরচ শুধু মালিক/সব-শাখা সদস্য বদলাতে পারবেন।" }], warnings: [] });
+    if (!canBranch(e.branchId) || (input.branchId !== undefined && !canBranch(input.branchId))) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই খরচ অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     var v = validateOrFail(Object.assign({ kind: "e", editingId: id }, input));
     if (!v.ok) return Promise.resolve(v);
     var res = H.editExpense(D, e, input);
@@ -635,6 +1046,7 @@
   function editTxOp(id, input) {
     var t = (D.t || []).find(function (x) { return x.id === id; });
     if (!t) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "লেনদেন পাওয়া যায়নি।" }], warnings: [] });
+    if (!canBranch(t.branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই লেনদেন অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     if (!H.txEditable(t)) return Promise.resolve({ ok: false, errors: [{ code: "not-editable", msg: "মূল এন্ট্রি থেকে বদলান।" }], warnings: [] });
     if ((input.d && H.isMonthLocked(D, input.d)) || H.isMonthLocked(D, t.d)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: "লক করা মাসের লেনদেন বদলানো যাবে না।" }], warnings: [] });
     var res = H.editTx(D, t, input);
@@ -643,6 +1055,8 @@
       .then(function () { emit("change", { op: "editTx" }); return { ok: true, warnings: [], tx: t }; });
   }
   function addManualTx(input) {
+    if (input.branchId === undefined) input.branchId = activeBranch();
+    if (!canBranch(input.branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     var built = H.buildManualTx(D, input);
     if (built.error) return Promise.resolve({ ok: false, errors: [{ code: "tx", msg: built.error }], warnings: [] });
     if (input.d && H.isMonthLocked(D, input.d)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: H.monthOf(input.d) + " মাস লক করা আছে।" }], warnings: [] });
@@ -650,6 +1064,8 @@
       .then(function () { emit("change", { op: "addManualTx" }); return { ok: true, warnings: built.warning ? [{ code: "low-balance", msg: built.warning }] : [], txs: built.txs }; });
   }
   function addAdjustment(input) {
+    if (input.branchId === undefined) input.branchId = activeBranch();
+    if (!canBranch(input.branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     var v = validateOrFail(Object.assign({ kind: "a" }, input));
     if (!v.ok) return Promise.resolve(v);
     var a = H.buildAdjustment(D, input);
@@ -677,10 +1093,23 @@
   function saveProduct(input) {
     var n = H.nm(input.n || "");
     if (!n) return Promise.resolve({ ok: false, errors: [{ code: "no-name", msg: "পণ্যের নাম দিন।" }], warnings: [] });
+    /* v1.0.16 (#2): বড় ছবি সেভের আগেই ছোট হয়; পড়া না গেলে স্পষ্ট বার্তা */
+    if (photoTooBig(input.image)) {
+      return maybeDownscale(input.image).then(function (r) {
+        if (!r.ok) return { ok: false, errors: [{ code: "image-unreadable", msg: r.error }], warnings: [] };
+        return saveProductInner(Object.assign({}, input, { image: r.dataUrl }));
+      });
+    }
+    return saveProductInner(input);
+  }
+  function saveProductInner(input) {
+    var n = H.nm(input.n || "");
     var dup = (D.k || []).find(function (x) { return H.nk(x.n) === H.nk(n) && x.id !== input.id; });
     if (dup && !input.id) return Promise.resolve({ ok: false, errors: [{ code: "duplicate", msg: "এই পণ্য আগে থেকেই আছে: " + dup.n }], warnings: [] });
     var fields = {
       unit: H.nm(input.unit || ""), sp: H.num(input.sp), min: H.num(input.min),
+      /* v1.0.13: শাখাভিত্তিক বিক্রয়মূল্য (খালি = সাধারণ দাম) */
+      branchPrices: (function () { var o = {}; var bp = input.branchPrices || {}; Object.keys(bp).forEach(function (k) { var v = H.num(bp[k]); if (v > 0) o[k] = v; }); return o; })(),
       barcode: H.nm(input.barcode || ""), image: input.image || "", expiryDate: input.expiryDate || "",
       batch: H.nm(input.batch || ""), batches: input.batches || [], altUnit: H.nm(input.altUnit || ""), conversion: H.num(input.conversion),
       batchSplits: Array.isArray(input.batchSplits) ? input.batchSplits : null
@@ -695,6 +1124,12 @@
       autoBarcode = H.genBarcode(D);
       if (autoBarcode) fields.barcode = autoBarcode;
     }
+    /* v1.0.16 (#10): একই বারকোড দুই পণ্যে নয় */
+    var bcOwner = H.barcodeOwner ? H.barcodeOwner(D, fields.barcode, input.id || "") : null;
+    if (bcOwner) {
+      return Promise.resolve({ ok: false, errors: [{ code: "duplicate-barcode", msg: "বারকোড " + fields.barcode + " আগেই «" + bcOwner.n + "» পণ্যে আছে — অন্য বারকোড দিন বা স্ক্যান করে ঠিক করুন।" }], warnings: [] });
+    }
+    if (input.archived !== undefined) fields.archived = !!input.archived;
     if (input.id) {
       var q = (D.k || []).find(function (x) { return x.id === input.id; });
       if (!q) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "পণ্য পাওয়া যায়নি।" }], warnings: [] });
@@ -711,13 +1146,22 @@
       jobs.push(put("k", q));
       return Promise.all(jobs).then(function () { return logEdit("k", before, q); })
         .then(function () { return noteBarcodeSerialUsed(autoBarcode); })
-        .then(function () { emit("change", { op: "saveProduct" }); return { ok: true, warnings: [], product: q, autoBarcode: autoBarcode }; });
+        .then(function () { emit("change", { op: "saveProduct" }); return storageFail() || { ok: true, warnings: storageUsage().pct >= 0.8 ? [{ code: "storage-near-full", msg: "স্টোরেজ প্রায় ভরে গেছে — ব্যাকআপ নিয়ে অপ্রয়োজনীয় ছবি কমান।" }] : [], product: q, autoBarcode: autoBarcode }; });
     }
     if (fields.batchSplits == null) fields.batchSplits = [];
     var rec = Object.assign({ id: H.uid(), n: H.canon(n, H.prodNames(D)) }, fields);
     return put("k", rec).then(function () { return logCreate("k", rec); })
       .then(function () { return noteBarcodeSerialUsed(autoBarcode); })
-      .then(function () { emit("change", { op: "saveProduct" }); return { ok: true, warnings: [], product: rec, autoBarcode: autoBarcode }; });
+      .then(function () { emit("change", { op: "saveProduct" }); return storageFail() || { ok: true, warnings: storageUsage().pct >= 0.8 ? [{ code: "storage-near-full", msg: "স্টোরেজ প্রায় ভরে গেছে — ব্যাকআপ নিয়ে অপ্রয়োজনীয় ছবি কমান।" }] : [], product: rec, autoBarcode: autoBarcode }; });
+  }
+  /* v1.0.16 (#9): পণ্য লুকানো/ফেরানো — ইতিহাস ও স্টক রিপোর্ট অপরিবর্তিত */
+  function archiveProduct(id, archived) {
+    var p = (D.k || []).find(function (x) { return x.id === id; });
+    if (!p) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "পণ্য পাওয়া যায়নি।" }], warnings: [] });
+    var before = H.clone(p);
+    p.archived = archived !== false;
+    return put("k", p).then(function () { return logEdit("k", before, p); })
+      .then(function () { emit("change", { op: "archiveProduct" }); return storageFail() || { ok: true, warnings: [], product: p }; });
   }
   /* v1.0.7: পুরনো 880 বারকোড এক চাপে 894-এ বদল (ক্রমিক একই, চেক অঙ্ক নতুন)।
    * ফেরত: {ok, count, list:[{id, oldCode, newCode}]} */
@@ -793,13 +1237,16 @@
     var plan;
     try { plan = H.planBarcodeRepairs(D); } catch (e) { return Promise.reject(e); }
     if (!plan.repairs.length) return Promise.resolve({ ok: true, count: 0, list: [], repairs: [], invalidPacket: plan.invalidPacket });
-    var jobs = [];
+    /* v1.0.16 (#3): মেরামতও একবারে সেভ */
+    var changedR = [];
     plan.repairs.forEach(function (it) {
       var p = (D.k || []).find(function (x) { return x.id === it.id; });
       if (!p) return;
       p.barcode = it.newCode;
-      jobs.push(put("k", p));
+      changedR.push(p);
     });
+    lsave();
+    var jobs = changedR.map(function (p) { return cput("k", p, { skipLocalSave: true }); });
     return Promise.all(jobs).then(function () {
       return mergeBarcodeAliases(plan.repairs.map(function (x) { return { oldCode: x.oldCode, id: x.id }; }));
     }).then(function () {
@@ -835,6 +1282,9 @@
    * প্রাপ্তি বিলের প্রাপ্তি লেনদেন হিসেবে বসে — ক্রেতার বকেয়া কমে,
    * ক্যাশ/ব্যাংক বাড়ে; D.dsettle-এ ইতিহাস থাকে। */
   function addDeliverySettlement(input) {
+    /* v1.0.16 (#1): অন্য শাখার বিলের ডেলিভারি প্রাপ্তি নেওয়া যাবে না */
+    var _sale = (D.s || []).find(function (x) { return x.id === (input && input.saleId); });
+    if (_sale) { var _bd = branchDeny(_sale); if (_bd) return Promise.resolve(_bd); }
     input = input || {};
     if (input.d && H.isMonthLocked(D, input.d)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: H.monthOf(input.d) + " মাস লক করা আছে।" }], warnings: [] });
     var built = H.buildDeliverySettlement(D, input);
@@ -859,13 +1309,17 @@
   function assignMissingBarcodes(ids) {
     var list = H.planBulkBarcodes(D, ids);
     if (!list.length) return Promise.resolve({ ok: true, count: 0, list: [] });
-    var jobs = [];
+    /* v1.0.16 (#3): সব বারকোড একবারে বসিয়ে একবারই লোকাল সেভ —
+     * আগে প্রতি পণ্যে পুরো ডাটা সেভ হতো বলে অ্যাপ খুলতে দেরি হতো। */
+    var changed = [];
     list.forEach(function (it) {
       var p = (D.k || []).find(function (x) { return x.id === it.id; });
       if (!p || H.normBarcode(p.barcode || "")) return;
       p.barcode = it.newCode;
-      jobs.push(put("k", p));
+      changed.push(p);
     });
+    lsave();
+    var jobs = changed.map(function (p) { return cput("k", p, { skipLocalSave: true }); });
     return Promise.all(jobs).then(function () {
       return logRaw("পণ্য", "বারকোড", "এডিট", [["নতুন 894 বারকোড", "", String(list.length) + "টি পণ্য"]]);
     }).then(function () { return noteMaxBarcodeSerial(list.map(function (x) { return x.newCode; })); })
@@ -938,9 +1392,18 @@
       .then(function () { emit("change", { op: "renameHead" }); return { ok: true, warnings: [], target: ren.target }; });
   }
   function saveFixed(input) {
+    /* v1.0.17 (#3): স্থায়ী খরচেও শাখা-বাধা — অন্য শাখার/সাধারণ স্থায়ী
+     * খরচ সীমাবদ্ধ সদস্য বানাতে/বদলাতে পারবেন না। */
+    var existingFx = input.id ? (D.f || []).find(function (x) { return x.id === input.id; }) : null;
+    if (input.id && !existingFx) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "স্থায়ী খরচ পাওয়া যায়নি।" }], warnings: [] });
+    if (existingFx && ((existingFx.branchId === "" && allowedBranchIds() !== null) || (existingFx.branchId && !canBranch(existingFx.branchId)))) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই স্থায়ী খরচ অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    var fxBranch = input.branchId == null ? activeBranch() : input.branchId;
+    if (fxBranch === "" && allowedBranchIds() !== null) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "সাধারণ খরচ শুধু মালিক/সব-শাখা সদস্য দিতে পারবেন।" }], warnings: [] });
+    if (fxBranch && !canBranch(fxBranch)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     var v = validateOrFail(Object.assign({ kind: "f", editingId: input.id }, input));
     if (!v.ok) return Promise.resolve(v);
-    var fields = { c: input.c, a: H.num(input.a), day: Math.min(31, Math.max(1, H.num(input.day) || 1)), m: H.mediumKey(D, input.m || "নগদ"), n: H.nm(input.n || ""), auto: !!input.auto, branchId: input.branchId || activeBranch() };
+    /* v1.0.13: branchId "" = শাখা বাছা নেই (সাধারণ খরচ — শুধু মিলিয়ে দৃশ্যে) */
+    var fields = { c: input.c, a: H.round2(H.num(input.a)), day: Math.min(31, Math.max(1, H.num(input.day) || 1)), m: H.mediumKey(D, input.m || "নগদ"), n: H.nm(input.n || ""), auto: !!input.auto, branchId: input.branchId == null ? activeBranch() : input.branchId };
     if (input.id) {
       var t = (D.f || []).find(function (x) { return x.id === input.id; });
       if (!t) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "স্থায়ী খরচ পাওয়া যায়নি।" }], warnings: [] });
@@ -958,6 +1421,8 @@
     input = input || {};
     var fx = (D.f || []).find(function (x) { return x.id === fxId; });
     if (!fx) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "স্থায়ী খরচ পাওয়া যায়নি।" }], warnings: [] });
+    /* v1.0.17 (#3): অন্য শাখার/সাধারণ স্থায়ী খরচ সীমাবদ্ধ সদস্য দিতে পারবেন না */
+    if ((fx.branchId === "" && allowedBranchIds() !== null) || (fx.branchId && !canBranch(fx.branchId))) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই স্থায়ী খরচ অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     var due = H.dueDate(fx, mon), today = H.todayStr();
     var date = input.d || (due <= today ? due : today);
     if (H.isMonthLocked(D, date)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: H.monthOf(date) + " মাস লক করা আছে।" }], warnings: [] });
@@ -977,6 +1442,14 @@
     return Promise.all(jobs).then(function () { if (created.length) emit("change", { op: "runAuto" }); return created; });
   }
   function saveFund(input) {
+    /* v1.0.17 (#1): ঋণ-বিনিয়োগে স্টোর-স্তরের শাখা-বাধা — অন্য শাখার
+     * এন্ট্রি এডিট/নতুন এন্ট্রি অন্য শাখায় সীমাবদ্ধ সদস্য পারবেন না;
+     * এডিটে শাখা নীরবে বদলায়ও না (input.branchId না দিলে আগের শাখা)। */
+    var existingFund = input.id ? (D.n || []).find(function (x) { return x.id === input.id; }) : null;
+    if (input.id && !existingFund) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "এন্ট্রি পাওয়া যায়নি।" }], warnings: [] });
+    if (existingFund) { var bdF = branchDenyMsg(H.branchOf(existingFund), "এই ঋণ-বিনিয়োগের এন্ট্রি অন্য শাখার (" + H.branchName(D, H.branchOf(existingFund)) + ") — এই শাখায় কাজের অনুমতি নেই।"); if (bdF) return Promise.resolve(bdF); }
+    var fundBranch = input.branchId || (existingFund ? H.branchOf(existingFund) : activeBranch());
+    var bdF2 = branchDenyMsg(fundBranch, "এই শাখায় কাজের অনুমতি নেই।"); if (bdF2) return Promise.resolve(bdF2);
     var v = validateOrFail(Object.assign({ kind: "n", editingId: input.id }, input));
     if (!v.ok) return Promise.resolve(v);
     var pt = input.pt || "";
@@ -997,7 +1470,7 @@
       pt = u.id;
     }
     var rep = String(input.ty || "").endsWith("r");
-    var fields = { d: input.d || H.todayStr(), pt: pt, ty: input.ty, m: H.mediumKey(D, input.m || "নগদ"), a: H.num(input.a), int: rep ? H.num(input.int) : 0, n: H.nm(input.n || ""), branchId: input.branchId || activeBranch() };
+    var fields = { d: input.d || H.todayStr(), pt: pt, ty: input.ty, m: H.mediumKey(D, input.m || "নগদ"), a: H.round2(H.num(input.a)), int: rep ? H.round2(H.num(input.int)) : 0, n: H.nm(input.n || ""), branchId: fundBranch };
     if (input.inst !== undefined) fields.inst = input.inst;
     var f, before = null;
     if (input.id) {
@@ -1020,10 +1493,16 @@
       .then(function () { emit("change", { op: "saveFund" }); return { ok: true, warnings: withPartyWarning(v.warnings, fundDupWarn), fund: f }; });
   }
   function saveAsset(input) {
+    /* v1.0.17 (#1): স্থায়ী সম্পদে স্টোর-স্তরের শাখা-বাধা (saveFund-এর মতো) */
+    var existingAsset = input.id ? (D.x || []).find(function (x) { return x.id === input.id; }) : null;
+    if (input.id && !existingAsset) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "সম্পদ পাওয়া যায়নি।" }], warnings: [] });
+    if (existingAsset) { var bdA = branchDenyMsg(H.branchOf(existingAsset), "এই সম্পদ অন্য শাখার (" + H.branchName(D, H.branchOf(existingAsset)) + ") — এই শাখায় কাজের অনুমতি নেই।"); if (bdA) return Promise.resolve(bdA); }
+    var assetBranch = input.branchId || (existingAsset ? H.branchOf(existingAsset) : activeBranch());
+    var bdA2 = branchDenyMsg(assetBranch, "এই শাখায় কাজের অনুমতি নেই।"); if (bdA2) return Promise.resolve(bdA2);
     var v = validateOrFail(Object.assign({ kind: "x", editingId: input.id }, input));
     if (!v.ok) return Promise.resolve(v);
-    var cost = H.num(input.cost);
-    var fields = { n: H.nm(input.n || ""), d: input.d || H.todayStr(), cost: cost, life: H.num(input.life), salv: Math.min(cost, H.num(input.salv) || 0), m: H.mediumKey(D, input.m || "নগদ"), note: H.nm(input.note || ""), branchId: input.branchId || activeBranch() };
+    var cost = H.round2(H.num(input.cost));
+    var fields = { n: H.nm(input.n || ""), d: input.d || H.todayStr(), cost: cost, life: H.num(input.life), salv: Math.min(cost, H.round2(H.num(input.salv) || 0)), m: H.mediumKey(D, input.m || "নগদ"), note: H.nm(input.note || ""), branchId: assetBranch };
     var a, before = null;
     if (input.id) {
       a = (D.x || []).find(function (x) { return x.id === input.id; });
@@ -1046,12 +1525,14 @@
     input = input || {};
     var a = (D.x || []).find(function (x) { return x.id === id; });
     if (!a) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "সম্পদ পাওয়া যায়নি।" }], warnings: [] });
+    /* v1.0.17 (#1): অন্য শাখার সম্পদ বিক্রি/বাতিল/চালু করা যাবে না */
+    var bdD = branchDenyMsg(H.branchOf(a), "এই সম্পদ অন্য শাখার (" + H.branchName(D, H.branchOf(a)) + ") — এই শাখায় কাজের অনুমতি নেই।"); if (bdD) return Promise.resolve(bdD);
     var before = H.clone(a);
     if (mode === "sold") {
       var ed = input.ed || H.todayStr();
       if (ed < a.d) return Promise.resolve({ ok: false, errors: [{ code: "bad-date", msg: "বিক্রির তারিখ কেনার আগে হতে পারে না।" }], warnings: [] });
       if (H.isMonthLocked(D, ed)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: H.monthOf(ed) + " মাস লক করা আছে।" }], warnings: [] });
-      a.st = "sold"; a.ed = ed; a.sp = H.num(input.sp); a.sm = H.mediumKey(D, input.sm || a.m);
+      a.st = "sold"; a.ed = ed; a.sp = H.round2(H.num(input.sp)); a.sm = H.mediumKey(D, input.sm || a.m);
     } else if (mode === "off") {
       var ed2 = input.ed || H.todayStr();
       if (ed2 < a.d) return Promise.resolve({ ok: false, errors: [{ code: "bad-date", msg: "বাতিলের তারিখ কেনার আগে হতে পারে না।" }], warnings: [] });
@@ -1086,16 +1567,101 @@
   function addTransfer(input) {
     var v = validateOrFail(Object.assign({ kind: "transfer", transferKind: input.kind || "product" }, input));
     if (!v.ok) return Promise.resolve(v);
-    var built = H.buildTransfer(D, input, { code: myCode() });
+    /* v1.0.13: সীমার বেশি টাকা পাঠালে মালিকের অনুমোদন লাগবে (মালিক নিজে পাঠালে নয়) */
+    var threshold = H.num((D.settings || {}).transferApprovalThreshold);
+    var requireApproval = (input.kind === "money") && threshold > 0 && H.num(input.amount) > threshold && !isOwner();
+    var built = H.buildTransfer(D, input, { code: myCode(), requireApproval: requireApproval, by: currentUserName() });
     return syncRecords([{ k: "transfers", record: built.transfer }].concat(built.txs.map(function (t) { return { k: "t", record: t }; })))
       .then(function () { return logCreate("transfers", built.transfer); })
-      .then(function () { emit("change", { op: "addTransfer" }); return { ok: true, warnings: v.warnings, transfer: built.transfer, txs: built.txs }; });
+      .then(function () { emit("change", { op: "addTransfer" }); return { ok: true, warnings: v.warnings, transfer: built.transfer, txs: built.txs, pendingApproval: requireApproval }; });
   }
-  function receiveTransfer(id, date) {
+  function canApproveTransfer() { return isOwner() || flag("cfg"); }
+  function approveTransfer(id) {
     var tr = (D.transfers || []).find(function (x) { return x.id === id; });
     if (!tr) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "পাঠানোর রেকর্ড পাওয়া যায়নি।" }], warnings: [] });
-    tr.status = "received"; tr.receivedDate = date || H.todayStr();
-    return put("transfers", tr).then(function () { emit("change", { op: "receiveTransfer" }); return { ok: true, warnings: [], transfer: tr }; });
+    if (!canApproveTransfer()) return Promise.resolve({ ok: false, errors: [{ code: "no-permission", msg: "অনুমোদন দেওয়ার অধিকার নেই।" }], warnings: [] });
+    if (tr.status !== "pending-approval") return Promise.resolve({ ok: false, errors: [{ code: "not-pending", msg: "এই পাঠানো অনুমোদনের অপেক্ষায় নেই।" }], warnings: [] });
+    var txs = H.executeMoneyTransfer(D, tr);
+    tr.status = "received"; tr.receivedDate = H.todayStr(); tr.approvedBy = currentUserName();
+    return syncRecords([{ k: "transfers", record: tr }].concat(txs.map(function (t) { return { k: "t", record: t }; })))
+      .then(function () { return logHistory("অনুমোদন", { k: "transfers", ent: "শাখায় পাঠানো", ref: tr.no, ch: [["অবস্থা", "অনুমোদনের অপেক্ষায়", "অনুমোদিত"]] }); })
+      .then(function () { emit("change", { op: "approveTransfer" }); return { ok: true, warnings: [], transfer: tr, txs: txs }; });
+  }
+  function rejectTransfer(id) {
+    var tr = (D.transfers || []).find(function (x) { return x.id === id; });
+    if (!tr) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "পাঠানোর রেকর্ড পাওয়া যায়নি।" }], warnings: [] });
+    if (!canApproveTransfer()) return Promise.resolve({ ok: false, errors: [{ code: "no-permission", msg: "অনুমোদন দেওয়ার অধিকার নেই।" }], warnings: [] });
+    if (tr.status !== "pending-approval") return Promise.resolve({ ok: false, errors: [{ code: "not-pending", msg: "এই পাঠানো অনুমোদনের অপেক্ষায় নেই।" }], warnings: [] });
+    tr.status = "rejected"; tr.rejectedBy = currentUserName();
+    return put("transfers", tr)
+      .then(function () { return logHistory("বাতিল", { k: "transfers", ent: "শাখায় পাঠানো", ref: tr.no, ch: [["অবস্থা", "অনুমোদনের অপেক্ষায়", "বাতিল"]] }); })
+      .then(function () { emit("change", { op: "rejectTransfer" }); return { ok: true, warnings: [], transfer: tr }; });
+  }
+  /* v1.0.13: দিনের ক্যাশ মেলানো — প্রত্যাশিত বনাম গোনা নগদ; পার্থক্য নিজে থেকে
+   * ক্যাশ বদলায় না, মালিক চাইলে সমন্বয় এন্ট্রি দেন। */
+  function addCashClosing(input) {
+    input = input || {};
+    var branchId = input.branchId || activeBranch();
+    var d = input.d || H.todayStr();
+    if (H.isMonthLocked(D, d)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: H.monthOf(d) + " মাস লক করা আছে।" }], warnings: [] });
+    var exp = H.expectedCash(D, branchId, d);
+    var counted = H.num(input.counted);
+    var rec = {
+      id: input.id || H.uid(), d: d, branchId: branchId, medium: "নগদ",
+      expected: exp.expected, counted: counted, diff: Math.round((counted - exp.expected) * 100) / 100,
+      note: H.nm(input.note || ""), by: currentUserName()
+    };
+    return put("cashClosings", rec)
+      .then(function () { return logCreate("cashClosings", rec); })
+      .then(function () { emit("change", { op: "addCashClosing" }); return { ok: true, warnings: [], closing: rec }; });
+  }
+  function cashClosingAdjustment(id) {
+    var rec = (D.cashClosings || []).find(function (x) { return x.id === id; });
+    if (!rec) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "মেলানোর রেকর্ড পাওয়া যায়নি।" }], warnings: [] });
+    if (!rec.diff) return Promise.resolve({ ok: false, errors: [{ code: "no-diff", msg: "পার্থক্য নেই — সমন্বয় লাগবে না।" }], warnings: [] });
+    if (rec.adjustedTxId) return Promise.resolve({ ok: false, errors: [{ code: "already", msg: "এই মেলানোর সমন্বয় আগেই দেওয়া হয়েছে।" }], warnings: [] });
+    if (H.isMonthLocked(D, rec.d)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: H.monthOf(rec.d) + " মাস লক করা আছে।" }], warnings: [] });
+    var tx = H.buildTx(rec.diff > 0 ? "in" : "out", H.mediumKey(D, "নগদ"), Math.abs(rec.diff), rec.d, "o", rec.id,
+      "ক্যাশ মেলানো সমন্বয় — " + H.branchName(D, rec.branchId) + " (" + rec.d + ")", { branchId: rec.branchId });
+    rec.adjustedTxId = tx.id;
+    return syncRecords([{ k: "t", record: tx }, { k: "cashClosings", record: rec }])
+      .then(function () { return logHistory("যোগ", { k: "cashClosings", ent: "ক্যাশ মেলানো", ref: rec.d, ch: [["সমন্বয়", "", String(rec.diff)]] }); })
+      .then(function () { emit("change", { op: "cashClosingAdjustment" }); return { ok: true, warnings: [], closing: rec, tx: tx }; });
+  }
+  function receiveTransfer(id, date, items) {
+    var tr = (D.transfers || []).find(function (x) { return x.id === id; });
+    if (!tr) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "পাঠানোর রেকর্ড পাওয়া যায়নি।" }], warnings: [] });
+    /* v1.0.12: পাওয়া-গেছে শুধু গন্তব্য শাখায় অনুমতি থাকলেই */
+    if (!canBranch(tr.toBranch || H.MAIN_BRANCH)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    if (tr.status === "received") return Promise.resolve({ ok: false, errors: [{ code: "already", msg: "এই পাঠানো আগেই পুরোপুরি পাওয়া গেছে।" }], warnings: [] });
+    /* v1.0.16 (#15): আংশিক পাওয়া — items দিলে ওই পরিমাণই পাওয়া ধরা হয়,
+     * বাকিটা পথে থাকে; items না দিলে বাকি সব পাওয়া (আগের আচরণ)। */
+    var remaining = H.transferRemaining(tr);
+    var recvNow = {};
+    if (Array.isArray(items) && items.length) {
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i], rem = remaining.find(function (r) { return H.nk(r.i) === H.nk(it.i); });
+        if (!rem) return Promise.resolve({ ok: false, errors: [{ code: "bad-item", msg: "«" + it.i + "» এই চালানে নেই।" }], warnings: [] });
+        var q = H.num(it.q);
+        if (q < 0 || q > rem.remaining + 0.0001) return Promise.resolve({ ok: false, errors: [{ code: "bad-qty", msg: "«" + rem.i + "» পাঠানো হয়েছে " + rem.sent + ", বাকি আছে " + rem.remaining + " — এর বেশি পাওয়া যাবে না।" }], warnings: [] });
+        recvNow[rem.i] = q;
+      }
+    } else {
+      remaining.forEach(function (r) { recvNow[r.i] = r.remaining; });
+    }
+    if (!Object.keys(recvNow).some(function (k2) { return recvNow[k2] > 0; })) {
+      return Promise.resolve({ ok: false, errors: [{ code: "bad-qty", msg: "পাওয়া পরিমাণ দিন।" }], warnings: [] });
+    }
+    var got = {};
+    remaining.forEach(function (r) { got[r.i] = r.received + (recvNow[r.i] || 0); });
+    tr.receivedItems = Object.keys(got).filter(function (k2) { return got[k2] > 0; }).map(function (k2) { return { i: k2, q: got[k2] }; });
+    var state = H.transferState(tr);
+    tr.status = state === "received" ? "received" : "partial";
+    if (tr.status === "received") tr.receivedDate = date || H.todayStr();
+    else tr.partialDate = date || H.todayStr();
+    return put("transfers", tr).then(function () {
+      return logHistory("প্রাপ্তি", { k: "transfers", ent: "শাখায় পাঠানো", ref: tr.no, ch: [[tr.status === "received" ? "পুরোপুরি পাওয়া গেছে" : "আংশিক পাওয়া গেছে", "", tr.receivedItems.map(function (x) { return x.i + " ×" + x.q; }).join(", ")]] });
+    }).then(function () { emit("change", { op: "receiveTransfer" }); return storageFail() || { ok: true, warnings: [], transfer: tr, partial: tr.status === "partial" }; });
   }
   function addEmployee(input) {
     var name = H.nm((input && input.name) || "");
@@ -1129,19 +1695,23 @@
     return addEmployee({ id: e.id, name: e.name, ph: e.ph || "", email: e.email || "", role: e.role || "", salary: e.salary, joinDate: e.joinDate || "", active: !!active, branchId: e.branchId });
   }
   function addPayroll(input) {
+    var _emp = (D.employees || []).find(function (x) { return x.id === input.employeeId; });
+    if (_emp && !canBranch(H.branchOf(_emp))) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই কর্মচারী অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     var v = validateOrFail(Object.assign({ kind: "payroll" }, input));
     if (!v.ok) return Promise.resolve(v);
+    /* v1.0.16 (#11): একই মাসে দ্বিতীয় বেতন — শক্ত নিশ্চিতকরণ ছাড়া নয় */
+    var cn = confirmNeeded(v, input); if (cn) return Promise.resolve(cn);
     var built = H.buildPayroll(D, input);
     if (!(built.payroll.amount > 0)) return Promise.resolve({ ok: false, errors: [{ code: "bad-amount", msg: "বেতনের অঙ্ক দিন।" }], warnings: [] });
     return syncRecords([{ k: "payroll", record: built.payroll }, { k: "e", record: built.expense }].concat(built.tx ? [{ k: "t", record: built.tx }] : []))
       .then(function () { return logCreate("payroll", built.payroll); })
-      .then(function () { emit("change", { op: "addPayroll" }); return { ok: true, warnings: v.warnings, payroll: built.payroll }; });
+      .then(function () { emit("change", { op: "addPayroll" }); return storageFail() || { ok: true, warnings: v.warnings, payroll: built.payroll }; });
   }
   function addCheque(input) {
     var v = validateOrFail(Object.assign({ kind: "cheque" }, input));
     if (!v.ok) return Promise.resolve(v);
     var rec = {
-      id: input.id || H.uid(), d: input.d || H.todayStr(), dueDate: input.dueDate || "", amount: H.num(input.amount),
+      id: input.id || H.uid(), d: input.d || H.todayStr(), dueDate: input.dueDate || "", amount: H.round2(H.num(input.amount)),
       dir: input.dir === "out" ? "out" : "in", party: H.nm(input.party || ""), ph: H.nm(input.ph || ""),
       bank: H.nm(input.bank || ""), no: H.nm(input.no || ""), status: "pending",
       refKind: input.refKind || "", refId: input.refId || "", branchId: input.branchId || activeBranch(), note: H.nm(input.note || "")
@@ -1153,6 +1723,7 @@
     input = input || {};
     var c = (D.cheques || []).find(function (x) { return x.id === id; });
     if (!c) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "চেক পাওয়া যায়নি।" }], warnings: [] });
+    if (!canBranch(c.branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই চেক অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     if (c.status === "cleared") return Promise.resolve({ ok: false, errors: [{ code: "already", msg: "চেকটি আগেই ক্লিয়ার হয়েছে।" }], warnings: [] });
     var date = input.d || c.dueDate || H.todayStr();
     if (H.isMonthLocked(D, date)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: H.monthOf(date) + " মাস লক করা আছে।" }], warnings: [] });
@@ -1165,6 +1736,7 @@
   function bounceCheque(id) {
     var c = (D.cheques || []).find(function (x) { return x.id === id; });
     if (!c) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "চেক পাওয়া যায়নি।" }], warnings: [] });
+    if (!canBranch(c.branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই চেক অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     /* ক্লিয়ার হওয়ার পর বাউন্স হলে ক্লিয়ারিং লেনদেন ফেরত নেওয়া হয় — নাহলে বকেয়া/ব্যালেন্স ভুল থেকে যাবে */
     var jobs = [];
     if (c.txId) {
@@ -1184,15 +1756,23 @@
     return put("quotations", q).then(function () { return logCreate("quotations", q); })
       .then(function () { emit("change", { op: "addQuotation" }); return { ok: true, warnings: v.warnings, quotation: q }; });
   }
+  var CONVERTING = {};
   function convertQuotation(id, saleInput) {
     var q = (D.quotations || []).find(function (x) { return x.id === id; });
     if (!q) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "কোটেশন পাওয়া যায়নি।" }], warnings: [] });
+    var bd = branchDeny(q); if (bd) return Promise.resolve(bd);
+    /* v1.0.16 (#16): আগেই রূপান্তরিত কোটেশন আবার বিক্রি হবে না */
+    if (q.status === "converted" || q.convertedSaleId || CONVERTING[id]) {
+      return Promise.resolve({ ok: false, errors: [{ code: "already-converted", msg: "এই কোটেশন আগেই বিক্রয়ে রূপান্তরিত হয়েছে — আবার রূপান্তর করা যাবে না।" }], warnings: [] });
+    }
+    CONVERTING[id] = 1;
     var input = Object.assign(H.quotationToSaleInput(q), saleInput || {});
     return addSale(input).then(function (res) {
+      delete CONVERTING[id];
       if (!res.ok) return res;
       q.status = "converted"; q.convertedSaleId = res.invoice.id;
       return put("quotations", q).then(function () { return { ok: true, warnings: res.warnings, invoice: res.invoice, quotation: q }; });
-    });
+    }).catch(function (e) { delete CONVERTING[id]; throw e; });
   }
   function addChallan(input) {
     var v = validateOrFail(Object.assign({ kind: "challan" }, input));
@@ -1241,6 +1821,7 @@
   function applyStockCountOp(id) {
     var sc = (D.stockCounts || []).find(function (x) { return x.id === id; });
     if (!sc) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "স্টক গণনা পাওয়া যায়নি।" }], warnings: [] });
+    if (!canBranch(sc.branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই গণনা অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     if (sc.status === "applied") return Promise.resolve({ ok: false, errors: [{ code: "already", msg: "এই গণনা আগেই প্রয়োগ করা হয়েছে।" }], warnings: [] });
     if (H.isMonthLocked(D, sc.d)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: H.monthOf(sc.d) + " মাস লক করা আছে।" }], warnings: [] });
     var res = H.applyStockCount(D, sc);
@@ -1254,12 +1835,34 @@
     var wo = (D.webOrders || []).find(function (x) { return x.id === id; });
     if (!wo) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ওয়েবসাইট অর্ডার পাওয়া যায়নি।" }], warnings: [] });
     if (wo.status === "converted") return Promise.resolve({ ok: false, errors: [{ code: "already", msg: "এই অর্ডার আগেই বিক্রয়ে রূপান্তরিত হয়েছে।" }], warnings: [] });
+    /* v1.0.17 (#2): সীমাবদ্ধ সদস্য শুধু নিজের শাখার অর্ডার রূপান্তর
+     * করতে পারবেন; শাখা-বসানো-হয়নি অর্ডার মালিক/সব-শাখা সদস্যের। */
+    if (!H.webOrderInScope(wo, allowedBranchIds())) {
+      return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: H.webOrderBranch(wo) ? "এই ওয়েবসাইট অর্ডার অন্য শাখার (" + H.branchName(D, H.webOrderBranch(wo)) + ") — এই শাখায় কাজের অনুমতি নেই।" : "এই ওয়েবসাইট অর্ডারে এখনো শাখা বসানো হয়নি — মালিক শাখা বসালে তারপর রূপান্তর করা যাবে।" }], warnings: [] });
+    }
+    if (saleInput && saleInput.branchId && !canBranch(saleInput.branchId)) {
+      return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    }
     var input = Object.assign(H.webOrderSaleInput(wo), saleInput || {});
     return addSale(input).then(function (res) {
       if (!res.ok) return res;
-      wo.status = "converted"; wo.saleId = res.invoice.id;
+      wo.status = "converted"; wo.saleId = res.invoice.id; wo.branchId = res.invoice.branchId;
       return put("webOrders", wo).then(function () { return { ok: true, warnings: res.warnings, invoice: res.invoice, webOrder: wo }; });
     });
+  }
+  /* v1.0.17 (#2): ওয়েব অর্ডারে শাখা বসানো — মালিক/সব-শাখা সদস্যের কাজ
+   * (আমদানি/বসানোর প্রবাহ মালিকের জন্য আগের মতোই)। শাখা বসালে ওই
+   * শাখার সীমাবদ্ধ সদস্য অর্ডারটি দেখতে ও রূপান্তর করতে পারবেন। */
+  function assignWebOrderBranch(id, branchId) {
+    var wo = (D.webOrders || []).find(function (x) { return x.id === id; });
+    if (!wo) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ওয়েবসাইট অর্ডার পাওয়া যায়নি।" }], warnings: [] });
+    if (allowedBranchIds() !== null) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "শাখা বসানোর অনুমতি শুধু মালিক/সব-শাখা সদস্যের।" }], warnings: [] });
+    if (!branchId || !H.branchesOf(D).some(function (b) { return b.id === branchId; })) return Promise.resolve({ ok: false, errors: [{ code: "bad-branch", msg: "সঠিক শাখা বাছুন।" }], warnings: [] });
+    var oldBranch = H.webOrderBranch(wo);
+    wo.branchId = branchId;
+    return put("webOrders", wo).then(function () {
+      return logHistory("এডিট", { k: "webOrders", ref: String(wo.extId || wo.id), ch: [["শাখা", oldBranch ? H.branchName(D, oldBranch) : "বসানো হয়নি", H.branchName(D, branchId)]], branchId: branchId });
+    }).then(function () { emit("change", { op: "assignWebOrderBranch" }); return { ok: true, warnings: [], webOrder: wo }; });
   }
   function lockMonth(month) {
     if (!/^\d{4}-\d{2}$/.test(month || "")) return Promise.resolve({ ok: false, errors: [{ code: "bad-month", msg: "মাস সঠিক নয় (YYYY-MM)।" }], warnings: [] });
@@ -1296,12 +1899,14 @@
   function recordInstallmentPayment(fundId, payment) {
     var f = (D.n || []).find(function (x) { return x.id === fundId; });
     if (!f) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ঋণের এন্ট্রি পাওয়া যায়নি।" }], warnings: [] });
+    /* v1.0.17 (#1): অন্য শাখার ঋণে কিস্তি লেখা যাবে না (বদলের আগেই বাধা) */
+    var bdI = branchDenyMsg(H.branchOf(f), "এই ঋণ-বিনিয়োগের এন্ট্রি অন্য শাখার (" + H.branchName(D, H.branchOf(f)) + ") — এই শাখায় কাজের অনুমতি নেই।"); if (bdI) return Promise.resolve(bdI);
     f.inst = f.inst || { count: 0, paid: [] };
     f.inst.paid = f.inst.paid || [];
-    var pay = { d: payment.d || H.todayStr(), a: H.num(payment.a), m: H.mediumKey(D, payment.m || f.m) };
+    var pay = { d: payment.d || H.todayStr(), a: H.round2(H.num(payment.a)), m: H.mediumKey(D, payment.m || f.m) };
     f.inst.paid.push(pay);
     var isLoan = f.ty === "loan";
-    var repayment = { d: pay.d, pt: f.pt || "", ty: isLoan ? "loanr" : "invr", m: pay.m, a: pay.a, int: H.num(payment.int), n: payment.n || "কিস্তি পরিশোধ", branchId: H.branchOf(f) };
+    var repayment = { d: pay.d, pt: f.pt || "", ty: isLoan ? "loanr" : "invr", m: pay.m, a: pay.a, int: H.round2(H.num(payment.int)), n: payment.n || "কিস্তি পরিশোধ", branchId: H.branchOf(f) };
     return put("n", f).then(function () { return saveFund(repayment); })
       .then(function (res) { emit("change", { op: "installmentPayment" }); return { ok: res.ok, warnings: res.warnings || [], schedule: H.installmentSchedule(f), repayment: res.fund }; });
   }
@@ -1316,7 +1921,13 @@
   }
   function rulesText(uid) {
     var oldKinds = [["s", "s"], ["p", "p"], ["r", "r"], ["e", "e"], ["t", "t"], ["a", "a"], ["h", "h"], ["k", "k"], ["f", "f"], ["g", "g"], ["n", "n"], ["u", "u"], ["x", "x"], ["l", "l"]];
-    var newKinds = ["branches", "transfers", "employees", "payroll", "cheques", "quotations", "challans", "purchaseOrders", "stockCounts", "webOrders", "yearClosings", "parties", "bankRecons", "khata", "notes"];
+    /* v1.0.14: zz_ ডকে রাখা kind-এর তালিকা engine-এর NEW_KEYS থেকে সরাসরি
+     * (একটাই সত্যের উৎস) — হাতে-লেখা তালিকায় dsettle/cashClosings বাদ পড়ায়
+     * অন্য লগইন থেকে ওই লেখা সার্ভারে আটকে যেত। বাদ: lockedMonths (একক ডক
+     * zz_lockedMonths_main, নিচে আলাদা ধারা), users (members কালেকশন),
+     * history (l_ ডকে থাকে, oldKinds-এ আছে)। */
+    var zzSkip = { lockedMonths: 1, users: 1, history: 1 };
+    var newKinds = H.NEW_KEYS.filter(function (k) { return !zzSkip[k]; });
     var okOld = oldKinds.map(function (pair) { return "(id.matches('" + pair[0] + "_.*') && me().w.get('" + pair[1] + "', false))"; });
     var okNew = newKinds.map(function (k) { return "(id.matches('zz_" + k + "_.*') && me().w.get('" + k + "', false))"; });
     var ok = okOld.concat(okNew).join(" ||\n          ");
@@ -1328,12 +1939,13 @@
       "      function mref() { return /databases/$(database)/documents/shops/$(shop)/members/$(request.auth.uid); }\n" +
       "      function me() { return get(mref()).data; }\n" +
       "      function isMember() { return request.auth != null && (isOwner() || (exists(mref()) && me().enabled == true)); }\n" +
+      "      function isRoleOwner() { return exists(mref()) && me().get('enabled', false) == true && me().get('role', '') == 'owner'; }\n" +
       "      function kindOk(id) {\n" +
-      "        return isOwner() || (\n          " + ok + "\n        );\n" +
+      "        return isOwner() || isRoleOwner() || (\n          " + ok + " ||\n          ((id == 'zz_settings_main' || id == 'zz_lockedMonths_main') && me().get('f', {}).get('cfg', false))\n        );\n" +
       "      }\n" +
       "      match /members/{uid} {\n" +
-      "        allow read: if request.auth != null && (request.auth.uid == uid || isOwner());\n" +
-      "        allow write: if isOwner();\n" +
+      "        allow read: if request.auth != null && (request.auth.uid == uid || isOwner() || isRoleOwner());\n" +
+      "        allow write: if isOwner() || isRoleOwner();\n" +
       "      }\n" +
       "      match /docs/{id} {\n" +
       "        allow read: if isMember();\n" +
@@ -1348,26 +1960,74 @@
   function loadFirebase() {
     if (typeof window === "undefined" || typeof document === "undefined") return Promise.reject(new Error("no-dom"));
     if (window.firebase && window.firebase.firestore) return Promise.resolve();
-    return FB_URLS.reduce(function (p, u) {
-      return p.then(function () {
-        return new Promise(function (res, rej) {
-          var s = document.createElement("script"); s.src = u; s.onload = res; s.onerror = function () { rej(new Error("load " + u)); }; document.head.appendChild(s);
-        });
+    function loadOne(u) {
+      return new Promise(function (res, rej) {
+        var s = document.createElement("script"); s.src = u; s.onload = res; s.onerror = function () { rej(new Error("load " + u)); }; document.head.appendChild(s);
       });
-    }, Promise.resolve());
+    }
+    /* v1.0.18: app আগে, তারপর auth+firestore একসাথে — বুটের পথে নয়,
+     * initFirebase-এর পেছনে চলে। */
+    return loadOne(FB_URLS[0]).then(function () {
+      return Promise.all([loadOne(FB_URLS[1]), loadOne(FB_URLS[2])]);
+    });
+  }
+  /* v1.0.18: সংঘর্ষ একই ক্লাউড-সংস্করণের জন্য একবারই জানানো হয় —
+   * জানানো সংস্করণের ছাপ (fingerprint) ফোনে থাকে, তাই প্রতি
+   * স্ন্যাপশটে একই সংঘর্ষ আবার ফায়ার করে ঝড় তৈরি হয় না। */
+  function conflictSeenKey() { return KEY + "-conflicts-seen"; }
+  function loadConflictSeen() {
+    try { var o = JSON.parse(sget(conflictSeenKey()) || "null"); return (o && typeof o === "object" && !Array.isArray(o)) ? o : {}; } catch (e) { return {}; }
+  }
+  function conflictFingerprint(o) {
+    if (o && o._u) return "u" + o._u + ":" + (o._dev || "");
+    var s = stableContent(o), h = 5381;
+    for (var i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+    return "c" + h + ":" + s.length;
   }
   function rebuildFromDocs(docs) {
+    /* v1.0.16 (#12): অন্য ডিভাইসের লেখা স্থানীয় বদলকে বাতিল করলে ধরা হয় —
+     * স্থানীয় রেকর্ড UNSENT-এ নেই (আগে সিঙ্ক হয়েছিল), ক্লাউডের সংস্করণ
+     * আলাদা ও অন্য ডিভাইসের নতুন ছাপসহ।
+     * v1.0.17 (#7): তুলনা স্ট্যাম্প বাদে বিষয়বস্তুতে হয় (শুধু ছাপ
+     * বদলালে সংঘর্ষ নয়); ভিত্তি-ছাপওয়ালা স্থানীয় রেকর্ডের বিষয়বস্তু
+     * ক্লাউডে আলাদা হলে তা সংঘর্ষ (আপডেটের আগের অন্য-ডিভাইসের বদলও
+     * প্রথম সিঙ্কেই ধরা পড়ে); ক্লাউড রেকর্ডে ছাপ না থাকলেও একই নিয়ম।
+     * v1.0.18: একই ক্লাউড-সংস্করণের সংঘর্ষ একবারই (fingerprint মনে
+     * থাকে) — প্রতি স্ন্যাপশটে পুনরাবৃত্তি নয়। */
+    PENDING_CONFLICTS = [];
+    var seen = loadConflictSeen();
+    (docs || []).forEach(function (d) {
+      var v = d.data || {}, o;
+      try { o = v.j ? JSON.parse(v.j) : v; } catch (e) { return; }
+      var parsed = parseDocId(d.id);
+      if (!parsed.kind || parsed.kind === "settings" || parsed.kind === "lockedMonths") return;
+      if (!o || !o.id || o._dev === deviceId()) return;
+      var local = (D[parsed.kind] || []).find(function (x) { return x.id === o.id; });
+      if (!local) return;
+      if (UNSENT[docIdFor(parsed.kind, o.id)]) return; /* নিজের না-যাওয়া বদল সুরক্ষিত */
+      if (stableContent(local) === stableContent(o)) return;
+      var fire = (H.num(o._u) > H.num(local._u)) || !!local._bf || !o._u;
+      if (!fire) return;
+      var fp = conflictFingerprint(o);
+      if (seen[d.id] === fp) return; /* এই সংস্করণের সংঘর্ষ আগেই জানানো হয়েছে */
+      PENDING_CONFLICTS.push({ k: parsed.kind, id: o.id, ref: H.refOf(parsed.kind, o), docId: d.id, fp: fp });
+    });
     var n = H.emptyData();
     H.OLD_KEYS.forEach(function (k) { n[k] = []; });
     H.NEW_KEYS.forEach(function (k) { n[k] = []; });
     n.branches = [];
     var settingsDoc = null, lockedDoc = null;
+    var stampNow = Date.now(), stampDev = deviceId();
     (docs || []).forEach(function (d) {
       var v = d.data || {}, o;
       try { o = v.j ? JSON.parse(v.j) : v; } catch (e) { return; }
       var parsed = parseDocId(d.id);
       if (parsed.kind === "settings") { settingsDoc = o; return; }
       if (parsed.kind === "lockedMonths") { lockedDoc = o; return; }
+      /* v1.0.18: ছাপ-ছাড়া আগত রেকর্ডে পার্সের সময়ই ভিত্তি-ছাপ —
+       * পুরো ডাটা আবার স্ক্যান নয়, ক্লাউডে লেখাও হয় না (ছাপ পরের
+       * আসল এডিটে নিজে পৌঁছায়)। */
+      if (o && typeof o === "object" && o.id && !o._u) { o._u = stampNow; o._dev = stampDev; o._bf = 1; }
       if (parsed.kind && Array.isArray(n[parsed.kind])) n[parsed.kind].push(o);
       else if (parsed.kind) { n[parsed.kind] = [o]; }
     });
@@ -1396,17 +2056,41 @@
     if (MEMBERS.length) n.users = MEMBERS.map(mapMemberToUser);
     return n;
   }
-  function startData() {
-    if (fbReady) return; fbReady = true;
-    col = fbFs.collection("shops/" + FBS.shop + "/docs");
-    var first = true;
-    dataUnsub = col.onSnapshot(function (snap) {
-      var docs = snap.docs.map(function (d) { return { id: d.id, data: d.data() }; });
-      var empty = !snap.docs.length;
+  function reportSyncConflicts() {
+    if (!PENDING_CONFLICTS.length) return 0;
+    var list = PENDING_CONFLICTS.slice(); PENDING_CONFLICTS = [];
+    /* v1.0.18: জানানো সংস্করণগুলো মনে রাখা + একটাই সারসংক্ষেপ
+     * ইতিহাস এন্ট্রি (প্রতি রেকর্ডে আলাদা লেখা নয় — ঝড় বন্ধ)। */
+    var seen = loadConflictSeen();
+    list.forEach(function (c) { if (c.docId && c.fp) seen[c.docId] = c.fp; });
+    sset(conflictSeenKey(), JSON.stringify(seen));
+    var refs = list.slice(0, 5).map(function (c) { return c.ref; }).join(", ");
+    logHistory("সিঙ্ক-সংঘর্ষ", { k: "", ent: "সিঙ্ক", ref: refs, ch: [[list.length + "টি রেকর্ড অন্য ডিভাইস থেকে বদলেছে — আগের বদল বাতিল হয়েছে" + (list.length > 5 ? " (আরো " + (list.length - 5) + "টি)" : ""), "", ""]] }).catch(function () {});
+    emit("syncConflict", { count: list.length, items: list });
+    setStatus("⚠ অন্য ডিভাইস থেকে " + list.length + "টি বদল এসেছে — আগের বদল বাতিল হয়েছে", 1);
+    return list.length;
+  }
+  /* v1.0.18: স্ন্যাপশটের সস্তা ছাপ — বিষয়বস্তু না বদলালে (শুধু নিজের
+   * লেখার প্রতিধ্বনি/স্ট্যাম্প বদল) পুনর্গঠন বাদ। */
+  function docsFingerprint(docs) {
+    var h = 5381, total = 0;
+    (docs || []).forEach(function (d) {
+      var j = (d.data && d.data.j) || "";
+      var s = d.id + "|" + j.replace(/"_u":\d+/g, '"_u":0').replace(/"_dev":"[^"]*"/g, '"_dev":""').replace(/"_bf":1/g, '"_bf":0');
+      total += s.length;
+      for (var i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+    });
+    return h + ":" + total + ":" + (docs || []).length;
+  }
+  var lastDocsFp = null, snapPending = null, snapTimer = null, snapFirst = true;
+  function processSnapshot(docs, empty) {
+    setSyncBusy(true);
+    try {
       D = rebuildFromDocs(docs);
       lsave();
-      if (first) {
-        first = false;
+      reportSyncConflicts();
+      if (snapFirst) {
+        snapFirst = false;
         if (empty && isOwner()) {
           var offer = offerMigrateCheck();
           if (offer && fbOpts.onOfferMigrate) { try { fbOpts.onOfferMigrate(offer); } catch (e) {} }
@@ -1421,8 +2105,30 @@
       if (can("expense", 2)) runAutoNow();
       updateSyncStatus();
       emit("snapshot", { empty: empty });
-      /* v1.0.5 (#9): পুনর্গঠনের পর না-যাওয়া লেখা আবার পাঠানোর চেষ্টা */
-      if (unsentCount() > 0) retryUnsent();
+    } finally { setSyncBusy(false); }
+    /* v1.0.5 (#9): পুনর্গঠনের পর না-যাওয়া লেখা আবার পাঠানো —
+     * v1.0.18: idle-তে, ব্যাচে; স্ক্রিন আটকায় না। */
+    if (unsentCount() > 0) scheduleRetryUnsent(0);
+  }
+  function queueSnapshot(docs, empty) {
+    snapPending = { docs: docs, empty: empty };
+    if (snapTimer) return;
+    snapTimer = setTimeout(function () {
+      snapTimer = null;
+      var p = snapPending; snapPending = null;
+      if (!p) return;
+      var fp = docsFingerprint(p.docs);
+      if (fp === lastDocsFp && !snapFirst) return; /* বিষয়বস্তু একই — কাজ নেই */
+      lastDocsFp = fp;
+      idle(function () { processSnapshot(p.docs, p.empty); }, 2000);
+    }, 250);
+  }
+  function startData() {
+    if (fbReady) return; fbReady = true;
+    col = fbFs.collection("shops/" + FBS.shop + "/docs");
+    dataUnsub = col.onSnapshot(function (snap) {
+      var docs = snap.docs.map(function (d) { return { id: d.id, data: d.data() }; });
+      queueSnapshot(docs, !snap.docs.length);
     }, function (err) { setStatus(BADT, 1); emitError(err, { type: "snapshot" }); });
   }
   function applyMembers(list) {
@@ -1460,11 +2166,34 @@
     if (isOwner()) startMembers();
     emit("member", { user: currentUser() });
   }
+  /* v1.0.18: শেষ জানা সদস্য-তথ্য ফোনে থাকে — ফিরতি ব্যবহারকারী
+   * নেটওয়ার্ক/সার্ভারের অপেক্ষা ছাড়াই সাথে সাথে অ্যাপে ঢোকেন
+   * (স্থানীয় ডাটা থেকে স্ক্রিন), সিঙ্ক পেছনে চলে। আসল সদস্য ডক
+   * এলে তথ্য হালনাগাদ হয়; লগআউট/বন্ধ হলে গেট আবার আসে। */
+  function meCacheKey() { return KEY + "-me"; }
+  function cacheMe() {
+    if (ME && ME_UID) sset(meCacheKey(), JSON.stringify({ uid: ME_UID, me: ME }));
+  }
+  function cachedMe() {
+    try {
+      var o = JSON.parse(sget(meCacheKey()) || "null");
+      if (o && o.uid && o.me && o.me.enabled) return o;
+    } catch (e) {}
+    return null;
+  }
+  function hasLocalData() {
+    try { var r = sget(KEY); return !!r && r.length > 2; } catch (e) { return false; }
+  }
   function initFirebase(opts) {
     fbOpts = opts || {};
     if (!FBS) { FBS = readFbConfig(); PEND = readPending(); MULTI = !!FBS; if (FBS) KEY = "business-hisab-mu-" + FBS.cfg.projectId + "-" + FBS.shop; }
     if (!MULTI) return Promise.resolve({ ok: false, reason: "no-config" });
-    gate("loading");
+    var cm = cachedMe();
+    if (cm && hasLocalData()) {
+      ME = cm.me; ME_UID = cm.uid;
+      gate("ready");
+      setStatus("সিঙ্ক হচ্ছে…");
+    } else gate("loading");
     return loadFirebase().then(function () {
       try { if (!root.firebase.apps || !root.firebase.apps.length) root.firebase.initializeApp(FBS.cfg); } catch (e) {}
       fbAuth = root.firebase.auth(); fbFs = root.firebase.firestore();
@@ -1473,21 +2202,25 @@
       /* v1.0.5 (#9): ইন্টারনেট ফিরলে না-যাওয়া লেখা নিজে থেকে আবার যায় */
       if (typeof window !== "undefined" && window.addEventListener && !initFirebase.onlineBound) {
         initFirebase.onlineBound = 1;
-        window.addEventListener("online", function () { retryUnsent(); });
+        window.addEventListener("online", function () { scheduleRetryUnsent(0); });
       }
       fbAuth.onAuthStateChanged(function (u) {
         if (memUnsub) { memUnsub(); memUnsub = null; }
-        if (!u) { ME = null; ME_UID = null; fbReady = false; gate("login"); return; }
+        if (!u) { ME = null; ME_UID = null; fbReady = false; sdel(meCacheKey()); gate("login"); return; }
         ME_UID = u.uid;
         memUnsub = fbFs.doc("shops/" + FBS.shop + "/members/" + u.uid).onSnapshot(function (s) {
-          if (!s.exists) { ME = null; if (PEND && PEND.uid === u.uid) gate("rules", u.uid); else gate("nomember"); return; }
+          if (!s.exists) { ME = null; sdel(meCacheKey()); if (PEND && PEND.uid === u.uid) gate("rules", u.uid); else gate("nomember"); return; }
           ME = s.data();
-          if (!ME.enabled) { gate("disabled"); return; }
+          if (!ME.enabled) { sdel(meCacheKey()); gate("disabled"); return; }
+          cacheMe();
           onMember();
-        }, function (err) { ME = null; if (PEND && PEND.uid === u.uid) gate("rules", u.uid); else gate("denied"); });
+        }, function (err) { if (!ME) { if (PEND && PEND.uid === u.uid) gate("rules", u.uid); else gate("denied"); } });
       });
       return { ok: true };
     }).catch(function (e) {
+      /* v1.0.18: ক্যাশ-সদস্য দিয়ে অ্যাপ ইতিমধ্যে চললে সংযোগ ব্যর্থতায়
+       * গেট বন্ধ নয় — স্থানীয় ডাটায় কাজ চলবে, সিঙ্ক পরে হবে। */
+      if (cm && hasLocalData()) { setStatus(BADT, 1); return { ok: false, reason: "load-failed", error: fbErr(e), localFirst: true }; }
       gate("offline");
       return { ok: false, reason: "load-failed", error: fbErr(e) };
     });
@@ -1543,12 +2276,22 @@
     } catch (e) { return { ok: false, error: "সংযোগ কোডটি সঠিক নয়।" }; }
   }
   function connectionCode() { return FBS ? b64e({ c: FBS.cfg, s: FBS.shop }) : ""; }
-  function leaveMulti() { sdel("hisab-fb"); sdel("hisab-owner-pending"); FBS = null; MULTI = false; PEND = null; }
+  function leaveMulti() { sdel("hisab-fb"); sdel("hisab-owner-pending"); sdel(meCacheKey()); FBS = null; MULTI = false; PEND = null; }
   function nextCode() {
     var used = {};
     MEMBERS.forEach(function (m) { if (m.code) used[m.code] = 1; });
     for (var i = 0; i < 26; i++) { var c = String.fromCharCode(65 + i); if (!used[c]) return c; }
     return "Z" + MEMBERS.length;
+  }
+  /* v1.0.12: শাখা তালিকা পরিষ্কার করা — শুধু বিদ্যমান শাখার id থাকে;
+   * সব শাখা বাছা হলে খালি তালিকা (= সব শাখা, ভবিষ্যতের শাখাসহ)। */
+  function sanitizeBranches(list) {
+    if (!Array.isArray(list)) return [];
+    var valid = H.branchesOf(D).map(function (b) { return b.id; });
+    var out = [];
+    list.forEach(function (id) { if (valid.indexOf(id) >= 0 && out.indexOf(id) < 0) out.push(id); });
+    if (out.length >= valid.length) return [];
+    return out;
   }
   function createStaffUser(input) {
     input = input || {};
@@ -1557,7 +2300,9 @@
     if (!vc.ok) return Promise.resolve({ ok: false, code: vc.code, error: vc.error });
     var emp = vc.employee;
     var p = input.p || {}, f = input.f || {};
-    var base = { p: p, f: f, w: H.wmap(p), canEdit: !!f.edit, canDel: !!f.del, branches: input.branches || [] };
+    var base = { p: p, f: f, w: H.wmap(p), canEdit: !!f.edit, canDel: !!f.del, branches: (input.role || "staff") === "owner" ? [] : sanitizeBranches(input.branches) };
+    /* v1.0.13: ছাড়ের সীমা (%) — খালি থাকলে সীমা নেই */
+    if (input.discountLimit != null && input.discountLimit !== "") base.discountLimit = Math.max(0, Math.min(100, H.num(input.discountLimit)));
     var name = H.nm(input.name || "") || (emp ? emp.name : "");
     var email = String(input.email || "").trim() || (emp ? String(emp.email || "").trim() : "");
     var pw = input.pw || "";
@@ -1601,12 +2346,43 @@
     }
     var p = patch.p || m.p || {}, f = patch.f || m.f || {};
     var doc = Object.assign({}, m, patch, { p: p, f: f, w: H.wmap(p), canEdit: !!f.edit, canDel: !!f.del });
+    /* v1.0.12: শাখা অনুমতি — মালিক সবসময় সব শাখায় */
+    doc.branches = (doc.role === "owner") ? [] : sanitizeBranches(patch.branches !== undefined ? patch.branches : m.branches);
+    /* v1.0.13: ছাড়ের সীমা — খালি দিলে সীমা উঠে যায়; মালিকের সীমা নেই */
+    if (doc.role === "owner" || patch.discountLimit === "" || patch.discountLimit === null) delete doc.discountLimit;
+    else if (patch.discountLimit !== undefined) doc.discountLimit = Math.max(0, Math.min(100, H.num(patch.discountLimit)));
     if (patch.name !== undefined) doc.name = H.nm(patch.name);
     delete doc.uid;
     return fbFs.doc("shops/" + FBS.shop + "/members/" + uid).set(doc).then(function () {
       upsertLocalMember(uid, doc);
       return { ok: true };
     }).catch(function (e) { return { ok: false, error: fbErr(e) }; });
+  }
+  /* v1.0.14: পুরনো সদস্য ডকে w (লেখার kind-তালিকা) পুরনো হতে পারে —
+   * নতুন kind (dsettle/cashClosings) যোগ হলে সার্ভারের নিয়ম w দেখে আটকে দেয়।
+   * মালিক ব্যবহারকারী পেজ খুললে প্রত্যেক সদস্যের w বর্তমান অধিকার (p) থেকে
+   * আবার বানিয়ে বদলে গেলে ডকে লিখে দেওয়া হয়। */
+  function wmapStale(m) {
+    var want = H.wmap(m.p || {}), have = m.w || {};
+    var wk = Object.keys(want).sort(), hk = Object.keys(have).sort();
+    if (wk.length !== hk.length) return true;
+    for (var i = 0; i < wk.length; i++) if (wk[i] !== hk[i] || !have[wk[i]]) return true;
+    return false;
+  }
+  function refreshMemberWmaps() {
+    if (!MULTI || !fbFs) return Promise.resolve({ ok: false, refreshed: 0 });
+    /* মালিক-রোলের সদস্য বাদ: নিয়মে isRoleOwner ধারায় তাঁর সব লেখা চলে,
+     * w দিয়ে আটকায় না — আর তাঁর w ছোট করে লেখা যাবে না। */
+    var stale = MEMBERS.filter(function (m) { return m.role !== "owner" && wmapStale(m); });
+    var done = 0;
+    return stale.reduce(function (p, m) {
+      return p.then(function () {
+        return updateMember(m.uid, {}).then(function (r) { if (r && r.ok) done++; });
+      });
+    }, Promise.resolve()).then(function () {
+      if (done) emit("members");
+      return { ok: true, refreshed: done };
+    }).catch(function () { return { ok: false, refreshed: done }; });
   }
   /* v1.0.5 (#14c): পুরনো সদস্যকে কর্মীর সঙ্গে সংযোগ দেওয়া */
   function linkMemberToEmployee(uid, employeeId) {
@@ -1886,8 +2662,9 @@
         /* v1.0.5 (#9): rebuildFromDocs UNSENT রেকর্ড ফিরিয়ে আনে;
          * তারপর সেগুলো আবার পাঠানোর চেষ্টা হয়। */
         D = rebuildFromDocs(docs);
+        lastDocsFp = docsFingerprint(docs);
         lsave();
-        return retryUnsent().then(function (rr) {
+        return retryUnsent({ manual: true }).then(function (rr) {
           updateSyncStatus();
           emit("refresh", { cloud: true, unsent: rr.remaining });
           return { ok: true, cloud: true, unsent: rr.remaining };
@@ -1954,17 +2731,21 @@
     exportBackup: exportBackup, importBackup: importBackup, downloadBackup: downloadBackup,
     initFirebase: initFirebase, onChange: onChange, onStatus: onStatus, onGate: onGate, onError: onError,
     logHistory: logHistory, logEdit: logEdit, logDel: logDel, logCreate: logCreate, logRaw: logRaw, history: history,
-    currentUser: currentUser, setCurrentUser: setCurrentUser, can: can, flag: flag, isOwner: isOwner, canBranch: canBranch,
+    currentUser: currentUser, setCurrentUser: setCurrentUser, can: can, flag: flag, isOwner: isOwner, canBranch: canBranch, allowedBranchIds: allowedBranchIds, sanitizeBranches: sanitizeBranches,
     featureOn: featureOn, setFeature: setFeature, updateSettings: updateSettings, saveSettings: saveSettings,
     activeBranch: activeBranch, setBranch: setBranch,
     put: put, del: del, cput: cput, cdel: cdel, syncRecords: syncRecords, syncRemoved: syncRemoved,
     addPurchase: addPurchase, editPurchase: editPurchase, addSale: addSale, editSale: editSale,
     addReturn: addReturn, editReturn: editReturn, addPayment: addPayment,
     addExpense: addExpense, editExpense: editExpenseOp, editTx: editTxOp, addManualTx: addManualTx,
-    addAdjustment: addAdjustment, saveProduct: saveProduct, regenerateBarcodes894: regenerateBarcodes894, assignMissingBarcodes: assignMissingBarcodes, repairBarcodes: repairBarcodes, renumberBarcodes: renumberBarcodes, saveDeliveryOptions: saveDeliveryOptions, addDeliverySettlement: addDeliverySettlement, addDeliveryLumpSettlement: addDeliveryLumpSettlement, saveParty: saveParty, addHead: addHead, renameHead: renameHeadOp,
+    addAdjustment: addAdjustment, saveProduct: saveProduct, archiveProduct: archiveProduct,
+    storageUsage: storageUsage, storageUsageAsync: storageUsageAsync, storageError: storageError,
+    migratePhotos: migratePhotos, deviceId: deviceId, regenerateBarcodes894: regenerateBarcodes894, assignMissingBarcodes: assignMissingBarcodes, repairBarcodes: repairBarcodes, renumberBarcodes: renumberBarcodes, saveDeliveryOptions: saveDeliveryOptions, addDeliverySettlement: addDeliverySettlement, addDeliveryLumpSettlement: addDeliveryLumpSettlement, saveParty: saveParty, addHead: addHead, renameHead: renameHeadOp,
     saveFixed: saveFixed, fxPayMonth: fxPayMonth, runAutoNow: runAutoNow,
-    saveFund: saveFund, saveAsset: saveAsset, assetDispose: assetDispose,
+    saveFund: saveFund, saveAsset: saveAsset, assetDispose: assetDispose, assignWebOrderBranch: assignWebOrderBranch, backfillStamps: backfillStamps,
     addBranch: addBranch, updateBranch: updateBranch, addTransfer: addTransfer, receiveTransfer: receiveTransfer,
+    approveTransfer: approveTransfer, rejectTransfer: rejectTransfer, canApproveTransfer: canApproveTransfer,
+    addCashClosing: addCashClosing, cashClosingAdjustment: cashClosingAdjustment,
     addKhataEntry: addKhataEntry, editKhataEntry: editKhataEntry, deleteKhataEntry: deleteKhataEntry,
     saveNote: saveNote, saveShopProfile: saveShopProfile,
     setPrimaryBranch: setPrimaryBranch, deleteBranch: deleteBranch, refreshFromCloud: refreshFromCloud,
@@ -1982,7 +2763,8 @@
     refreshMembers: refreshMembers, setEmployeeActive: setEmployeeActive,
     employeeById: employeeById, memberForEmployee: memberForEmployee, employeeAccessInfo: employeeAccessInfo,
     memberLinkState: memberLinkState, membersNeedingLink: membersNeedingLink, employeesWithoutAccess: employeesWithoutAccess,
-    validateStaffCreate: validateStaffCreate, unsentCount: unsentCount, unsentList: unsentList, retryUnsent: retryUnsent,
+    validateStaffCreate: validateStaffCreate, unsentCount: unsentCount, unsentList: unsentList, retryUnsent: retryUnsent, retryHaltState: retryHaltState, unsentStatusText: unsentStatusText,
+    retryUnsentEntry: retryUnsentEntry, refreshMemberWmaps: refreshMemberWmaps,
     rulesText: rulesText, fbErr: fbErr, parseCfg: parseCfg, b64e: b64e, b64d: b64d,
     offerMigrateCheck: offerMigrateCheck, migrateLocal: migrateLocal,
     autoBackupDue: autoBackupDue, checkAutoBackup: checkAutoBackup,
@@ -1991,6 +2773,8 @@
     _resetForTest: resetForTest,
     _internals: {
       docIdFor: docIdFor, parseDocId: parseDocId, rebuildFromDocs: rebuildFromDocs, nextCode: nextCode, myCode: myCode,
+      _setDownscalerForTest: function (fn) { downscalerForTest = fn; }, _storageFail: storageFail,
+      reportSyncConflicts: reportSyncConflicts, pendingConflicts: function () { return PENDING_CONFLICTS.slice(); }, backfillStampsIn: backfillStampsIn, stableContent: stableContent, docsFingerprint: docsFingerprint, conflictFingerprint: conflictFingerprint, queueSnapshot: queueSnapshot, processSnapshot: processSnapshot, scheduleStampBackfill: scheduleStampBackfill,
       /* টেস্ট হুক (v1.0.5): আসল Firebase ছাড়া মক বসানো */
       setCloudForTest: function (o) {
         o = o || {};
