@@ -61,6 +61,26 @@ body{
 .icon-btn:active{background:rgba(255,255,255,.25)}
 .sync-status{font-size:11px; max-width:110px; text-align:right; opacity:.9; line-height:1.2}
 .sync-status.bad{color:#FFB26B; font-weight:600}
+/* v1.0.23: হেডারের কর্নারে প্রোফাইল (ছবি + ছোট নাম) */
+.profile-chip{flex:0 0 auto; display:flex; align-items:center; gap:6px; border:0; background:rgba(255,255,255,.12); color:#fff; border-radius:999px; padding:4px 10px 4px 4px; cursor:pointer; font:inherit; position:relative; max-width:150px}
+.profile-chip:active{background:rgba(255,255,255,.25)}
+.profile-chip.has-choice::after{content:""; position:absolute; top:2px; right:2px; width:9px; height:9px; border-radius:50%; background:#FFB26B; border:2px solid var(--primary-dark)}
+.profile-avatar{flex:0 0 auto; width:30px; height:30px; border-radius:50%; display:flex; align-items:center; justify-content:center; color:#fff; font-weight:700; font-size:14px; overflow:hidden; border:2px solid rgba(255,255,255,.7)}
+.profile-avatar.has-photo{background:#fff}
+.profile-avatar img{width:100%; height:100%; object-fit:cover; display:block}
+.profile-avatar.big{width:64px; height:64px; font-size:28px; border-color:var(--border)}
+.profile-name{font-size:13px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:72px}
+.profile-head{display:flex; gap:14px; align-items:center}
+.profile-head-info{min-width:0}
+.profile-fullname{font-size:19px; font-weight:700; overflow-wrap:anywhere}
+.profile-desig{font-size:14px; font-weight:600; color:var(--primary)}
+.pf-email{overflow-wrap:anywhere}
+@media (max-width:480px){
+  .profile-chip{max-width:118px; padding-right:8px}
+  .profile-name{max-width:52px; font-size:12px}
+  .sync-status{max-width:58px}
+  .sync-status.bad{max-width:110px}
+}
 .branch-bar{flex:0 0 auto; padding:6px 10px; background:var(--surface2); border-bottom:1px solid var(--border); display:flex; gap:8px; align-items:center; font-size:14px}
 .search-bar{flex:0 0 auto; padding:8px 10px; background:var(--surface); border-bottom:1px solid var(--border)}
 .search-bar input{width:100%}

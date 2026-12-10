@@ -909,7 +909,7 @@
       '<div class="card"><h3>কর্মচারী</h3><div id="empList"></div>' +
       (canW ? '<div class="row"><label>নাম<input id="empN"></label><label>' + t("mobile") + '<input id="empPh" type="tel"></label>' +
         '<label>' + t("email") + ' (অ্যাক্সেসের লগইন, ঐচ্ছিক)<input id="empEmail" type="email"></label>' +
-        '<label>পদ<input id="empRole"></label><label>মাসিক বেতন (৳)<input type="number" id="empSal" min="0" step="any"></label>' +
+        '<label>পদবি<input id="empRole"></label><label>মাসিক বেতন (৳)<input type="number" id="empSal" min="0" step="any"></label>' +
         '<label>যোগদানের তারিখ<input type="date" id="empJoin"></label></div>' +
         '<p class="small muted">অ্যাপ অ্যাক্সেস দিতে হলে আগে এখানে কর্মচারী যোগ করুন — তারপর ব্যবহারকারী পেজ থেকে এই কর্মীর জন্য অ্যাক্সেস বানানো যাবে।</p>' +
         '<button class="btn" id="empSave" type="button">কর্মচারী যোগ</button>' : "") + "</div>" +
@@ -1437,7 +1437,8 @@
         var mBr = Array.isArray(m.branches) ? m.branches : [];
         brLine = '<div class="t2">শাখা: ' + (mBr.length ? esc(mBr.map(function (id) { return H.branchName(D(), id); }).join(", ")) : "সব শাখা") + "</div>";
       }
-      return '<div class="list-item" data-member="' + esc(m.uid) + '"><div class="grow"><div class="t1">' + esc(m.name) + " — " + esc(H.roleLabel(D(), m.role)) + '</div><div class="t2">' + esc(m.email || "") + (m.code ? " • কোড " + esc(m.code) : "") + (m.discountLimit != null ? " • ছাড়ের সীমা " + fmt(m.discountLimit) + "%" : "") + "</div>" + brLine + linkLine + actions + '</div><span class="badge ' + (m.enabled ? "ok" : "bad") + '">' + (m.enabled ? "চালু" : "বন্ধ") + "</span></div>";
+      var desigLine = '<div class="t2">' + t("designation") + ": " + esc(S.designationOf ? S.designationOf(m) : H.roleLabel(D(), m.role)) + "</div>";
+      return '<div class="list-item" data-member="' + esc(m.uid) + '"><div class="grow"><div class="t1">' + esc(m.name) + " — " + esc(H.roleLabel(D(), m.role)) + '</div><div class="t2">' + esc(m.email || "") + (m.code ? " • কোড " + esc(m.code) : "") + (m.discountLimit != null ? " • ছাড়ের সীমা " + fmt(m.discountLimit) + "%" : "") + "</div>" + desigLine + brLine + linkLine + actions + '</div><span class="badge ' + (m.enabled ? "ok" : "bad") + '">' + (m.enabled ? "চালু" : "বন্ধ") + "</span></div>";
     }
     function drawUsers() {
       var box = $("#uList", el);
@@ -1468,6 +1469,7 @@
         '<label>নাম<input id="uN"></label><label>' + t("email") + ' (লগইন)<input id="uE" type="email"></label>' +
         '<label>' + t("password") + ' (কমপক্ষে ৬ অক্ষর)<input id="uP" type="password"></label>' +
         '<label>রোল<select id="uPreset">' + H.allRoles(D()).filter(function (r) { return r.id !== "owner"; }).map(function (r) { return '<option value="' + esc(r.id) + '">' + esc(r.name) + "</option>"; }).join("") + "</select></label>" +
+        '<label>' + t("designation") + ' (প্রোফাইলে দেখাবে)<input id="uDesig" placeholder="যেমন: ম্যানেজার / বিক্রয়কর্মী"></label>' +
         '<div id="uPerms"></div>' +
         '<label>ছাড়ের সীমা (%) — খালি রাখলে সীমা নেই<input type="number" id="uDisc" min="0" max="100" step="any" placeholder="যেমন: 5"></label>' +
         '<div id="uBranches">' + branchPickerHTML([]) + "</div>" +
@@ -1482,6 +1484,7 @@
         if (!emp) return;
         $("#uN", el).value = emp.name || "";
         $("#uE", el).value = emp.email || "";
+        var ud = $("#uDesig", el); if (ud) ud.value = emp.role || "";
       }
       drawPerms(); fillFromEmployee();
       bindBranchPicker($("#uBranches", el));
@@ -1496,7 +1499,7 @@
         S.createStaffUser({
           employeeId: val(el, "#uEmp"),
           name: val(el, "#uN"), email: val(el, "#uE"), pw: val(el, "#uP"),
-          role: val(el, "#uPreset") || "staff", p: pf.p, f: pf.f, branches: brSel,
+          role: val(el, "#uPreset") || "staff", p: pf.p, f: pf.f, branches: brSel, designation: val(el, "#uDesig"),
           discountLimit: val(el, "#uDisc") === "" ? null : numVal(el, "#uDisc")
         }).then(function (res) {
           if (res.ok) {
@@ -1519,6 +1522,7 @@
       else linkHtml = '<div class="alert">কর্মী তালিকায় নেই — এই ব্যবহারকারীর কর্মী এন্ট্রি নেই। তালিকা থেকে কর্মীর সঙ্গে সংযোগ দিন, কর্মী হিসেবে যোগ করুন, অথবা অ্যাক্সেস বন্ধ করুন।</div>';
       U.openModal("<h3>" + esc(m.name) + "</h3>" + kv(t("email"), esc(m.email || "")) + kv("রোল", esc(H.roleLabel(D(), m.role))) + linkHtml +
         '<label>নাম<input id="mName" value="' + esc(m.name || "") + '"></label>' +
+        '<label>' + t("designation") + ' (প্রোফাইলে দেখাবে; খালি রাখলে রোলের নাম)<input id="mDesig" value="' + esc(m.designation || "") + '" placeholder="যেমন: ম্যানেজার / বিক্রয়কর্মী / হিসাবরক্ষক"></label>' +
         (isOwnerMember ? "" : '<label>রোল বাছুন (বাছলেই সেই রোলের অধিকার বসবে; পরে নিচে নিজের মতো বদলানো যাবে)<select id="mRole">' +
           H.allRoles(D()).filter(function (r) { return r.id !== "owner"; }).map(function (r) {
             return '<option value="' + esc(r.id) + '"' + (m.role === r.id ? " selected" : "") + ">" + esc(r.name) + "</option>";
@@ -1526,7 +1530,7 @@
           '<label>ছাড়ের সীমা (%) — খালি রাখলে সীমা নেই<input type="number" id="mDisc" min="0" max="100" step="any" value="' + esc(m.discountLimit != null ? m.discountLimit : "") + '"></label>' +
           '<div id="mBranches">' + branchPickerHTML(m.branches || []) + "</div>") +
         '<div class="acts">' +
-        '<button class="btn" id="mSave" type="button">' + (isOwnerMember ? "নাম সংরক্ষণ" : "অধিকার সংরক্ষণ") + "</button>" +
+        '<button class="btn" id="mSave" type="button">' + (isOwnerMember ? t("save") : "অধিকার সংরক্ষণ") + "</button>" +
         (isSelf ? '<span class="small muted">নিজের অ্যাক্সেস বন্ধ করা যাবে না।</span>' : '<button class="btn ' + (m.enabled ? "danger" : "") + '" id="mToggle" type="button">' + (m.enabled ? "বন্ধ করুন" : "চালু করুন") + "</button>") +
         '<button class="btn ghost" id="mClose" type="button">' + t("close") + "</button></div>",
         function (mm) {
@@ -1538,7 +1542,7 @@
             $("#mPerms", mm).innerHTML = permEditor(preset.p, preset.f, "m");
           });
           $("#mSave", mm).onclick = function () {
-            var patch = { name: val(mm, "#mName") };
+            var patch = { name: val(mm, "#mName"), designation: val(mm, "#mDesig") };
             if (!isOwnerMember) {
               var pf = readPerms(mm); patch.p = pf.p; patch.f = pf.f; patch.role = val(mm, "#mRole") || m.role;
               patch.discountLimit = val(mm, "#mDisc") === "" ? "" : numVal(mm, "#mDisc");

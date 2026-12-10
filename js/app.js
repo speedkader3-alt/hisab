@@ -4,7 +4,7 @@
   var H = root.H, S = root.S, N = root.Native || {};
   /* v1.0.19: সংস্করণের একটাই উৎস — সব লেবেল (সেটিংস, PC সাইডবার)
    * এখান থেকে আসে; পুরনো হার্ডকোড লেবেল আর থাকে না। */
-  var APP_VERSION = "1.0.22";
+  var APP_VERSION = "1.0.25";
   if (!H || !S) { document.body.innerHTML = "<p style='padding:20px'>ইঞ্জিন লোড হয়নি। অ্যাপ আবার খুলুন।</p>"; return; }
 
   /* ================= i18n ================= */
@@ -50,7 +50,10 @@
       payQR: "পেমেন্ট QR", totalPabo: "মোট পাবো", totalDebo: "মোট দেবো", tagada: "তাগাদা",
       reportShare: "রিপোর্ট শেয়ার", giveSell: "দিলাম/বেচা", gotIt: "পেলাম", confirm: "নিশ্চিত",
       multiBiz: "মাল্টি ব্যবসা", cashbox: "ক্যাশবক্স", msg: "মেসেজ", pulling: "ছেড়ে দিন — রিলোড হবে",
-      refreshing: "রিলোড হচ্ছে…", refreshed: "রিলোড হয়েছে ✔", version: "সংস্করণ"
+      refreshing: "রিলোড হচ্ছে…", refreshed: "রিলোড হয়েছে ✔", version: "সংস্করণ",
+      profile: "প্রোফাইল", designation: "পদবি", loginEmail: "লগইন ইমেইল", changePhoto: "ছবি বদলান", removePhoto: "ছবি সরান",
+      changePassword: "পাসওয়ার্ড বদল", currentPassword: "বর্তমান পাসওয়ার্ড", newPassword: "নতুন পাসওয়ার্ড", confirmPassword: "নতুন পাসওয়ার্ড আবার লিখুন",
+      myInfo: "আমার তথ্য", roleLabel: "ভূমিকা", branchScope: "শাখা", profileChoice: "প্রোফাইলে বাছাই বাকি", keepMine: "আমারটা রাখুন", keepTheirs: "অন্য ডিভাইসেরটা রাখুন"
     },
     en: {
       appName: "Confidence Hisab", dashboard: "Dashboard", purchase: "Purchase", sale: "Sale", reports: "Reports", more: "More",
@@ -93,7 +96,10 @@
       payQR: "Payment QR", totalPabo: "Total receivable", totalDebo: "Total payable", tagada: "Remind",
       reportShare: "Share report", giveSell: "Gave/Sold", gotIt: "Received", confirm: "Confirm",
       multiBiz: "Multi business", cashbox: "Cashbox", msg: "Message", pulling: "Release to refresh",
-      refreshing: "Refreshing…", refreshed: "Refreshed ✔", version: "Version"
+      refreshing: "Refreshing…", refreshed: "Refreshed ✔", version: "Version",
+      profile: "Profile", designation: "Designation", loginEmail: "Login email", changePhoto: "Change photo", removePhoto: "Remove photo",
+      changePassword: "Change password", currentPassword: "Current password", newPassword: "New password", confirmPassword: "Repeat new password",
+      myInfo: "My information", roleLabel: "Role", branchScope: "Branch", profileChoice: "Profile choice pending", keepMine: "Keep mine", keepTheirs: "Keep other device's"
     }
   };
   function lang() { return (S.D.settings && S.D.settings.lang) || "bn"; }
@@ -508,7 +514,7 @@
     var scroll = opts.keepScroll ? view.scrollTop : 0;
     $("#screenTitle").textContent = scr.titleKey ? (typeof scr.titleKey === "function" ? scr.titleKey(entry.params) : t(scr.titleKey)) : "";
     $("#shopName").textContent = (H.shopInfo(D()).name || t("appName"));
-    renderNav(); renderBranchBar();
+    renderNav(); renderBranchBar(); renderProfileChip();
     try { scr.fn(view, entry.params || {}); }
     catch (e) { view.innerHTML = '<div class="alert bad">' + esc(String(e && e.message || e)) + "</div>"; }
     if (opts.restore) restoreEntry(entry);
@@ -788,8 +794,32 @@
         };
       });
   }
+  /* v1.0.24: সংস্করণ-গেটের আটকানো পেজ — আপডেট ছাড়া ঢোকা যাবে না */
+  function gateVersionBlocked() {
+    var info = (S.versionBlockedInfo && S.versionBlockedInfo()) || {};
+    var unsent = 0;
+    try { unsent = S.unsentCount(); } catch (e) {}
+    var native = N.isNative && N.isNative();
+    showGate('<h1>নতুন সংস্করণ দরকার</h1>' +
+      '<p>এই ডিভাইসের সংস্করণ পুরনো। হিসাবের তথ্য নিরাপদ রাখতে <b>আপডেট করে তবেই</b> ঢুকতে হবে — পুরনো সংস্করণ দিয়ে আর কাজ করা যাবে না।</p>' +
+      '<p class="muted">এই ডিভাইসে আছে: <b>v' + esc(info.ownName || APP_VERSION) + '</b> · দরকার: <b>v' + esc(info.requiredName || "") + '</b> বা নতুন' +
+      (info.by ? ' · আপডেট করেছেন: ' + esc(info.by) : "") + '</p>' +
+      (native
+        ? '<p>করণীয়: নতুন APK ফাইলটি ইনস্টল করুন (আগেরটার উপরেই বসবে, তথ্য থাকবে), তারপর অ্যাপ আবার খুলুন।</p>'
+        : '<p>করণীয়: নতুন PC ফাইল (zip) আপলোড করে পেজ আবার লোড করুন। ফোনে হলে নতুন APK ইনস্টল করুন।</p>') +
+      (unsent > 0
+        ? '<p class="alert ok">তোমার ' + fmt(unsent) + 'টি না-পাঠানো এন্ট্রি নিরাপদে আছে — আপডেটের পর সেগুলো ক্লাউডে পাঠানো হবে।</p>'
+        : '<p class="muted">সব তথ্য ক্লাউডে সংরক্ষিত আছে।</p>') +
+      '<div class="acts"><button class="btn ghost" id="vbOut" type="button">' + t("logout") + '</button></div>' +
+      '<p class="small muted" style="text-align:center">' + t("appName") + " • " + t("version") + " " + APP_VERSION + "</p>",
+      function (b) {
+        var out = $("#vbOut", b);
+        if (out) out.onclick = function () { S.signOut(); };
+      });
+  }
   function onGate(state, extra) {
     App.gateState = state;
+    if (state === "ready" && S.versionBlockedInfo && S.versionBlockedInfo()) { gateVersionBlocked(); return; }
     if (state === "loading") gateLoading();
     else if (state === "login") gateLogin();
     else if (state === "rules") gateRules(extra);
@@ -3669,7 +3699,146 @@
     deliveryCharge: "ডেলিভারি চার্জ", multiUser: "একাধিক ব্যবহারকারী", dueReminder: "বকেয়া রিমাইন্ডার", belowCostWarn: "কেনা দামের নিচে বিক্রির সতর্কতা",
     khataEntry: "খাতা এন্ট্রি (দিলাম/পেলাম)", bizNotes: "ব্যবসার নোট", groupTagada: "গ্রুপ তাগাদা", payQR: "পেমেন্ট QR"
   };
-  screen("settings", "settings", function (el) {
+  /* ================= প্রোফাইল (v1.0.23) =================
+   * হেডারের ডান কর্নারে ছবি+নাম; চাপ দিলে প্রোফাইল পেজ — ছবি, নাম,
+   * পদবি, লগইন ইমেইল, শাখা। নিজের ছবি/নাম নিজে বদলানো যায়;
+   * পদবি শুধু মালিক বসান (খালি থাকলে রোলের নাম দেখায়)। */
+  var AVATAR_COLORS = ["#F97316", "#2563EB", "#059669", "#7C3AED", "#DB2777", "#0891B2", "#65A30D", "#B45309"];
+  function avatarColor(name) {
+    var s = String(name || "?"), h = 0;
+    for (var i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+    return AVATAR_COLORS[Math.abs(h) % AVATAR_COLORS.length];
+  }
+  function avatarInitial(name) {
+    var s = String(name || "").trim();
+    return s ? s.charAt(0).toUpperCase() : "?";
+  }
+  function avatarHTML(p, big) {
+    var cls = big ? "profile-avatar big" : "profile-avatar";
+    if (p && p.photo) return '<span class="' + cls + ' has-photo"><img src="' + p.photo + '" alt=""></span>';
+    return '<span class="' + cls + '" style="background:' + avatarColor(p && p.name) + '">' + esc(avatarInitial(p && p.name)) + "</span>";
+  }
+  function renderProfileChip() {
+    var btn = $("#profileBtn");
+    if (!btn) return;
+    var p = S.myProfile ? S.myProfile() : null;
+    if (!p) { btn.className = "profile-chip hide"; btn.innerHTML = ""; return; }
+    var short = String(p.name || "").trim().split(/\s+/)[0] || "";
+    if (short.length > 12) short = short.slice(0, 12);
+    btn.className = "profile-chip" + ((S.memberChoices && S.memberChoices().length) ? " has-choice" : "");
+    btn.innerHTML = avatarHTML(p, false) + '<span class="profile-name">' + esc(short) + "</span>";
+    btn.title = p.name || "";
+  }
+  screen("profile", "profile", function (el) {
+    var p = S.myProfile ? S.myProfile() : null;
+    if (!p) { el.innerHTML = '<div class="card"><p>' + t("noData") + "</p></div>"; return; }
+    var choices = S.memberChoices ? S.memberChoices() : [];
+    var choiceHtml = choices.map(function (c) {
+      var lbl = c.field === "photo" ? t("changePhoto") : t("name");
+      var mineTxt = c.field === "photo" ? (c.mine ? "ছবি বসানো" : "ছবি সরানো") : esc(c.mine || "");
+      var theirTxt = c.field === "photo" ? (c.theirs ? "ছবি বসানো" : "ছবি সরানো") : esc(c.theirs || "");
+      return '<div class="alert">⚠ ' + t("profileChoice") + " — " + esc(lbl) + ": " + t("keepMine") + " (" + mineTxt + ") / " + t("keepTheirs") + " (" + theirTxt + ")" +
+        '<div class="acts"><button class="btn sm" type="button" data-pchoice-mine="' + esc(c.field) + '">' + t("keepMine") + '</button>' +
+        '<button class="btn ghost sm" type="button" data-pchoice-theirs="' + esc(c.field) + '">' + t("keepTheirs") + "</button></div></div>";
+    }).join("");
+    el.innerHTML =
+      '<div class="card profile-head">' + avatarHTML(p, true) +
+      '<div class="profile-head-info"><div class="profile-fullname">' + esc(p.name || "") + "</div>" +
+      '<div class="profile-desig">' + esc(p.designation || "") + " · " + esc(p.branchText || "") + "</div>" +
+      (p.email ? '<div class="small muted">' + esc(p.email) + "</div>" : "") + "</div></div>" +
+      choiceHtml +
+      '<div class="card"><h3>' + t("myInfo") + "</h3>" +
+      kv(t("designation"), esc(p.designation || "")) +
+      kv(t("roleLabel"), esc(p.roleLabel || "")) +
+      kv(t("branchScope"), esc(p.branchText || "")) +
+      (p.multi ? kv(t("loginEmail"), '<span class="pf-email">' + esc(p.email || "") + "</span>") : "") +
+      '<label>' + t("name") + '<input id="pfName" value="' + esc(p.name || "") + '"></label>' +
+      '<div class="acts"><button class="btn" id="pfSaveName" type="button">' + t("save") + "</button>" +
+      '<button class="btn ghost" id="pfPhoto" type="button">' + t("changePhoto") + "</button>" +
+      (p.photo ? '<button class="btn ghost" id="pfPhotoDel" type="button">' + t("removePhoto") + "</button>" : "") + "</div>" +
+      (p.isOwner
+        ? '<label>' + t("designation") + '<input id="pfDesig" value="' + esc(p.designationRaw || "") + '" placeholder="যেমন: মালিক / ম্যানেজার"></label>' +
+          '<button class="btn block ghost" id="pfSaveDesig" type="button">' + t("designation") + " " + t("save") + "</button>"
+        : '<p class="small muted">' + t("designation") + " মালিক বসান — নিজে বদলানো যায় না।</p>") +
+      "</div>" +
+      '<div class="card"><h3>' + t("profile") + "</h3>" +
+      (p.multi ? '<button class="btn block ghost" id="pfPw" type="button">' + t("changePassword") + "</button>" : "") +
+      '<button class="btn block ghost" id="pfLock" type="button">🔒 ' + t("pinTitle") + "</button>" +
+      '<label>' + t("theme") + '<select id="pfTheme"><option value="light"' + ((S.getTheme ? S.getTheme() : "system") === "light" ? " selected" : "") + ">" + t("light") + '</option><option value="dark"' + ((S.getTheme ? S.getTheme() : "system") === "dark" ? " selected" : "") + ">" + t("dark") + '</option><option value="system"' + ((S.getTheme ? S.getTheme() : "system") === "system" ? " selected" : "") + ">" + t("system") + "</select></label>" +
+      (p.multi ? '<div class="acts"><button class="btn danger" id="pfOut" type="button">' + t("logout") + "</button></div>" : "") +
+      "</div>";
+    $all("[data-pchoice-mine]", el).forEach(function (b) {
+      b.onclick = function () { S.resolveMemberChoice(b.getAttribute("data-pchoice-mine"), true).then(function (r) { toast(r.ok ? t("saved") : (r.error || t("failed")), !r.ok); renderProfileChip(); rerender(); }); };
+    });
+    $all("[data-pchoice-theirs]", el).forEach(function (b) {
+      b.onclick = function () { S.resolveMemberChoice(b.getAttribute("data-pchoice-theirs"), false).then(function (r) { toast(r.ok ? t("saved") : (r.error || t("failed")), !r.ok); renderProfileChip(); rerender(); }); };
+    });
+    $("#pfSaveName", el).onclick = function () {
+      S.updateMyProfile({ name: val(el, "#pfName") }).then(function (r) {
+        toast(r.ok ? t("saved") : (r.error || t("failed")), !r.ok);
+        if (r.ok) { renderProfileChip(); rerender(); }
+      });
+    };
+    $("#pfPhoto", el).onclick = function () {
+      N.pickImage2(false).then(function (r) {
+        if (!r || !r.ok) { if (r && r.error) toast(r.error, true); return; }
+        return N.downscaleImage(r.dataUrl, 256, 0.85).then(function (small) {
+          return S.updateMyProfile({ photo: small });
+        }).then(function (res) {
+          toast(res && res.ok ? t("saved") : ((res && res.error) || t("failed")), !(res && res.ok));
+          if (res && res.ok) { renderProfileChip(); rerender(); }
+        });
+      }).catch(function () { toast("ছবি পড়া যায়নি — অন্য ছবি বাছুন।", true); });
+    };
+    var pd = $("#pfPhotoDel", el);
+    if (pd) pd.onclick = function () {
+      confirmDlg(t("removePhoto") + "?").then(function (ok) {
+        if (!ok) return;
+        S.updateMyProfile({ photo: "" }).then(function (r) {
+          toast(r.ok ? t("saved") : (r.error || t("failed")), !r.ok);
+          if (r.ok) { renderProfileChip(); rerender(); }
+        });
+      });
+    };
+    var sd = $("#pfSaveDesig", el);
+    if (sd) sd.onclick = function () {
+      S.setMemberDesignation(p.uid, val(el, "#pfDesig")).then(function (r) {
+        toast(r.ok ? t("saved") : (r.error || t("failed")), !r.ok);
+        if (r.ok) rerender();
+      });
+    };
+    var pw = $("#pfPw", el);
+    if (pw) pw.onclick = function () {
+      openModal("<h3>" + t("changePassword") + "</h3>" +
+        '<label>' + t("currentPassword") + '<input id="pwCur" type="password" autocomplete="current-password"></label>' +
+        '<label>' + t("newPassword") + '<input id="pwNew" type="password" autocomplete="new-password"></label>' +
+        '<label>' + t("confirmPassword") + '<input id="pwNew2" type="password" autocomplete="new-password"></label>' +
+        '<div id="pwMsg" class="bad small"></div>' +
+        '<div class="acts"><button class="btn" id="pwGo" type="button">' + t("changePassword") + '</button><button class="btn ghost" id="pwClose" type="button">' + t("close") + "</button></div>",
+        function (m) {
+          $("#pwClose", m).onclick = closeModal;
+          $("#pwGo", m).onclick = function () {
+            var n1 = val(m, "#pwNew"), n2 = val(m, "#pwNew2");
+            if (n1 !== n2) { $("#pwMsg", m).textContent = "দুইবার লেখা নতুন পাসওয়ার্ড মিলছে না।"; return; }
+            $("#pwMsg", m).textContent = t("loading");
+            S.changeMyPassword(val(m, "#pwCur"), n1).then(function (r) {
+              if (r.ok) { closeModal(); toast("পাসওয়ার্ড বদল হয়েছে ✔"); }
+              else $("#pwMsg", m).textContent = r.error || t("failed");
+            });
+          };
+        });
+    };
+    $("#pfLock", el).onclick = function () { go("settings", { focus: "lock" }); };
+    $("#pfTheme", el).onchange = function () {
+      if (S.setTheme) S.setTheme(val(el, "#pfTheme"));
+      applyTheme(); rerender();
+    };
+    var out = $("#pfOut", el);
+    if (out) out.onclick = function () {
+      confirmDlg(t("logout") + "?").then(function (ok) { if (ok) S.signOut(); });
+    };
+  });
+  screen("settings", "settings", function (el, params) {
     var st = settings();
     var feats = st.features || {};
     var owner = isOwner();
@@ -3702,7 +3871,7 @@
       "</select></label>" +
       '<label>রসিদের নিচের লেখা<input id="setReceiptFoot" value="' + esc((st.receipt || {}).footerText || "") + '"></label>' +
       '<button class="btn block" id="setSave1" type="button">' + t("save") + "</button></div>" +
-      '<div class="card"><h3>🔒 ' + t("pinTitle") + "</h3>" +
+      '<div class="card" id="lockCard"><h3>🔒 ' + t("pinTitle") + "</h3>" +
       '<p class="small muted">' + (lock.enabled ? "PIN লক চালু আছে।" : "PIN লক বন্ধ আছে।") + "</p>" +
       '<label>নতুন PIN (৪–৮ অঙ্ক)<input id="setPin" inputmode="numeric" type="password"></label>' +
       '<div class="acts"><button class="btn" id="setPinGo" type="button">PIN বসান</button>' +
@@ -3730,6 +3899,12 @@
       '<label>অনুমোদনের সীমা (৳)<input type="number" id="setTrThreshold" min="0" step="any" value="' + esc(st.transferApprovalThreshold || 0) + '"' + (owner ? "" : " disabled") + "></label>" +
       (owner ? '<button class="btn block" id="setSave4" type="button">' + t("save") + "</button>" : '<p class="small muted">শুধু মালিক এই সীমা বদলাতে পারেন।</p>') + "</div>" +
       ((S.syncChoiceCount && S.syncChoiceCount() > 0) ? '<div class="card"><h3>⚠ ' + t("syncChoices") + " (" + fmt(S.syncChoiceCount()) + 'টি)</h3><p class="small muted">দুই ডিভাইসে একই ঘরে আলাদা বদল হয়েছে। কোন মানটা থাকবে বাছুন — বাছা মান সব ডিভাইসে যাবে।</p><button class="btn block" id="setChoices" type="button">বাছাই করুন</button></div>' : "") +
+      (S.MULTI && owner ? '<div class="card"><h3>🔄 সংস্করণ-গেট</h3>' +
+        '<p class="small muted">সব ডিভাইসে একই সংস্করণ থাকতে হবে। নতুন সংস্করণ কোনো ডিভাইসে উঠলে বাকি ডিভাইসগুলো আপডেট না করে ঢুকতে পারবে না। এখন ন্যূনতম দরকারি সংস্করণ: <b>' +
+        esc((S.currentMarker && S.currentMarker().vc > 0) ? ("v" + (S.currentMarker().name || S.currentMarker().vc)) : "গেট এখনো ওঠেনি") + '</b> · এই ডিভাইসে: <b>v' + APP_VERSION + '</b></p>' +
+        '<p class="small muted">ভুল করে গেট উঠে গেলে (যেমন পরীক্ষার ফোনে নতুন বিল্ড উঠে গেলে) এখান থেকে নামাতে পারবেন। নামালে পুরনো ডিভাইস আবার ঢুকতে পারবে।</p>' +
+        '<div class="acts"><button class="btn" id="gateResetOwn" type="button">ন্যূনতম এই সংস্করণে নামান</button>' +
+        '<button class="btn danger" id="gateResetOff" type="button">গেট বন্ধ করুন</button></div></div>' : "") +
       '<div class="card"><h3>🏪 ' + t("shopInfo") + '</h3><button class="btn block ghost" id="setShop" type="button">' + t("shopInfo") + "</button>" +
       (S.MULTI ? '<div class="acts"><button class="btn danger" id="setOut" type="button">' + t("logout") + "</button></div>" : "") + "</div>" +
       '<p class="small muted" style="text-align:center">' + t("appName") + " • " + t("version") + (N.isNative && N.isNative() ? " " + APP_VERSION + "</p>" : " " + APP_VERSION + " (PC ওয়েব)</p>");
@@ -3820,6 +3995,11 @@
       });
     }
     drawDlvOpts();
+    /* v1.0.23: প্রোফাইল থেকে এলে অ্যাপ লকের কার্ডে স্ক্রল */
+    if (params && params.focus === "lock") {
+      var lc = $("#lockCard", el);
+      if (lc && lc.scrollIntoView) setTimeout(function () { try { lc.scrollIntoView({ block: "start" }); } catch (e) { lc.scrollIntoView(); } }, 60);
+    }
     var addDlv = $("#addDlvOpt", el);
     if (addDlv) addDlv.onclick = function () { dlvState.push({ id: "", label: "", needsName: false, cod: true }); drawDlvOpts(); };
     var svDlv = $("#svDlvOpt", el);
@@ -3834,6 +4014,19 @@
     $("#setShop", el).onclick = function () { go("shopInfo", {}); };
     var scb = $("#setChoices", el);
     if (scb) scb.onclick = function () { go("syncChoices", {}); };
+    var grOwn = $("#gateResetOwn", el), grOff = $("#gateResetOff", el);
+    if (grOwn) grOwn.onclick = function () {
+      confirmDlg("ন্যূনতম সংস্করণ এই ডিভাইসের সংস্করণে (v" + APP_VERSION + ") নামাবেন? পুরনো ডিভাইস আবার ঢুকতে পারবে।").then(function (ok) {
+        if (!ok) return;
+        S.resetVersionGate(S.appVersionCode()).then(function (r) { toast(r.ok ? "গেট নামানো হয়েছে ✔" : (r.error || "হয়নি"), !r.ok); if (r.ok) rerender(); });
+      });
+    };
+    if (grOff) grOff.onclick = function () {
+      confirmDlg("সংস্করণ-গেট পুরোপুরি বন্ধ করবেন? সব সংস্করণের ডিভাইস ঢুকতে পারবে।").then(function (ok) {
+        if (!ok) return;
+        S.resetVersionGate(0).then(function (r) { toast(r.ok ? "গেট বন্ধ হয়েছে ✔" : (r.error || "হয়নি"), !r.ok); if (r.ok) rerender(); });
+      });
+    };
     var out = $("#setOut", el);
     if (out) out.onclick = function () { S.signOut().then(function () { App.unlocked = false; }); };
   });
@@ -3990,6 +4183,9 @@
       if (S.setTheme) S.setTheme(cur); /* v1.0.22: থিম শুধু এই ডিভাইসে বদলায় */
       applyTheme(); rerender();
     };
+    var pbtn = $("#profileBtn");
+    if (pbtn) pbtn.onclick = function () { go("profile", {}); };
+    renderProfileChip();
     $("#searchBtn").onclick = function () {
       var bar = $("#searchBar");
       var open = bar.className.indexOf("hide") >= 0;
@@ -4033,6 +4229,15 @@
     });
     var conflictToasted = false;
     S.onChange(function (DD, ev, detail) {
+      /* v1.0.23: প্রোফাইল বদলালে হেডারের কর্নার হালনাগাদ */
+      if (ev === "members" || ev === "member" || ev === "user") {
+        renderProfileChip();
+        if (App.current && App.current.id === "profile") rerender();
+      }
+      if (ev === "memberChoice") {
+        renderProfileChip();
+        toast("প্রোফাইলের একই তথ্যে দুই ডিভাইসে বদল হয়েছে — প্রোফাইলে গিয়ে বাছাই করুন।", true);
+      }
       /* v1.0.19: ফোনের তথ্য মুছে গেলে ক্লাউড থেকে ফেরত আনার নোটিশ */
       if (ev === "snapshot" && detail && detail.restored) toast("ক্লাউড থেকে তথ্য ফিরিয়ে আনা হয়েছে ✔");
       /* v1.0.20: মোছা-ছড়ানো বাধা — ক্লাউড থেকে তথ্য অনেক কমে গেলে
@@ -4077,6 +4282,8 @@
       }
     });
     S.onGate(onGate);
+    S.onChange(function (D2, ev) { if (ev === "versionBlocked") gateVersionBlocked(); });
+    S.onChange(function (D2, ev) { if (ev === "versionUnblocked" && App.ready) { hideGate(); startApp(); } });
     if (N.onBackButton) N.onBackButton(handleBack);
     if (root.matchMedia) {
       try { root.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme); } catch (e) {}

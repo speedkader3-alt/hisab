@@ -2438,10 +2438,10 @@
     function N(n) { return fmtNum(n, S); }
     function it(a) { return (a || []).map(function (x) { return x.i + "×" + N(x.q) + "@" + N(x.u) + (x.d ? "(−" + N(x.d) + ")" : ""); }).join("; "); }
     function cs(a) { return (a || []).map(function (x) { return (x.n || "?") + ":" + N(x.a); }).join("; "); }
-    if (k === "p" || k === "s") return { "তারিখ": o.d, "পক্ষ": o.who || "", "মোবাইল": o.ph || "", "ঠিকানা": o.ad || "", "পণ্য": it(o.items), "খরচ": cs(o.costs), "ইনভয়েজ ডিসকাউন্ট": N(o.dc || 0) };
+    if (k === "p" || k === "s") return { "তারিখ": o.d, "পক্ষ": o.who || "", "মোবাইল": o.ph || "", "ঠিকানা": o.ad || "", "শাখা": branchName(D, branchOf(o)), "পণ্য": it(o.items), "খরচ": cs(o.costs), "ইনভয়েজ ডিসকাউন্ট": N(o.dc || 0) };
     if (k === "e") return { "তারিখ": o.d, "খাত": o.c, "বিবরণ": o.n || "", "টাকা": N(o.a) };
-    if (k === "t") return { "তারিখ": o.d, "মাধ্যম": o.m, "টাকা": N(o.a), "বিবরণ": o.n || "" };
-    if (k === "r") return { "তারিখ": o.d, "পণ্য": (o.items || []).map(function (x) { return x.i + "×" + N(x.q); }).join("; "), "কারণ": o.note || "" };
+    if (k === "t") return { "তারিখ": o.d, "মাধ্যম": o.m, "টাকা": N(o.a), "শাখা": o.branchId === "" ? "সাধারণ" : branchName(D, branchOf(o)), "বিবরণ": o.n || "" };
+    if (k === "r") return { "তারিখ": o.d, "শাখা": branchName(D, branchOf(o)), "পণ্য": (o.items || []).map(function (x) { return x.i + "×" + N(x.q); }).join("; "), "কারণ": o.note || "" };
     if (k === "a") return { "তারিখ": o.d, "পণ্য": o.i, "পরিমাণ": N(o.q), "বিবরণ": o.n || "" };
     if (k === "f") return { "খাত": o.c, "টাকা": N(o.a), "প্রতি মাসের": String(o.day), "মাধ্যম": o.m, "বিবরণ": o.n || "", "অটো": o.auto ? "হ্যাঁ" : "না" };
     if (k === "k") return { "নাম": o.n, "একক": o.unit || "", "বিক্রয় মূল্য": N(o.sp || 0), "কম স্টকের সীমা": N(o.min || 0) };

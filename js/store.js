@@ -22,6 +22,8 @@
   "use strict";
   var H = root.H || (typeof require !== "undefined" ? require("./engine.js") : null);
   if (!H) throw new Error("engine.js আগে লোড করুন (H পাওয়া যায়নি)");
+  /* v1.0.24: সংস্করণ-গেটের জন্য নিজের সংস্করণ (gradle versionCode-এর সঙ্গে মিলিয়ে) */
+  var APP_VC = 26, APP_VN = "1.0.25";
 
   /* ---------------- storage (localStorage বা মেমরি fallback) ---------------- */
   var memStore = {};
@@ -89,6 +91,28 @@
       return PHOTOS[pid] || BLOBS[PHOTO_BLOBKEY[pid]] || v;
     }
     return v;
+  }
+  /* v1.0.24: ছবির রেফারেন্স (ph:<id>) আর আসল ছবি (data:) একই মানের
+   * দুই রূপ। যে ডিভাইসে ছবির ভান্ডার নেই (জায়গা ভরা/ছবি হারানো) তার
+   * রেকর্ডে ph: রেফারেন্স থাকে; ক্লাউডে আসল ছবি থাকলে সেটাই নীরবে
+   * নেওয়া হয় ও ভান্ডার সারিয়ে তোলা হয় — নাহলে দুই ডিভাইস পালাক্রমে
+   * একে অপরের রূপ বদলে সিঙ্ক-মিলের ঘুরপাক তৈরি করে (2026-12-10-এর
+   * ঘটনা)। উল্টোটা হলে (ক্লাউডে ph:, এখানে আসল ছবি) আসল ছবি একবার
+   * ক্লাউডে ফেরত যায়, ঘটনা/ইতিহাস ছাড়াই। */
+  function isPhRef(v) { return typeof v === "string" && v.indexOf("ph:") === 0; }
+  function isDataUrl(v) { return typeof v === "string" && v.indexOf("data:") === 0; }
+  function healPhotoField(local, cloud, f) {
+    if (!local || !cloud) return false;
+    if (isPhRef(local[f]) && isDataUrl(cloud[f])) {
+      PHOTOS[local[f].slice(3)] = cloud[f];
+      local[f] = cloud[f];
+      return true;
+    }
+    return false;
+  }
+  function healPhotoRefs(local, cloud) {
+    var healed = healPhotoField(local, cloud, "image") | healPhotoField(local, cloud, "photo");
+    return !!healed;
   }
   function recordForCloud(record) {
     if (!record || typeof record !== "object") return record;
@@ -880,6 +904,7 @@
     if (sget(THEME_KEY) == null && D.settings && D.settings.theme) setTheme(D.settings.theme);
     if (D.settings) delete D.settings.theme;
     loadSyncBase(); loadChoices(); loadResolved();
+    checkVersionGate(null); /* v1.0.24: শেষ জানা চিহ্নে অফলাইনেও গেট */
     initIdbStorage(); /* v1.0.22: ছবি/স্ন্যাপশট IDB-তে (async; ব্যর্থ হলে localStorage পথই থাকে) */
     var recBoot = H.reconcileBranches(D, []); /* v1.0.20: অনাথ branchId main-এ, ডুপ্লিকেট শাখা এক */
     if (recBoot && (recBoot.remapped || recBoot.orphans)) lsave(); /* v1.0.21: বুটে মেলানো শাখা সংরক্ষিত থাকে */
@@ -916,6 +941,7 @@
     SYNCBASE = {}; SYNCBASE_LOADED = false; BASE_UPDATES = {}; baseDirty = false; baseFlushAt = 0;
     if (baseFlushTimer) { clearTimeout(baseFlushTimer); baseFlushTimer = null; }
     SYNC_CHOICES = []; CHOICES_LOADED = false; RESOLVED = {}; RESOLVED_LOADED = false; PENDING_MERGE_EVENTS = [];
+    VERSION_BLOCKED = null; MERGE_STREAK = null; MERGE_FROZEN_NOTE = false;
     if (startMembers.on) startMembers.on = 0;
     return load();
   }
@@ -1255,6 +1281,95 @@
       });
     });
   }
+  /* ---- v1.0.24: সংস্করণ-গেটের চিহ্ন ---- */
+  function markerOf(s) {
+    s = s || {};
+    return { vc: H.num(s.minVc) || 0, at: H.num(s.minVcAt) || 0, by: s.minVcBy || "", name: s.minVcName || "" };
+  }
+  function markerWins(a, b) { /* a জেতে কিনা b-এর উপর */
+    return a.at > b.at || (a.at === b.at && a.vc > b.vc);
+  }
+  var VERSION_BLOCKED = null; /* {requiredVc, requiredName, ownVc, ownName} */
+  function storedMarker() {
+    try { var o = JSON.parse(sget(KEY + "-minvc") || "null"); if (o && o.vc) return { vc: H.num(o.vc), at: H.num(o.at) || 0, by: o.by || "", name: o.name || "" }; } catch (e) {}
+    return { vc: 0, at: 0, by: "", name: "" };
+  }
+  function persistMarker(m) { if (m && m.vc > 0) sset(KEY + "-minvc", JSON.stringify(m)); }
+  function currentMarker() {
+    var m = storedMarker();
+    var sm = markerOf(D.settings);
+    if (markerWins(sm, m)) m = sm;
+    return m;
+  }
+  function versionBlockedInfo() { return VERSION_BLOCKED; }
+  function checkVersionGate(incomingSettings) {
+    if (!MULTI) { VERSION_BLOCKED = null; return null; }
+    var m = currentMarker();
+    if (incomingSettings) { var im = markerOf(incomingSettings); if (markerWins(im, m)) m = im; }
+    persistMarker(m);
+    if (m.vc > APP_VC) {
+      VERSION_BLOCKED = { requiredVc: m.vc, requiredName: m.name || ("v" + m.vc), ownVc: APP_VC, ownName: APP_VN, by: m.by || "" };
+      setStatus("⚠ নতুন সংস্করণ দরকার — আপডেট করে আবার ঢুকুন", 1);
+      emit("versionBlocked", VERSION_BLOCKED);
+      return VERSION_BLOCKED;
+    }
+    if (VERSION_BLOCKED) { VERSION_BLOCKED = null; emit("versionUnblocked", {}); }
+    return null;
+  }
+  /* পরিষ্কার সিঙ্ক-চক্রের পর নিজের সংস্করণ চিহ্নের চেয়ে নতুন হলে চিহ্ন ওঠে */
+  function raiseVersionMarker() {
+    if (!MULTI || VERSION_BLOCKED || !col) return;
+    var m = currentMarker();
+    if (APP_VC <= m.vc) return;
+    D.settings = D.settings || {};
+    D.settings.minVc = APP_VC; D.settings.minVcAt = Date.now();
+    D.settings.minVcBy = currentUserName(); D.settings.minVcName = APP_VN;
+    persistMarker(markerOf(D.settings));
+    saveSettings();
+  }
+  /* মালিকের পুনরুদ্ধার-ভালভ: চলমান (আটকানো নয়) ডিভাইস থেকে চিহ্ন নামানো */
+  function resetVersionGate(vc) {
+    if (!isOwner()) return Promise.resolve({ ok: false, error: "শুধু মালিক এই কাজ করতে পারবেন।" });
+    if (VERSION_BLOCKED) return Promise.resolve({ ok: false, error: "এই ডিভাইস আটকানো আছে — আগে আপডেট করুন।" });
+    vc = Math.max(0, Math.min(H.num(vc) || 0, APP_VC));
+    D.settings = D.settings || {};
+    if (vc > 0) { D.settings.minVc = vc; D.settings.minVcName = vc === APP_VC ? APP_VN : ("v" + vc); }
+    else { delete D.settings.minVc; delete D.settings.minVcName; }
+    D.settings.minVcAt = Date.now(); D.settings.minVcBy = currentUserName();
+    persistMarker(markerOf(D.settings));
+    return Promise.resolve(saveSettings()).then(function () {
+      return logHistory("সংস্করণ-গেট বদল", { k: "", ent: "সেটিংস", ref: "ন্যূনতম সংস্করণ", ch: [["ন্যূনতম সংস্করণ", "", vc > 0 ? ("v" + vc) : "গেট বন্ধ"]] }).then(function () {
+        emit("versionGateReset", { vc: vc });
+        return { ok: true, vc: vc };
+      });
+    });
+  }
+  /* ---- v1.0.24: সিঙ্ক-মিলের ঘুরপাক-ব্রেকার ----
+   * একই রেকর্ড পরপর ৩ চক্রে মিল-ঘটনা দিলে (মাঝে ব্যবহারকারীর এডিট
+   * ছাড়া) রেকর্ডটি এই ডিভাইসে স্থির থাকে: আর আপলোড/ইতিহাস নয়,
+   * base স্থানীয় মানেই বসে। আসল এডিট (put/del) স্থিরতা ভাঙে। */
+  var MERGE_STREAK = null;
+  function streakKey() { return KEY + "-mergestreak"; }
+  function loadStreak() {
+    if (MERGE_STREAK) return MERGE_STREAK;
+    try { var o = JSON.parse(sget(streakKey()) || "null"); MERGE_STREAK = (o && typeof o === "object") ? o : {}; } catch (e) { MERGE_STREAK = {}; }
+    return MERGE_STREAK;
+  }
+  function saveStreak() { sset(streakKey(), JSON.stringify(loadStreak())); }
+  function streakFrozen(docId) { var s = loadStreak()[docId]; return !!(s && s.frozen); }
+  function clearStreak(docId) { var m = loadStreak(); if (m[docId]) { delete m[docId]; saveStreak(); } }
+  var STREAK_COUNTING = false; /* শুধু apply-রিবিল্ডে গোনা হয় (probe-এ নয়) */
+  function noteMergeCycle(docId, hadEvents) {
+    if (!STREAK_COUNTING) return streakFrozen(docId);
+    var m = loadStreak();
+    if (!hadEvents) { if (m[docId] && !m[docId].frozen) { delete m[docId]; saveStreak(); } return false; }
+    var s = m[docId] || { n: 0 };
+    s.n = (s.n || 0) + 1; s.at = Date.now();
+    if (s.n >= 3) s.frozen = 1;
+    m[docId] = s; saveStreak();
+    return !!s.frozen;
+  }
+  var MERGE_FROZEN_NOTE = false;
   /* ঘরভিত্তিক মিল: base থাকলে তিন-পক্ষের মিল; না থাকলে পুরনো
    * পুরো-রেকর্ড আচরণ (ঘর ধরে প্রয়োগ, ফল একই)। */
   function mergeFields(kind, id, ref, local, cloud, events) {
@@ -1267,8 +1382,30 @@
     if (base) Object.keys(base).forEach(function (f) { fields[f] = 1; });
     merged._fs = Object.assign({}, (cloud && cloud._fs) || {});
     var localWon = false, clash = false;
+    /* v1.0.24: সংস্করণ-গেটের চিহ্ন (minVc/minVcAt/minVcBy/minVcName) একসঙ্গে
+     * মেলে — সর্বশেষ সিদ্ধান্ত (বড় minVcAt) জেতে, সমান হলে বড় সংস্করণ;
+     * নীরবে (ঘটনা/বাছাই নয়)। পুরনো ডিভাইস চিহ্ন নামাতে পারে না কারণ
+     * গেট তাকে লিখতেই দেয় না। */
+    if (kind === "settings") {
+      var lm = markerOf(local), cm = markerOf(cloud);
+      var win = (cm.at > lm.at || (cm.at === lm.at && cm.vc > lm.vc)) ? cm : lm;
+      if (win.vc > 0) { merged.minVc = win.vc; merged.minVcAt = win.at; merged.minVcBy = win.by; merged.minVcName = win.name; }
+      else { delete merged.minVc; delete merged.minVcAt; delete merged.minVcBy; delete merged.minVcName; }
+      delete fields.minVc; delete fields.minVcAt; delete fields.minVcBy; delete fields.minVcName;
+    }
     Object.keys(fields).forEach(function (f) {
       var lv = local ? local[f] : undefined, cv = cloud ? cloud[f] : undefined;
+      /* v1.0.24: ছবির দুই রূপ (ph: রেফারেন্স বনাম আসল ছবি) একই মান —
+       * আসল ছবিই থাকে, ঘটনা ছাড়া; স্থানীয় ভান্ডারও সারিয়ে ওঠে। */
+      if (isPhRef(lv) && isDataUrl(cv)) {
+        merged[f] = cv; merged._fs[f] = effStamp(cloud, f, undefined);
+        PHOTOS[lv.slice(3)] = cv;
+        return;
+      }
+      if (isDataUrl(lv) && isPhRef(cv)) {
+        merged[f] = lv; merged._fs[f] = effStamp(local, f, undefined); localWon = true;
+        return;
+      }
       var lh = fieldHash(lv), ch = fieldHash(cv);
       var bh = base ? baseHashOf(base[f]) : undefined;
       var bt = base ? baseTimeOf(base[f]) : 0;
@@ -1406,6 +1543,7 @@
   }
   function cput(kind, record, opts) {
     opts = opts || {};
+    if (VERSION_BLOCKED) return Promise.resolve(false); /* v1.0.24: আটকানো ডিভাইস লেখে না */
     if (kind === "settings") stampSettings();
     else if (kind !== "lockedMonths") stampRecord(record, kind, opts.changedFields);
     if (!opts.skipLocalSave) lsave();
@@ -1429,6 +1567,7 @@
   }
   function cdel(kind, id, opts) {
     opts = opts || {};
+    if (VERSION_BLOCKED) return Promise.resolve(false);
     if (!opts.skipLocalSave) lsave();
     if (!col) return Promise.resolve(true);
     markUnsent(kind, id, "del", "user");
@@ -1531,16 +1670,34 @@
     });
     return ops;
   }
+  /* v1.0.24: ইতিহাসের আপলোড ব্যর্থ হলে সীমিত চেষ্টা — ৫ রাউন্ড ব্যর্থ
+   * হলে এন্ট্রি এই ডিভাইসেই থাকে (একবার সৎ বার্তা), সিঙ্ক ঘুরপাক খায় না।
+   * "আবার পাঠান" চাপলে আবার চেষ্টা হয়। */
+  function histFailMap() {
+    try { var o = JSON.parse(sget(KEY + "-histfail") || "null"); return (o && typeof o === "object") ? o : {}; } catch (e) { return {}; }
+  }
+  function histFailSave(m) { sset(KEY + "-histfail", JSON.stringify(m)); }
   function applyOpResults(ops, results) {
     var denied = false, firstErr = null;
     ops.forEach(function (op, i) {
       var r = results[i];
       if (!r || r.skipped) return;
-      if (r.ok) clearUnsent(op.kind, op.id);
-      else {
+      if (r.ok) {
+        clearUnsent(op.kind, op.id);
+        if (op.kind === "l") { var hm = histFailMap(); if (hm[op.id]) { delete hm[op.id]; histFailSave(hm); } }
+      } else {
         setUnsentReason(op.kind, op.id, r.err);
         if (r.err && r.err.code === "permission-denied") denied = true;
         if (!firstErr) firstErr = r.err;
+        if (op.kind === "l") {
+          var hm2 = histFailMap();
+          hm2[op.id] = (hm2[op.id] || 0) + 1;
+          if (hm2[op.id] >= 5) {
+            clearUnsent("l", op.id);
+            setStatus("⚠ ইতিহাসের একটি এন্ট্রি ক্লাউডে পাঠানো যায়নি — এই ডিভাইসেই সংরক্ষিত আছে", 1);
+          }
+          histFailSave(hm2);
+        }
       }
     });
     return { denied: denied, firstErr: firstErr };
@@ -1559,6 +1716,7 @@
   /* v1.0.14: তালিকা থেকে একটা এন্ট্রি আলাদা করে আবার পাঠানো */
   function retryUnsentEntry(en) {
     if (!col || !en) return Promise.resolve({ ok: false, remaining: unsentCount() });
+    if (en.k === "l") { var hm3 = histFailMap(); if (hm3[en.id]) { delete hm3[en.id]; histFailSave(hm3); } markUnsent("l", en.id, "put"); }
     /* v1.0.20: আটকানো গণ-মোছা একটা একটা করেও পাঠানো যাবে না */
     if (isHeldDel(en) && heldDelInfo().held) return Promise.resolve({ ok: false, held: true, remaining: unsentCount() });
     return retryOneUnsent(en).then(function () {
@@ -1574,6 +1732,7 @@
    * আবার চেষ্টা; অন্য ব্যর্থতায় exponential backoff; সবই idle-তে। */
   function retryUnsent(opts) {
     opts = opts || {};
+    if (VERSION_BLOCKED) return Promise.resolve({ ok: false, retried: 0, remaining: unsentCount(), versionBlocked: true });
     if (!col || !unsentCount()) return Promise.resolve({ ok: true, retried: 0, remaining: unsentCount() });
     /* v1.0.20: খালি স্থানীয় অবস্থা ভরা ক্লাউডের উপরে উঠবে না —
      * শুধু ক্লাউড থেকে ফেরত আনা চলবে (মোছা-ছড়ানো বন্ধ)। */
@@ -1601,7 +1760,8 @@
       unsentRetrying = false; unsentPersistDeferred = false; flushUnsentPersist();
       setSyncBusy(false);
       var remaining = unsentCount();
-      if (out.denied && remaining > 0) {
+      var remainingNonHist = unsentList().filter(function (en) { return en.k !== "l"; }).length;
+      if (out.denied && remainingNonHist > 0) {
         setRetryHalt("permission-denied");
         if (out.firstErr) emitError(out.firstErr, { type: "permission-denied", msg: "এই কাজের অনুমতি নেই। সার্ভার আটকে দিয়েছে।" });
       } else if (remaining > 0 && remaining === heldDels().length && heldDelInfo().held) {
@@ -1655,7 +1815,9 @@
     return commitOps(ops).then(function (results) {
       var ap = applyOpResults(ops, results);
       histFlushing = false;
-      if (ap.denied) setRetryHalt("permission-denied");
+      /* v1.0.24: শুধু ইতিহাস আটকালে পুরো সিঙ্ক থামে না — সীমিত
+       * রাউন্ডে আবার চেষ্টা হয় (histFail সীমা পর্যন্ত) */
+      if (ap.denied && unsentCount() > 0) scheduleRetryUnsent(2000);
       waiters.forEach(function (r) { r(true); });
       updateSyncStatus();
       if (HISTQ.length) return flushHistoryQueue();
@@ -1665,6 +1827,7 @@
     });
   }
   function put(kind, record) {
+    if (record && record.id) clearStreak(docIdFor(kind, record.id)); /* v1.0.24: আসল এডিট স্থিরতা ভাঙে */
     if (kind === "settings") { D.settings = record; if (D.settings) delete D.settings.theme; save(); return cput("settings").then(function () { emit("put", { k: kind }); return record; }); }
     if (kind === "lockedMonths") { D.lockedMonths = record; save(); return cput("lockedMonths").then(function () { emit("put", { k: kind }); return record; }); }
     if (!Array.isArray(D[kind])) D[kind] = [];
@@ -1732,7 +1895,7 @@
   function logHistory(action, detail) {
     detail = detail || {};
     var entry = {
-      id: H.uid(), ts: new Date().toISOString(), by: currentUserName(),
+      id: H.uid(), ts: new Date().toISOString(), by: currentUserName(), _u: Date.now(), _dev: deviceId(),
       byId: (currentUser() && currentUser().id) || "",
       k: detail.k || "", ent: detail.ent || H.ENT[detail.k] || detail.k || "",
       ref: detail.ref || "", act: action, branchId: detail.branchId !== undefined ? detail.branchId : activeBranch() /* v1.0.17 (#3): "" = সাধারণ, প্রধান শাখা নয় */
@@ -1769,6 +1932,7 @@
    * error} ফেরত আসে, কিছুই মোছা হয় না। */
   function del(kind, id, opts) {
     opts = opts || {};
+    clearStreak(docIdFor(kind, id));
     var record = (D[kind] || []).find(function (x) { return x.id === id; });
     /* v1.0.16 (#1): অন্য শাখার রেকর্ড মোছা যাবে না।
      * v1.0.17 (#1/#2/#3): ঋণ-বিনিয়োগ (n)/সম্পদ (x)সহ সব শাখা-রেকর্ডে
@@ -1888,6 +2052,8 @@
       id: m.uid || m.id || "", uid: m.uid || m.id || "", name: m.name || "", email: m.email || "",
       role: m.role || "staff", code: m.code || "", enabled: m.enabled !== false,
       employeeId: m.employeeId || "",
+      /* v1.0.23: প্রোফাইল — পদবি (মালিক বসান) ও ছবি (নিজে বদলানো যায়) */
+      designation: m.designation || "", photo: m.photo || "",
       p: m.p || {}, f: m.f || {}, w: m.w || {}, canEdit: !!m.canEdit, canDel: !!m.canDel,
       branches: m.branches || []
     };
@@ -1952,6 +2118,257 @@
     return Object.assign(base, perms, ownerRec ? { name: ownerRec.name || base.name, email: ownerRec.email || "" } : {});
   }
   function setCurrentUser(id) { sset("hisab-current-user", id || ""); emit("user"); }
+  /* ---------------- প্রোফাইল (v1.0.23) ----------------
+   * হেডারের কর্নারে ছবি+নাম; প্রোফাইলে ছবি, নাম, পদবি, লগইন ইমেইল,
+   * শাখা। নিজের ছবি ও নাম নিজে বদলানো যায়; পদবি শুধু মালিক বসান
+   * (খালি থাকলে রোলের নাম — CEO/COO/কাস্টমসহ — দেখায়)। সদস্য ডক
+   * Firestore-এর members কালেকশনে থাকে; নিজের ঘর (name/photo) শুধু
+   * ওই ঘরগুলোতেই update() হয় — আলাদা ঘরের বদল দুই ডিভাইসেই থাকে।
+   * একই ঘরে দুই বদল হলে বাতিল নয়, বাছাই জমা হয় (নিচে)। */
+  var PROFILE_FIELDS = ["name", "photo"];
+  function localProfileKey() { return KEY + "-profile"; }
+  function loadLocalProfile() {
+    try { var o = JSON.parse(sget(localProfileKey()) || "null"); return (o && typeof o === "object") ? o : {}; } catch (e) { return {}; }
+  }
+  function saveLocalProfile(p) { sset(localProfileKey(), JSON.stringify(p || {})); }
+  function memberStamp(m, f) { return (m && m._fs && m._fs[f]) || 0; }
+  function mprofPendKey() { return KEY + "-mprof-pend"; }
+  function mprofChoiceKey() { return KEY + "-mprof-choice"; }
+  function loadMprofPend() {
+    try { var o = JSON.parse(sget(mprofPendKey()) || "null"); return (o && typeof o === "object" && !Array.isArray(o)) ? o : {}; } catch (e) { return {}; }
+  }
+  function saveMprofPend(o) { sset(mprofPendKey(), JSON.stringify(o || {})); }
+  function loadMprofChoices() {
+    try { var o = JSON.parse(sget(mprofChoiceKey()) || "null"); return Array.isArray(o) ? o : []; } catch (e) { return []; }
+  }
+  function saveMprofChoices(list) { sset(mprofChoiceKey(), JSON.stringify(list || [])); }
+  /* সদস্যের ছবি স্থানীয় ছবি-ভান্ডারে (IDB blob) রাখা হয় — রিস্টার্টে
+   * সাথে সাথে আসে; ক্লাউডে ছবি সদস্য ডকেই থাকে (অন্য ডিভাইস সেখান
+   * থেকে পায়), তাই রেফারেন্স আলাদা করে পাঠাতে হয় না। */
+  function registerMemberPhoto(uid, dataUrl) {
+    if (!uid) return;
+    var pid = "mem_" + uid;
+    if (typeof dataUrl === "string" && dataUrl.indexOf("data:") === 0) {
+      if (PHOTOS[pid] !== dataUrl) { PHOTOS[pid] = dataUrl; persistPhotos(); }
+    } else if (PHOTOS[pid]) { delete PHOTOS[pid]; persistPhotos(); }
+  }
+  function memberPhotoOf(m) {
+    if (!m) return "";
+    if (typeof m.photo === "string" && m.photo.indexOf("data:") === 0) return m.photo;
+    var uid = m.uid || m.id || "";
+    return (uid && PHOTOS["mem_" + uid]) || "";
+  }
+  /* পদবি: মালিকের বসানো লেখা → কর্মীর পদ → রোলের নাম (COO/CEO/কাস্টমসহ) */
+  function designationOf(m) {
+    if (!m) return "";
+    var d = String(m.designation || "").trim();
+    if (d) return d;
+    var emp = m.employeeId ? employeeById(m.employeeId) : null;
+    if (emp && String(emp.role || "").trim()) return String(emp.role).trim();
+    return H.roleLabel(D, m.role || "staff");
+  }
+  function branchScopeText(m) {
+    if (!m || m.role === "owner" || !Array.isArray(m.branches) || !m.branches.length) return "সব শাখা";
+    return m.branches.map(function (id) { return H.branchName(D, id); }).join(", ");
+  }
+  function myProfile() {
+    if (MULTI) {
+      if (!ME || !ME_UID) return null;
+      var m = Object.assign({ uid: ME_UID }, ME);
+      return {
+        uid: ME_UID, multi: true, name: m.name || "", email: m.email || "",
+        role: m.role || "staff", roleLabel: H.roleLabel(D, m.role || "staff"),
+        designation: designationOf(m), designationRaw: String(m.designation || ""),
+        photo: memberPhotoOf(m), branches: m.branches || [], branchText: branchScopeText(m),
+        employeeId: m.employeeId || "", isOwner: m.role === "owner"
+      };
+    }
+    var u = currentUser() || {};
+    var lp = loadLocalProfile();
+    var nm2 = lp.name || u.name || "মালিক";
+    return {
+      uid: u.id || "owner", multi: false, name: nm2, email: u.email || "",
+      role: "owner", roleLabel: H.roleLabel(D, "owner"),
+      designation: String(lp.designation || "").trim() || H.roleLabel(D, "owner"),
+      designationRaw: String(lp.designation || ""),
+      photo: (typeof lp.photo === "string" && lp.photo.indexOf("data:") === 0) ? lp.photo : (PHOTOS["mem_local"] || ""),
+      branches: [], branchText: "সব শাখা", employeeId: "", isOwner: true
+    };
+  }
+  /* ক্লাউড থেকে আসা নিজের সদস্য ডক মেলানো: পাঠানো-বাকি নিজের বদল
+   * ক্লাউডে পৌঁছালে মিলিয়ে দেওয়া; একই ঘরে অন্য ডিভাইসের নতুন বদল
+   * এলে বাছাই জমা (নিজের বদল হারায় না)। */
+  function memberMergeCheck(remote) {
+    if (!remote) return;
+    var pend = loadMprofPend();
+    var choices = loadMprofChoices();
+    var changed = false, newChoices = 0;
+    PROFILE_FIELDS.forEach(function (f) {
+      var p = pend[f];
+      if (!p) return;
+      var rv = remote[f] || "";
+      if (rv === p.value) { delete pend[f]; changed = true; return; }
+      if (memberStamp(remote, f) > (p.base || 0)) {
+        choices = choices.filter(function (c) { return c.field !== f; });
+        choices.push({ field: f, mine: p.value, theirs: rv, theirStamp: memberStamp(remote, f) });
+        delete pend[f]; changed = true; newChoices++;
+      }
+    });
+    if (changed) { saveMprofPend(pend); saveMprofChoices(choices); }
+    registerMemberPhoto(ME_UID, remote.photo || "");
+    if (newChoices) emit("memberChoice", { count: choices.length });
+  }
+  function applyPendingToMe() {
+    if (!ME) return;
+    var pend = loadMprofPend();
+    PROFILE_FIELDS.forEach(function (f) {
+      if (pend[f]) {
+        ME[f] = pend[f].value;
+        ME._fs = ME._fs || {}; ME._fs[f] = pend[f].stamp;
+      }
+    });
+  }
+  function memberChoices() { return loadMprofChoices(); }
+  function writeMyFields(fields, force) {
+    /* fields: {name?, photo?} — শুধু ওই ঘরগুলো update() হয় */
+    var stamp = Date.now();
+    var pend = loadMprofPend();
+    var prev = {};
+    var fs = Object.assign({}, (ME && ME._fs) || {});
+    Object.keys(fields).forEach(function (f) {
+      prev[f] = ME ? (ME[f] || "") : "";
+      pend[f] = { value: fields[f], stamp: stamp, base: memberStamp(ME, f) };
+      fs[f] = stamp;
+      if (ME) ME[f] = fields[f];
+    });
+    if (ME) { ME._fs = fs; ME._u = stamp; ME._dev = deviceId(); }
+    saveMprofPend(pend);
+    cacheMe();
+    if (fields.photo !== undefined) registerMemberPhoto(ME_UID, fields.photo);
+    emit("members");
+    var ref = fbFs.doc("shops/" + FBS.shop + "/members/" + ME_UID);
+    var payload = Object.assign({}, fields, { _fs: fs, _u: stamp, _dev: deviceId() });
+    var write = (ref && typeof ref.update === "function") ? ref.update(payload)
+      : ref.set(Object.assign({}, ME, payload));
+    return Promise.resolve(write).then(function () {
+      /* সার্ভার নিলে pending মিলিয়ে দেওয়া (snapshot-ও মেলাবে) */
+      var p2 = loadMprofPend();
+      Object.keys(fields).forEach(function (f) { if (p2[f] && p2[f].stamp === stamp) delete p2[f]; });
+      saveMprofPend(p2);
+      /* লেখা চলাকালীন একই ঘরে অন্য ডিভাইসের বদল এলে বাছাই জমেছে —
+       * এই লেখা যেন ওই বদল চুপচাপ মুছে না দেয়: ক্লাউডে অন্য
+       * ডিভাইসের মান ফিরিয়ে দেওয়া হয়, নিজের মান বাছাইয়ে থাকে */
+      var chs = loadMprofChoices().filter(function (c) { return fields[c.field] !== undefined; });
+      if (chs.length && ME) {
+        var fix = {}, fsFix = Object.assign({}, ME._fs || {});
+        chs.forEach(function (c) { fix[c.field] = c.theirs; fsFix[c.field] = c.theirStamp; ME[c.field] = c.theirs; });
+        ME._fs = fsFix; ME._u = Date.now();
+        cacheMe();
+        if (fix.photo !== undefined) registerMemberPhoto(ME_UID, fix.photo);
+        emit("members");
+        var ref2 = fbFs.doc("shops/" + FBS.shop + "/members/" + ME_UID);
+        var fixPayload = Object.assign({}, fix, { _fs: fsFix, _u: ME._u, _dev: deviceId() });
+        var fixWrite = (ref2 && typeof ref2.update === "function") ? ref2.update(fixPayload) : ref2.set(Object.assign({}, ME, fixPayload));
+        return Promise.resolve(fixWrite).then(function () { return { ok: true }; }).catch(function () { return { ok: true }; });
+      }
+      return { ok: true };
+    }).catch(function (e) {
+      /* অনুমতি না মিললে আগের মানে ফেরত — ভুল তথ্য দেখানো নয় */
+      var p3 = loadMprofPend();
+      Object.keys(fields).forEach(function (f) {
+        if (ME) ME[f] = prev[f];
+        if (p3[f] && p3[f].stamp === stamp) delete p3[f];
+      });
+      saveMprofPend(p3);
+      cacheMe();
+      if (fields.photo !== undefined) registerMemberPhoto(ME_UID, prev.photo || "");
+      emit("members");
+      var msg = fbErr(e);
+      if (e && (e.code === "permission-denied" || /permission/i.test(String(e.code || "")))) {
+        msg = "সার্ভার অনুমতি দিচ্ছে না। মালিককে Firebase নিয়ম হালনাগাদ করতে বলুন — নতুন নিয়ম সেটিংস → ব্যাকআপ ও ক্লাউড অংশে আছে।";
+      }
+      return { ok: false, error: msg };
+    });
+  }
+  function updateMyProfile(patch) {
+    patch = patch || {};
+    var fields = {};
+    if (patch.name !== undefined) {
+      var nmv = H.nm(patch.name || "");
+      if (!nmv) return Promise.resolve({ ok: false, code: "no-name", error: "নাম খালি রাখা যাবে না।" });
+      fields.name = nmv;
+    }
+    if (patch.photo !== undefined) {
+      var ph = String(patch.photo || "");
+      if (ph && ph.indexOf("data:") !== 0) return Promise.resolve({ ok: false, error: "ছবি পড়া যায়নি — অন্য ছবি বাছুন।" });
+      fields.photo = ph;
+    }
+    if (!Object.keys(fields).length) return Promise.resolve({ ok: true });
+    if (!MULTI) {
+      var lp = loadLocalProfile();
+      if (fields.name !== undefined) { lp.name = fields.name; sset("hisab-user", fields.name); }
+      if (fields.photo !== undefined) {
+        lp.photo = fields.photo;
+        if (fields.photo) { PHOTOS["mem_local"] = fields.photo; } else { delete PHOTOS["mem_local"]; }
+        persistPhotos();
+      }
+      saveLocalProfile(lp);
+      emit("members");
+      return Promise.resolve({ ok: true });
+    }
+    if (!ME || !ME_UID || !fbFs) return Promise.resolve({ ok: false, error: "লগইন তথ্য পাওয়া যায়নি।" });
+    var choices = loadMprofChoices();
+    var clash = Object.keys(fields).filter(function (f) { return choices.some(function (c) { return c.field === f; }); });
+    if (clash.length) return Promise.resolve({ ok: false, code: "choice", error: "একই তথ্যে অন্য ডিভাইসের বদলও আছে — আগে নিচের বাছাইটা শেষ করুন।" });
+    return writeMyFields(fields).then(function (r) {
+      if (r.ok && fields.name !== undefined && ME && ME.employeeId) {
+        /* কর্মীর নামও এক রাখা হয় — বেতনের পুরনো রেকর্ডে নামের
+         * স্ন্যাপশট থাকে, তাই ইতিহাস বদলায় না */
+        var emp = employeeById(ME.employeeId);
+        if (emp && emp.name !== fields.name) {
+          return addEmployee(Object.assign({}, emp, { name: fields.name }))
+            .then(function () { return r; }).catch(function () { return r; });
+        }
+      }
+      return r;
+    });
+  }
+  function resolveMemberChoice(field, keepMine) {
+    var choices = loadMprofChoices();
+    var c = choices.find(function (x) { return x.field === field; });
+    if (!c) return Promise.resolve({ ok: false, error: "বাছাই পাওয়া যায়নি।" });
+    choices = choices.filter(function (x) { return x.field !== field; });
+    saveMprofChoices(choices);
+    if (!keepMine) { emit("members"); return Promise.resolve({ ok: true }); }
+    var fields = {}; fields[field] = c.mine;
+    return writeMyFields(fields, true);
+  }
+  /* পদবি শুধু মালিক বসান (নিজেরটাও মালিক নিজে বসাতে পারেন) */
+  function setMemberDesignation(uid, text) {
+    if (!MULTI) {
+      var lp = loadLocalProfile();
+      lp.designation = String(text || "").trim().slice(0, 60);
+      saveLocalProfile(lp);
+      emit("members");
+      return Promise.resolve({ ok: true });
+    }
+    if (!isOwner()) return Promise.resolve({ ok: false, code: "owner-only", error: "পদবি শুধু মালিক বসাতে পারেন।" });
+    return updateMember(uid, { designation: String(text || "").trim().slice(0, 60) });
+  }
+  function changeMyPassword(curPw, newPw) {
+    if (!MULTI || !fbAuth || !fbAuth.currentUser) return Promise.resolve({ ok: false, error: "ক্লাউড লগইন ছাড়া পাসওয়ার্ড বদলানো যাবে না।" });
+    newPw = String(newPw || "");
+    if (newPw.length < 6) return Promise.resolve({ ok: false, error: "নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের দিন।" });
+    var user = fbAuth.currentUser;
+    var email = user.email || (ME && ME.email) || "";
+    var cred;
+    try { cred = root.firebase.auth.EmailAuthProvider.credential(email, String(curPw || "")); }
+    catch (e) { return Promise.resolve({ ok: false, error: fbErr(e) }); }
+    return user.reauthenticateWithCredential(cred)
+      .then(function () { return user.updatePassword(newPw); })
+      .then(function () { return { ok: true }; })
+      .catch(function (e) { return { ok: false, error: fbErr(e) }; });
+  }
   function can(area, level) { return H.userCan(currentUser(), area, level); }
   function flag(f) { return H.userFlag(currentUser(), f); }
   function canBranch(branchId) {
@@ -2067,10 +2484,24 @@
       .then(function () { return logCreate("p", built.invoice); })
       .then(function () { emit("change", { op: "addPurchase" }); return storageFail() || { ok: true, warnings: withPartyWarning(v.warnings, dupEx ? dupMobileWarning("p", dupEx) : null), partyReused: dupEx || undefined, invoice: built.invoice, txs: built.txs }; });
   }
+  /* v1.0.25: ইনভয়েজের শাখা বদলালে সংযুক্ত রেকর্ডও (পরিশোধ/প্রাপ্তি/
+   * খরচের লেনদেন, রিটার্ন, ডেলিভারি প্রাপ্তি) একই শাখায় যায় —
+   * নাহলে বকেয়া এক শাখায় আর ক্যাশ অন্য শাখায় আটকে থাকত। */
+  function invoiceBranchMoveJobs(o, newBranch) {
+    var jobs = [];
+    (D.t || []).forEach(function (t) { if (t && t.ref === o.id && H.branchOf(t) !== newBranch) { t.branchId = newBranch; jobs.push(put("t", t)); } });
+    (D.r || []).forEach(function (r) { if (r && r.ref === o.id && H.branchOf(r) !== newBranch) { r.branchId = newBranch; jobs.push(put("r", r)); } });
+    (D.dsettle || []).forEach(function (x) { if (x && x.saleId === o.id && H.branchOf(x) !== newBranch) { x.branchId = newBranch; jobs.push(put("dsettle", x)); } });
+    return jobs;
+  }
   function editPurchase(id, input) {
     var o = (D.p || []).find(function (x) { return x.id === id; });
     if (!o) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ইনভয়েজ পাওয়া যায়নি।" }], warnings: [] });
     var bd = branchDeny(o); if (bd) return Promise.resolve(bd);
+    /* v1.0.25: এডিটে শাখা বদল — আগে input.branchId ফর্ম থেকে এলেও
+     * বসানোই হতো না, সেভ সফল দেখিয়ে শাখা পুরনোটাই থেকে যেত। */
+    var newBranchP = input.branchId || "";
+    if (newBranchP && !canBranch(newBranchP)) return Promise.resolve(branchDenyMsg(newBranchP, "যে শাখায় নিতে চাইছেন (" + H.branchName(D, newBranchP) + ") সেখানে কাজের অনুমতি নেই।"));
     var v = validateOrFail(Object.assign({ kind: "p", editingId: id }, input));
     if (!v.ok) return Promise.resolve(v);
     var cn = confirmNeeded(v, input); if (cn) return Promise.resolve(cn);
@@ -2081,7 +2512,11 @@
     o.items = items; o.costs = costs;
     o.dc = H.round2(input.dc != null ? H.num(input.dc) : H.invoiceDiscount(input.dv, input.du === "%", H.tv(o))); /* v1.0.17 (#5) */
     if (input.dueDate !== undefined) o.dueDate = input.dueDate;
-    return put("p", o).then(function () { return logEdit("p", before, o); })
+    var movedP = !!(newBranchP && H.branchOf(o) !== newBranchP);
+    if (newBranchP) o.branchId = newBranchP;
+    var jobsP = [put("p", o)];
+    if (movedP) jobsP = jobsP.concat(invoiceBranchMoveJobs(o, newBranchP));
+    return Promise.all(jobsP).then(function () { return logEdit("p", before, o); })
       .then(function () { emit("change", { op: "editPurchase" }); return { ok: true, warnings: withPartyWarning(v.warnings, dupExP ? dupMobileWarning("p", dupExP) : null), partyReused: dupExP || undefined, invoice: o }; });
   }
   function addSale(input) {
@@ -2100,6 +2535,9 @@
     var o = (D.s || []).find(function (x) { return x.id === id; });
     if (!o) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ইনভয়েজ পাওয়া যায়নি।" }], warnings: [] });
     var bd = branchDeny(o); if (bd) return Promise.resolve(bd);
+    /* v1.0.25: এডিটে শাখা বদল (ক্রয়ের মতোই — আগে বসানো হতো না) */
+    var newBranchS = input.branchId || "";
+    if (newBranchS && !canBranch(newBranchS)) return Promise.resolve(branchDenyMsg(newBranchS, "যে শাখায় নিতে চাইছেন (" + H.branchName(D, newBranchS) + ") সেখানে কাজের অনুমতি নেই।"));
     var v = validateOrFail(Object.assign({ kind: "s", editingId: id }, input));
     if (!v.ok) return Promise.resolve(v);
     var cn = confirmNeeded(v, input); if (cn) return Promise.resolve(cn);
@@ -2111,11 +2549,14 @@
     o.dc = H.round2(input.dc != null ? H.num(input.dc) : H.invoiceDiscount(input.dv, input.du === "%", H.tv(o))); /* v1.0.17 (#5) */
     if (input.dlv !== undefined) { if (H.num(input.dlv) > 0) o.dlv = H.round2(H.num(input.dlv)); else delete o.dlv; }
     if (input.dueDate !== undefined) o.dueDate = input.dueDate;
+    var movedS = !!(newBranchS && H.branchOf(o) !== newBranchS);
+    if (newBranchS) o.branchId = newBranchS; /* খরচ-লেনদেন পুনঃতৈরির আগেই — নতুন শাখাতেই তৈরি হবে */
     /* v1.0.10: ডেলিভারির ধরন (বাধ্যতামূলক — validateEntry যাচাই করেছে) */
     H.applyDeliveryToSale(D, o, input);
     H.attachSaleAllocations(D, o); /* v1.0.7: এডিটের পর ব্যাচ-বরাদ্দ নতুন অবস্থান অনুযায়ী */
     var costRes = H.rebuildSaleCostTx(D, o, input.scm);
     var jobs = [put("s", o)];
+    if (movedS) jobs = jobs.concat(invoiceBranchMoveJobs(o, newBranchS));
     costRes.removed.forEach(function (t) { jobs.push(cdel("t", t.id)); });
     if (costRes.tx) jobs.push(cput("t", costRes.tx));
     return Promise.all(jobs).then(function () { return logEdit("s", before, o); })
@@ -3114,10 +3555,11 @@
       "      match /members/{uid} {\n" +
       "        allow read: if request.auth != null && (request.auth.uid == uid || isOwner() || isRoleOwner());\n" +
       "        allow write: if isOwner() || isRoleOwner();\n" +
+      "        allow update: if request.auth != null && request.auth.uid == uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'photo', '_fs', '_u', '_dev']);\n" +
       "      }\n" +
       "      match /docs/{id} {\n" +
       "        allow read: if isMember();\n" +
-      "        allow create: if isMember() && kindOk(id);\n" +
+      "        allow create: if isMember() && (kindOk(id) || id.matches('l_.*'));\n" +
       "        allow update: if isMember() && kindOk(id) && (isOwner() || me().canEdit == true);\n" +
       "        allow delete: if isMember() && kindOk(id) && (isOwner() || (!id.matches('l_.*') && (me().canDel == true || (id.matches('t_.*') && me().canEdit == true))));\n" +
       "      }\n" +
@@ -3152,7 +3594,8 @@
     for (var i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
     return "c" + h + ":" + s.length;
   }
-  function rebuildFromDocs(docs) {
+  function rebuildFromDocs(docs, forApply) {
+    STREAK_COUNTING = !!forApply;
     /* v1.0.16 (#12): অন্য ডিভাইসের লেখা স্থানীয় বদলকে বাতিল করলে ধরা হয় —
      * স্থানীয় রেকর্ড UNSENT-এ নেই (আগে সিঙ্ক হয়েছিল), ক্লাউডের সংস্করণ
      * আলাদা ও অন্য ডিভাইসের নতুন ছাপসহ।
@@ -3190,13 +3633,31 @@
     });
     /* v1.0.22: সেটিংসও ঘর ধরে মেলে (থিম বাদে — থিম ডিভাইস-স্থানীয়) */
     if (settingsDoc && typeof settingsDoc === "object") {
-      var sm = mergeFields("settings", "", "সেটিংস", D.settings || {}, settingsDoc, events);
-      n.settings = sm.merged;
-      delete n.settings.theme;
-      if (stableContent(n.settings) !== stableContent(settingsDoc)) markUnsent("settings", "", "put");
-      else BASE_UPDATES[docIdFor("settings", "")] = baseOfSettings(n.settings);
-      if (sm.clash || stableContent(n.settings) !== stableContent(D.settings || {})) {
-        PENDING_CONFLICTS.push({ k: "settings", id: "", ref: "সেটিংস", docId: docIdFor("settings", ""), fp: conflictFingerprint(settingsDoc) });
+      var sDocId = docIdFor("settings", "");
+      if (streakFrozen(sDocId)) {
+        /* v1.0.24: ঘুরপাক-ব্রেকার — সেটিংস স্থির; শুধু গেটের চিহ্ন হালনাগাদ হয় */
+        n.settings = H.clone(D.settings || {});
+        var fm = markerOf(settingsDoc), lm2 = markerOf(n.settings);
+        if (markerWins(fm, lm2)) { n.settings.minVc = fm.vc; n.settings.minVcAt = fm.at; n.settings.minVcBy = fm.by; n.settings.minVcName = fm.name; }
+        delete n.settings.theme;
+        BASE_UPDATES[sDocId] = baseOfSettings(n.settings);
+        clearUnsent("settings", "");
+      } else {
+        var evB = events.length;
+        var sm = mergeFields("settings", "", "সেটিংস", D.settings || {}, settingsDoc, events);
+        n.settings = sm.merged;
+        delete n.settings.theme;
+        var sFrozen = noteMergeCycle(sDocId, events.length > evB || stableContent(n.settings) !== stableContent(settingsDoc));
+        if (sFrozen) {
+          events.splice(evB, events.length - evB);
+          BASE_UPDATES[sDocId] = baseOfSettings(n.settings);
+          clearUnsent("settings", "");
+          MERGE_FROZEN_NOTE = true;
+        } else if (stableContent(n.settings) !== stableContent(settingsDoc)) markUnsent("settings", "", "put");
+        else BASE_UPDATES[sDocId] = baseOfSettings(n.settings);
+        if (sm.clash || stableContent(n.settings) !== stableContent(D.settings || {})) {
+          PENDING_CONFLICTS.push({ k: "settings", id: "", ref: "সেটিংস", docId: sDocId, fp: conflictFingerprint(settingsDoc) });
+        }
       }
     } else if (D.settings) {
       n.settings = H.clone(D.settings);
@@ -3231,21 +3692,51 @@
         /* v1.0.22: না-যাওয়া স্থানীয় বদলও ঘর ধরে মেলে — নিজের
          * বদলানো ঘর সুরক্ষিত, অন্য ডিভাইসের আলাদা ঘরের বদলও থাকে। */
         var cloudRec = n[en.k][ix];
-        if (stableContent(local) === stableContent(cloudRec)) {
-          BASE_UPDATES[docIdFor(en.k, en.id)] = baseOf(cloudRec);
+        var uDocId = docIdFor(en.k, en.id);
+        healPhotoRefs(local, cloudRec); /* v1.0.24: ছবির রূপের পার্থক্য বদল নয় */
+        if (en.k === "l" || en.k === "history") {
+          /* v1.0.24: ইতিহাস মিল-ঘটনা তৈরি করে না — ক্লাউডেরটাই থাকে */
+          BASE_UPDATES[uDocId] = baseOf(cloudRec);
+          clearUnsent(en.k, en.id);
+        } else if (streakFrozen(uDocId)) {
+          n[en.k][ix] = H.clone(local);
+          BASE_UPDATES[uDocId] = baseOf(local);
+          clearUnsent(en.k, en.id);
+        } else if (stableContent(local) === stableContent(cloudRec)) {
+          BASE_UPDATES[uDocId] = baseOf(cloudRec);
           clearUnsent(en.k, en.id); /* ক্লাউডে ইতিমধ্যে একই মান */
+          noteMergeCycle(uDocId, false);
         } else {
+          var evB2 = events.length;
           var mr2 = mergeFields(en.k, en.id, H.refOf(en.k, local), local, cloudRec, events);
           n[en.k][ix] = mr2.merged;
-          if (stableContent(mr2.merged) === stableContent(cloudRec)) {
-            BASE_UPDATES[docIdFor(en.k, en.id)] = baseOf(mr2.merged);
+          var uFrozen = noteMergeCycle(uDocId, events.length > evB2 || stableContent(mr2.merged) !== stableContent(cloudRec));
+          if (uFrozen) {
+            events.splice(evB2, events.length - evB2);
+            BASE_UPDATES[uDocId] = baseOf(mr2.merged);
+            clearUnsent(en.k, en.id);
+            MERGE_FROZEN_NOTE = true;
+          } else if (stableContent(mr2.merged) === stableContent(cloudRec)) {
+            BASE_UPDATES[uDocId] = baseOf(mr2.merged);
             clearUnsent(en.k, en.id);
           }
           if (stableContent(mr2.merged) !== stableContent(local) || mr2.clash) {
-            PENDING_CONFLICTS.push({ k: en.k, id: en.id, ref: H.refOf(en.k, cloudRec), docId: docIdFor(en.k, en.id), fp: conflictFingerprint(cloudRec) });
+            PENDING_CONFLICTS.push({ k: en.k, id: en.id, ref: H.refOf(en.k, cloudRec), docId: uDocId, fp: conflictFingerprint(cloudRec) });
           }
         }
-      } else if (ix >= 0) n[en.k][ix] = H.clone(local); else n[en.k].push(H.clone(local));
+      } else if (ix >= 0) {
+        /* base না থাকলেও আপলোড-ঘটানো পার্থক্য ঘুরপাকের হিসাবে যায় */
+        var uDocId2 = docIdFor(en.k, en.id);
+        healPhotoRefs(local, n[en.k][ix]);
+        if (en.k !== "l" && en.k !== "history" && stableContent(local) !== stableContent(n[en.k][ix])) {
+          if (noteMergeCycle(uDocId2, true)) {
+            BASE_UPDATES[uDocId2] = baseOf(local);
+            clearUnsent(en.k, en.id);
+            MERGE_FROZEN_NOTE = true;
+          }
+        } else if (en.k !== "l" && en.k !== "history") noteMergeCycle(uDocId2, false);
+        n[en.k][ix] = H.clone(local);
+      } else n[en.k].push(H.clone(local));
     });
     /* v1.0.19: সুরক্ষা-মার্জ — ক্লাউড স্ন্যাপশট স্থানীয় নতুন রেকর্ডকে
      * কখনো পেছনে ফেলবে না। স্থানীয় রেকর্ডের আসল এডিট-ছাপ (_bf নয়)
@@ -3268,20 +3759,44 @@
         if (ix >= 0) {
           if (lockSet[docId]) { delete lockSet[docId]; lockChanged = true; }
           var cloud = n[kind][ix];
-          if (stableContent(local) === stableContent(cloud)) {
+          healPhotoRefs(local, cloud); /* v1.0.24: ছবির রূপের পার্থক্য বদল নয় */
+          if (kind === "l" || kind === "history") {
+            /* v1.0.24: ইতিহাস কখনো মিল-ঘটনা/ইতিহাস তৈরি করে না */
             BASE_UPDATES[docId] = baseOf(cloud);
+          } else if (streakFrozen(docId)) {
+            /* v1.0.24: ঘুরপাক-ব্রেকার — রেকর্ড স্থির, ক্লাউডের পার্থক্য উপেক্ষা */
+            n[kind][ix] = H.clone(local);
+            BASE_UPDATES[docId] = baseOf(local);
+            clearUnsent(kind, local.id);
+          } else if (stableContent(local) === stableContent(cloud)) {
+            BASE_UPDATES[docId] = baseOf(cloud);
+            noteMergeCycle(docId, false);
           } else {
             /* v1.0.22: ঘরভিত্তিক মিল — আলাদা ঘরের বদল দুটোই থাকে,
              * একই ঘরের বদল বাছাই সারিতে যায়। base না থাকলে
              * আগের পুরো-রেকর্ড সুরক্ষা-মার্জের ফলই আসে। */
+            var evB3 = events.length;
             var mr = mergeFields(kind, local.id, H.refOf(kind, local), local, cloud, events);
             n[kind][ix] = mr.merged;
-            if (stableContent(mr.merged) !== stableContent(cloud)) markUnsent(kind, local.id, "put");
+            /* আপলোড-ঘটানো মিলও ঘুরপাকের লক্ষণ (ঘটনা ছাড়া ছবি-মেরামতসহ) */
+            var pFrozen = noteMergeCycle(docId, events.length > evB3 || stableContent(mr.merged) !== stableContent(cloud));
+            if (pFrozen) {
+              events.splice(evB3, events.length - evB3);
+              BASE_UPDATES[docId] = baseOf(mr.merged);
+              clearUnsent(kind, local.id);
+              MERGE_FROZEN_NOTE = true;
+            } else if (stableContent(mr.merged) !== stableContent(cloud)) markUnsent(kind, local.id, "put");
             else BASE_UPDATES[docId] = baseOf(mr.merged);
             if (stableContent(mr.merged) !== stableContent(local) || mr.clash) {
               PENDING_CONFLICTS.push({ k: kind, id: local.id, ref: H.refOf(kind, cloud), docId: docId, fp: conflictFingerprint(cloud) });
             }
           }
+        } else if (kind === "l") {
+          /* v1.0.24: ইতিহাস (l) append-only — ক্লাউডে না থাকলে স্থানীয়
+           * এন্ট্রি থাকে (আপলোড বাকি বা সীমা-শেষে ডিভাইসেই); হারায় না।
+           * "history" তালিকা l থেকেই তৈরি হয়, আলাদা সিঙ্ক নয়। */
+          n[kind].push(H.clone(local));
+          if ((histFailMap()[local.id] || 0) < 5) markUnsent(kind, local.id, "put");
         } else {
           /* শেষ সিঙ্কের পরে এই ডিভাইসে তৈরি রেকর্ডই থাকে; সিঙ্ক-ইতিহাস
            * না থাকলে (lastSync 0) ক্লাউডই সত্য — অন্য ডিভাইসের মোছা
@@ -3366,7 +3881,21 @@
     if (recKeys.length > 6) ch.push(["আরো " + (recKeys.length - 6) + "টি রেকর্ডে বদল মিলেছে", "", ""]);
     var refs = recKeys.slice(0, 5).map(function (key) { return byRec[key][0].ref; }).filter(Boolean).join(", ");
     var hasClash = events.some(function (e) { return e.clash; });
-    logHistory(hasClash ? "সিঙ্ক-বাছাই দরকার" : "সিঙ্ক-মিল", { k: "", ent: "সিঙ্ক", ref: refs, ch: ch }).catch(function () {});
+    /* v1.0.24: একই মিলের ইতিহাস বারবার নয় — একই ঘটনার ছাপ এক
+     * মিনিটের মধ্যে আবার এলে বাদ (নতুন বদল হলে ছাপ বদলায়, লেখা হয়)।
+     * বাছাই থাকলে সবসময় লেখা হয়। */
+    var evFp = events.map(function (e) { return e.k + "|" + e.id + "|" + e.field + "|" + fieldHash(e.to); }).sort().join(";");
+    var lastFp = sget(KEY + "-synchistfp") || "";
+    var lastHistAt = H.num(sget(KEY + "-synchistat")) || 0;
+    if (hasClash || evFp !== lastFp || Date.now() - lastHistAt >= 60000) {
+      sset(KEY + "-synchistfp", evFp);
+      sset(KEY + "-synchistat", String(Date.now()));
+      logHistory(hasClash ? "সিঙ্ক-বাছাই দরকার" : "সিঙ্ক-মিল", { k: "", ent: "সিঙ্ক", ref: refs, ch: ch }).catch(function () {});
+    }
+    if (MERGE_FROZEN_NOTE) {
+      MERGE_FROZEN_NOTE = false;
+      setStatus("⚠ একটি রেকর্ড বারবার সিঙ্ক-মিল হচ্ছিল — এই ডিভাইসে স্থির রাখা হয়েছে", 1);
+    }
     emit("syncConflict", { count: conflicts.length, items: conflicts, choices: syncChoiceCount(), merges: recKeys.length });
     if (syncChoiceCount() > 0) setStatus("⚠ " + syncChoiceCount() + "টি সিঙ্ক বাছাই বাকি — দেখতে চাপ দিন", 1);
     else if (conflicts.length) setStatus("অন্য ডিভাইস থেকে বদল এসেছে — ইতিহাসে বিস্তারিত আছে", 1);
@@ -3405,7 +3934,7 @@
   }
   function applySnapshotData(docs, empty) {
     var localCount = countRecords(D);
-    var newD = rebuildFromDocs(docs);
+    var newD = rebuildFromDocs(docs, true);
     if (localCount > 0 && countRecords(newD) !== localCount) takeSnapshot("presync");
     var restored = businessCount(D) === 0 && (docs || []).length > 0;
     D = newD;
@@ -3449,6 +3978,12 @@
     return Promise.resolve({ ok: true });
   }
   function processSnapshot(docs, empty) {
+    /* v1.0.24: সংস্করণ-গেট — মিল/আপলোডের আগেই যাচাই; আটকালে শূন্য লেখা */
+    var gateSettings = null;
+    (docs || []).forEach(function (d) {
+      if (parseDocId(d.id).kind === "settings") { try { gateSettings = d.data && d.data.j ? JSON.parse(d.data.j) : d.data; } catch (e) {} }
+    });
+    if (checkVersionGate(gateSettings)) { setSyncBusy(false); return; }
     setSyncBusy(true);
     var restored = false;
     try {
@@ -3484,6 +4019,7 @@
         if (added.length) { cput("g", D.g[0]); lsave(); }
       }
       if (can("expense", 2)) runAutoNow();
+      raiseVersionMarker(); /* v1.0.24: পরিষ্কার চক্রের পর গেটের চিহ্ন ওঠে */
       updateSyncStatus();
       emit("snapshot", { empty: empty, restored: restored });
     } finally { setSyncBusy(false); }
@@ -3591,7 +4127,11 @@
         ME_UID = u.uid;
         memUnsub = fbFs.doc("shops/" + FBS.shop + "/members/" + u.uid).onSnapshot(function (s) {
           if (!s.exists) { ME = null; sdel(meCacheKey()); if (PEND && PEND.uid === u.uid) gate("rules", u.uid); else gate("nomember"); return; }
+          /* v1.0.23: নিজের প্রোফাইল বদল মেলানো — pending থাকলে
+           * ক্লাউডের মানের সাথে ঘর ধরে তুলনা (বাছাই জমতে পারে) */
+          memberMergeCheck(s.data());
           ME = s.data();
+          applyPendingToMe();
           if (!ME.enabled) { sdel(meCacheKey()); gate("disabled"); return; }
           cacheMe();
           onMember();
@@ -3697,7 +4237,7 @@
     }).then(function () {
       return app2.delete().catch(function () {});
     }).then(function () {
-      var doc = Object.assign({ name: name, email: email, role: input.role || "staff", enabled: true, code: nextCode(), employeeId: emp ? emp.id : "" }, base);
+      var doc = Object.assign({ name: name, email: email, role: input.role || "staff", enabled: true, code: nextCode(), employeeId: emp ? emp.id : "", designation: String(input.designation || (emp ? emp.role || "" : "")).trim().slice(0, 60) }, base);
       return fbFs.doc("shops/" + FBS.shop + "/members/" + uid).set(doc).then(function () { return doc; });
     }).then(function (doc) {
       /* v1.0.5 (#12): snapshot-এর অপেক্ষা না করে তালিকা সঙ্গে সঙ্গে হালনাগাদ */
@@ -3733,8 +4273,38 @@
     if (doc.role === "owner" || patch.discountLimit === "" || patch.discountLimit === null) delete doc.discountLimit;
     else if (patch.discountLimit !== undefined) doc.discountLimit = Math.max(0, Math.min(100, H.num(patch.discountLimit)));
     if (patch.name !== undefined) doc.name = H.nm(patch.name);
+    /* v1.0.23: পদবি (মালিক বসান) + প্রোফাইল ঘরের ছাপ — নিজের
+     * ডিভাইসের pending বদলের সাথে মেলাতে ছাপ লাগে */
+    if (patch.designation !== undefined) doc.designation = String(patch.designation || "").trim().slice(0, 60);
+    doc._fs = Object.assign({}, m._fs || {});
+    var stampM = Date.now();
+    ["name", "photo", "designation"].forEach(function (f) {
+      if (patch[f] !== undefined && String(doc[f] || "") !== String(m[f] || "")) doc._fs[f] = stampM;
+    });
+    doc._u = stampM; doc._dev = deviceId();
     delete doc.uid;
-    return fbFs.doc("shops/" + FBS.shop + "/members/" + uid).set(doc).then(function () {
+    var refM = fbFs.doc("shops/" + FBS.shop + "/members/" + uid);
+    /* v1.0.23: পুরো ডক লেখার আগে সার্ভারের তাজা প্রোফাইল ঘর (নাম/
+     * ছবি/পদবি) মিলিয়ে নেওয়া — এই ডিভাইসের তালিকা পুরনো হলে
+     * অন্য ডিভাইসের নতুন ছবি/নাম চুপচাপ মুছে যাবে না */
+    var fresh = (refM && typeof refM.get === "function") ? refM.get().catch(function () { return null; }) : Promise.resolve(null);
+    return fresh.then(function (snap) {
+      if (snap && snap.exists) {
+        var sd = snap.data() || {};
+        ["name", "photo", "designation"].forEach(function (f) {
+          if (patch[f] === undefined && sd[f] !== undefined) doc[f] = sd[f];
+        });
+        doc._fs = Object.assign({}, sd._fs || {}, doc._fs);
+        ["name", "photo", "designation"].forEach(function (f) {
+          if (patch[f] === undefined && sd._fs && sd._fs[f]) doc._fs[f] = sd._fs[f];
+        });
+      } else if (uid === ME_UID && ME) {
+        ["name", "photo", "designation"].forEach(function (f) {
+          if (patch[f] === undefined && ME[f] !== undefined) doc[f] = ME[f];
+        });
+      }
+      return refM.set(doc);
+    }).then(function () {
       upsertLocalMember(uid, doc);
       return { ok: true };
     }).catch(function (e) { return { ok: false, error: fbErr(e) }; });
@@ -4126,6 +4696,7 @@
     initFirebase: initFirebase, onChange: onChange, onStatus: onStatus, onGate: onGate, onError: onError,
     logHistory: logHistory, logEdit: logEdit, logDel: logDel, logCreate: logCreate, logRaw: logRaw, history: history,
     currentUser: currentUser, setCurrentUser: setCurrentUser, can: can, flag: flag, isOwner: isOwner, canBranch: canBranch, allowedBranchIds: allowedBranchIds, sanitizeBranches: sanitizeBranches,
+    myProfile: myProfile, updateMyProfile: updateMyProfile, memberChoices: memberChoices, resolveMemberChoice: resolveMemberChoice, setMemberDesignation: setMemberDesignation, changeMyPassword: changeMyPassword, designationOf: designationOf,
     featureOn: featureOn, setFeature: setFeature, updateSettings: updateSettings, saveSettings: saveSettings,
     getTheme: getTheme, setTheme: setTheme, deviceId: deviceId, deviceLabel: deviceLabel,
     syncChoices: syncChoices, syncChoiceCount: syncChoiceCount, resolveSyncChoice: resolveSyncChoice,
@@ -4162,6 +4733,7 @@
     validateStaffCreate: validateStaffCreate, unsentCount: unsentCount, unsentList: unsentList, retryUnsent: retryUnsent, retryHaltState: retryHaltState, unsentStatusText: unsentStatusText,
     retryUnsentEntry: retryUnsentEntry, refreshMemberWmaps: refreshMemberWmaps,
     takeSnapshot: takeSnapshot, listSnapshots: listSnapshots, restoreSnapshot: restoreSnapshot, lastSyncAt: lastSyncAt, countRecords: countRecords, snapshotTotals: snapshotTotals, healBranches: healBranches,
+    versionBlockedInfo: versionBlockedInfo, resetVersionGate: resetVersionGate, currentMarker: currentMarker, appVersionCode: function () { return APP_VC; }, appVersionName: function () { return APP_VN; },
     heldDelInfo: heldDelInfo, confirmHeldDels: confirmHeldDels, discardHeldDels: discardHeldDels, isHeldDel: isHeldDel,
     wipeGuardInfo: wipeGuardInfo, acceptWipeGuard: acceptWipeGuard, rejectWipeGuard: rejectWipeGuard, emptyUpwardBlocked: emptyUpwardBlocked, lastCloudCount: lastCloudCount, businessCount: businessCount,
     rulesText: rulesText, fbErr: fbErr, parseCfg: parseCfg, b64e: b64e, b64d: b64d,
@@ -4190,6 +4762,11 @@
       markUnsent: markUnsent, clearUnsent: clearUnsent,
       /* v1.0.22 টেস্ট হুক: ঘরভিত্তিক মিল + IDB */
       mergeFields: mergeFields, getBase: getBase, flushBaseUpdates: flushBaseUpdates, fieldHash: fieldHash,
+      /* v1.0.24 টেস্ট হুক: গেট/ব্রেকার/ইতিহাস-সীমা */
+      checkVersionGate: checkVersionGate, raiseVersionMarker: raiseVersionMarker, markerOf: markerOf, streakFrozen: streakFrozen, histFailMap: histFailMap,
+      setAppVcForTest: function (vc) { APP_VC = vc; },
+      /* v1.0.23 টেস্ট হুক: প্রোফাইল মিল/বাছাই */
+      memberMergeCheck: memberMergeCheck, applyPendingToMe: applyPendingToMe, loadMprofPend: loadMprofPend, loadMprofChoices: loadMprofChoices, registerMemberPhoto: registerMemberPhoto, memberPhotoOf: memberPhotoOf,
       syncBaseSnapshot: function () { loadSyncBase(); return H.clone(SYNCBASE); },
       initIdbStorage: initIdbStorage, gcBlobs: gcBlobs, blobKeyFor: blobKeyFor,
       idbState: function () { return { ok: IDB.ok, migrated: IDB_MIGRATED, blobs: Object.keys(BLOBS).length, snaps: Object.keys(SNAP_PAYLOADS).length }; },
