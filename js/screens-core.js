@@ -1835,12 +1835,17 @@
   function snapReasonText(r) {
     return r === "daily" ? "দৈনিক" : r === "presync" ? "সিঙ্কের আগে" : r === "prerestore" ? "ফেরত আনার আগে" : "হাতে নেওয়া";
   }
+  function snapTotalsText(x) {
+    if (x.biz == null) return "";
+    if (!(x.biz > 0)) return " • ব্যবসার তথ্য নেই (শূন্য)";
+    return " • ব্যবসার রেকর্ড " + fmt(x.biz) + "টি • বকেয়া " + money(x.recv || 0) + " • স্টক " + money(x.stock || 0);
+  }
   function snapListHtml() {
     var list = (S.listSnapshots ? S.listSnapshots() : []);
     if (!list.length) return '<p class="small muted">এখনো কোনো স্ন্যাপশট নেই।</p>';
     return list.map(function (x) {
-      return '<div class="row between"><div><b>' + esc(snapReasonText(x.reason)) + "</b> <span class=\"small muted\">" +
-        esc(new Date(x.ts).toLocaleString("bn-BD")) + " • " + fmt(x.records || 0) + 'টি রেকর্ড</span></div>' +
+      return '<div class="row between"><div><b>' + esc(snapReasonText(x.reason)) + "</b>" + (x.biz > 0 ? ' <span class="badge ok">✔ তথ্যসহ</span>' : "") + " <span class=\"small muted\">" +
+        esc(new Date(x.ts).toLocaleString("bn-BD")) + " • " + fmt(x.records || 0) + 'টি রেকর্ড' + esc(snapTotalsText(x)) + '</span></div>' +
         (isOwner() ? '<button class="btn ghost sm" data-snap="' + esc(x.id) + '" type="button">ফেরত আনুন</button>' : "") + "</div>";
     }).join("");
   }
@@ -1866,8 +1871,8 @@
           (isOwner() ? '<button class="btn ghost sm" id="bkRules" type="button">নিরাপত্তা নিয়ম দেখুন</button>' : "") + "</div>" +
           '<div class="acts"><button class="btn danger sm" id="bkLeave" type="button">ক্লাউড সংযোগ বন্ধ করুন</button></div>'
         : "<p>ক্লাউড সিঙ্ক বন্ধ। চালু করলে একই হিসাব একাধিক ফোন ও কম্পিউটারে চলবে।</p>" +
-          '<div class="acts"><button class="btn" id="bkOwner" type="button">মালিক হিসেবে সেটআপ</button>' +
-          '<button class="btn ghost" id="bkStaff" type="button">স্টাফ সংযোগ কোড</button></div>') +
+          '<div class="acts"><button class="btn" id="bkOwner" type="button">নতুন দোকান সেটআপ</button>' +
+          '<button class="btn ghost" id="bkStaff" type="button">সংযোগ কোড দিয়ে যোগ দিন</button></div>') +
       "</div>" +
       '<div class="card"><h3>🛡 তথ্য-সুরক্ষা স্ন্যাপশট</h3>' +
       '<p class="small">প্রতিদিন ও বড় সিঙ্কের আগে ফোনে আগের অবস্থার কপি থাকে। ভুল হলে এখান থেকে আগের অবস্থায় ফেরত যাওয়া যায় (শুধু মালিক)।</p>' +
@@ -1894,22 +1899,31 @@
     };
     $all("[data-snap]", el).forEach(function (b) {
       b.onclick = function () {
-        U.confirmDlg("এই স্ন্যাপশটে ফেরত গেলে বর্তমান তথ্য স্ন্যাপশটের অবস্থায় ফিরে যাবে এবং ক্লাউডেও তাই যাবে। ফেরত আনার আগের অবস্থার স্ন্যাপশটও রাখা হবে। চলবে?").then(function (ok) {
+        var snapId = b.getAttribute("data-snap");
+        var snaps = S.listSnapshots ? S.listSnapshots() : [];
+        var chosen = snaps.find(function (x) { return x.id === snapId; }) || {};
+        var hasGood = snaps.some(function (x) { return x.biz > 0; });
+        var preview = chosen.biz != null ? (" এই স্ন্যাপশটে: ব্যবসার রেকর্ড " + fmt(chosen.biz || 0) + "টি, বকেয়া " + money(chosen.recv || 0) + ", স্টক " + money(chosen.stock || 0) + "।") : "";
+        var zeroWarn = (!(chosen.biz > 0) && hasGood) ? " ⚠ এই স্ন্যাপশটে ব্যবসার তথ্য নেই (শূন্য), কিন্তু অন্য স্ন্যাপশটে তথ্য আছে — ভুল স্ন্যাপশট বাছছেন না তো?" : "";
+        U.confirmDlg("এই স্ন্যাপশটে ফেরত গেলে বর্তমান তথ্য স্ন্যাপশটের অবস্থায় ফিরে যাবে এবং ক্লাউডেও তাই যাবে। ফেরত আনার আগের অবস্থার স্ন্যাপশটও রাখা হবে।" + preview + zeroWarn + " চলবে?").then(function (ok) {
           if (!ok) return;
-          S.restoreSnapshot(b.getAttribute("data-snap")).then(function (r) {
+          S.restoreSnapshot(snapId).then(function (r) {
             if (r && r.needsConfirm) {
               /* v1.0.20: গণ-মোছা হলে সংখ্যাসহ আলাদা নিশ্চিতকরণ */
               var bits = Object.keys(r.byKind || {}).map(function (k) { return (UNSENT_KIND_BN[k] || k) + " " + fmt(r.byKind[k]) + "টি"; }).join(" • ");
-              U.confirmDlg("⚠ সতর্কতা: এই ফেরতে " + fmt(r.delCount) + "টি রেকর্ড ক্লাউড থেকে মুছে যাবে (" + bits + ") এবং " + fmt(r.putCount) + "টি রেকর্ড স্ন্যাপশটের অবস্থায় যাবে। সত্যিই চলবে?").then(function (ok2) {
+              var tp = r.totals ? (" ফেরতের পর দেখাবে: বকেয়া " + money(r.totals.recv || 0) + ", দেনা " + money(r.totals.pay || 0) + ", স্টক " + money(r.totals.stock || 0) + "।") : "";
+              U.confirmDlg("⚠ সতর্কতা: এই ফেরতে " + fmt(r.delCount) + "টি রেকর্ড ক্লাউড থেকে মুছে যাবে (" + bits + ") এবং " + fmt(r.putCount) + "টি রেকর্ড স্ন্যাপশটের অবস্থায় যাবে।" + tp + " সত্যিই চলবে?").then(function (ok2) {
                 if (!ok2) { toast("ফেরত আনা বাতিল হয়েছে — তথ্য আগের মতোই আছে"); return; }
-                S.restoreSnapshot(b.getAttribute("data-snap"), { confirmed: true }).then(function (r2) {
-                  toast(r2.ok ? "স্ন্যাপশট থেকে ফেরত আনা হয়েছে ✔" : (r2.error || "ফেরত আনা হয়নি"), !r2.ok);
+                S.restoreSnapshot(snapId, { confirmed: true }).then(function (r2) {
+                  if (r2.ok) toast("ফেরত এসেছে ✔ বকেয়া " + money((r2.totals || {}).recv || 0) + " • দেনা " + money((r2.totals || {}).pay || 0) + " • স্টক " + money((r2.totals || {}).stock || 0) + (r2.persistOk === false ? " — ⚠ ফোনে সেভ হয়নি (জায়গা ভরা), ব্যাকআপ ফাইল নামিয়ে রাখুন" : ""), r2.persistOk === false);
+                  else toast(r2.error || "ফেরত আনা হয়নি", true);
                   U.rerender();
                 });
               });
               return;
             }
-            toast(r.ok ? "স্ন্যাপশট থেকে ফেরত আনা হয়েছে ✔" : (r.error || "ফেরত আনা হয়নি"), !r.ok);
+            if (r.ok) toast("ফেরত এসেছে ✔ বকেয়া " + money((r.totals || {}).recv || 0) + " • দেনা " + money((r.totals || {}).pay || 0) + " • স্টক " + money((r.totals || {}).stock || 0) + (r.persistOk === false ? " — ⚠ ফোনে সেভ হয়নি (জায়গা ভরা), ব্যাকআপ ফাইল নামিয়ে রাখুন" : ""), r.persistOk === false);
+            else toast(r.error || "ফেরত আনা হয়নি", true);
             U.rerender();
           });
         });
@@ -1923,7 +1937,7 @@
         f.text().then(function (txt) {
           return S.importBackup(txt);
         }).then(function (res) {
-          if (res.ok) { toast("ফেরত আনা হয়েছে: যোগ " + fmt(res.added) + ", বদল " + fmt(res.replaced)); U.rerender(); }
+          if (res.ok) { toast("ফেরত এসেছে ✔ যোগ " + fmt(res.added) + ", বদল " + fmt(res.replaced) + " • বকেয়া " + money((res.totals || {}).recv || 0) + " • স্টক " + money((res.totals || {}).stock || 0) + (res.persistOk === false ? " — ⚠ ফোনে সেভ হয়নি (জায়গা ভরা)" : ""), res.persistOk === false); U.rerender(); }
           else toast(res.error || "ফেরত আনা হয়নি", true);
         }).catch(function () { toast("ফাইল পড়া যায়নি", true); });
       });

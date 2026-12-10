@@ -368,9 +368,12 @@
     Object.keys(data || {}).forEach(function (k) { if (Array.isArray(data[k])) n += data[k].length; });
     return n;
   }
-  /* ব্যবসার রেকর্ড (বীজ-হেড/ব্যবহারকারী বাদে) — ক্যাশ-মোছা শনাক্তে */
+  /* ব্যবসার রেকর্ড (বীজ-হেড/ব্যবহারকারী/ইতিহাস বাদে) — ক্যাশ-মোছা শনাক্তে।
+   * v1.0.21: ইতিহাস (l/history) ব্যবসার রেকর্ড নয় — আগে ইতিহাস গোনায়
+   * মোছা-ছড়ানো বাধা দুর্বল হয়ে যেত (ব্যবসার রেকর্ড মুছলেও ইতিহাসের
+   * সংখ্যায় ২০%-এর কম কমা দেখাত, বাধা ট্রিগার হতো না)। */
   function businessCount(data) {
-    var skip = { g: 1, h: 1, users: 1, c: 1, branches: 1 };
+    var skip = { g: 1, h: 1, users: 1, c: 1, branches: 1, l: 1, history: 1 };
     var n = 0;
     Object.keys(data || {}).forEach(function (k) { if (!skip[k] && Array.isArray(data[k])) n += data[k].length; });
     return n;
@@ -379,9 +382,31 @@
     try { var o = JSON.parse(sget(snapIndexKey()) || "null"); return Array.isArray(o) ? o : []; } catch (e) { return []; }
   }
   function saveSnapIndex(ix) { sset(snapIndexKey(), JSON.stringify(ix)); }
+  /* v1.0.21: স্ন্যাপশটের মোটের পূর্বরূপ — কোন স্ন্যাপশটে আসল তথ্য আছে
+   * তা মালিক সংখ্যা দেখেই বুঝতে পারবেন (শুধু রেকর্ড-সংখ্যা নয়)। */
+  function snapshotTotals(data) {
+    try {
+      var ds = H.daySummary(data, H.todayStr(), { branchId: null });
+      return {
+        biz: businessCount(data),
+        recv: H.round2(ds.receivable || 0), pay: H.round2(ds.payable || 0),
+        stock: H.round2(H.stockValTotal(data, null) || 0),
+        cash: H.round2(H.allBalances(data, null)._total || 0)
+      };
+    } catch (e) { return { biz: businessCount(data), recv: 0, pay: 0, stock: 0, cash: 0 }; }
+  }
+  function snapEntryBiz(x) {
+    if (x && x.biz != null) return x.biz;
+    try {
+      var raw = sget(KEY + "-snap-" + x.id);
+      if (!raw) return 0;
+      var snap = JSON.parse(raw);
+      return snap && snap.data ? businessCount(snap.data) : 0;
+    } catch (e) { return 0; }
+  }
   function pruneSnapshots(ix) {
     var keep = { daily: 3, presync: 1, manual: 2, prerestore: 1 };
-    var out = [];
+    var out = [], pruned = [];
     Object.keys(keep).forEach(function (reason) {
       var list = ix.filter(function (x) { return x.reason === reason; }).sort(function (a, b) { return b.ts - a.ts; });
       if (reason === "daily") {
@@ -389,19 +414,34 @@
         list = list.filter(function (x) { if (seenDay[x.day]) return false; seenDay[x.day] = 1; return true; });
       }
       out = out.concat(list.slice(0, keep[reason]));
-      list.slice(keep[reason]).forEach(function (x) { sdel(KEY + "-snap-" + x.id); });
+      pruned = pruned.concat(list.slice(keep[reason]));
     });
+    /* v1.0.21: তথ্যসহ স্ন্যাপশট সুরক্ষা — রাখা স্ন্যাপশটগুলোর একটাতেও
+     * ব্যবসার তথ্য না থাকলে, বাদ-পড়াদের মধ্যে সবচেয়ে নতুন তথ্যসহটা
+     * রেখে দেওয়া হয় (শেষ ভালো কপি কখনো ছাঁটা হয় না)। */
+    if (!out.some(function (x) { return snapEntryBiz(x) > 0; })) {
+      var rescue = pruned.filter(function (x) { return snapEntryBiz(x) > 0; }).sort(function (a, b) { return b.ts - a.ts; })[0];
+      if (rescue) { out.push(rescue); pruned = pruned.filter(function (x) { return x !== rescue; }); }
+    }
+    pruned.forEach(function (x) { sdel(KEY + "-snap-" + x.id); });
     return out.sort(function (a, b) { return b.ts - a.ts; });
   }
   function takeSnapshot(reason) {
     if (!countRecords(D)) return null;
     var now = Date.now();
+    var day = new Date(now).toISOString().slice(0, 10);
+    /* v1.0.21: খালি অবস্থার দৈনিক স্ন্যাপশট তথ্যসহ দৈনিককে সরাবে না —
+     * মোছার পরের শূন্য অবস্থা যেন দিনের ভালো কপিটা নষ্ট না করে। */
+    if (reason === "daily" && businessCount(D) === 0) {
+      var goodDaily = loadSnapIndex().some(function (x) { return x.reason === "daily" && x.day === day && snapEntryBiz(x) > 0; });
+      if (goodDaily) return null;
+    }
     var id = "sn" + now.toString(36) + Math.floor(Math.random() * 1e6).toString(36);
     var payload = JSON.stringify({ data: persistedData(), photos: PHOTOS });
     if (!sset(KEY + "-snap-" + id, payload)) return null; /* জায়গা না থাকলে স্ন্যাপশট নয় — মূল সেভ আটকায় না */
-    var day = new Date(now).toISOString().slice(0, 10);
+    var tot = snapshotTotals(D);
     var ix = loadSnapIndex().filter(function (x) { return !(reason === "daily" && x.reason === "daily" && x.day === day); });
-    ix.push({ id: id, ts: now, reason: reason || "manual", day: day, bytes: payload.length, records: countRecords(D) });
+    ix.push({ id: id, ts: now, reason: reason || "manual", day: day, bytes: payload.length, records: countRecords(D), biz: tot.biz, recv: tot.recv, pay: tot.pay, stock: tot.stock, cash: tot.cash });
     saveSnapIndex(pruneSnapshots(ix));
     return id;
   }
@@ -410,7 +450,48 @@
     var has = loadSnapIndex().some(function (x) { return x.reason === "daily" && x.day === day; });
     if (!has) idle(function () { takeSnapshot("daily"); }, 3000);
   }
-  function listSnapshots() { return loadSnapIndex().slice().sort(function (a, b) { return b.ts - a.ts; }); }
+  /* v1.0.21: শাখা সারানো — অনাথ branchId প্রধান শাখায়, ডুপ্লিকেট
+   * শাখা এক; ড্যাশবোর্ডে অনাথ ধরা পড়লে নিজে থেকে চলে। */
+  function healBranches() {
+    var r = H.reconcileBranches(D, []);
+    if (r && (r.remapped || r.orphans)) { lsave(); emit("branchHeal", r); }
+    return r;
+  }
+  function listSnapshots() {
+    return loadSnapIndex().slice().sort(function (a, b) { return b.ts - a.ts; }).map(function (x) {
+      if (x.biz == null) { var t = null; try { var raw = sget(KEY + "-snap-" + x.id); var snap = raw ? JSON.parse(raw) : null; if (snap && snap.data) t = snapshotTotals(snap.data); } catch (e) {} if (t) { x = Object.assign({}, x, t); } }
+      return x;
+    });
+  }
+  /* v1.0.21: ফেরত-তালা (restore lock) — ফেরত আনা রেকর্ড ক্লাউডে
+   * পৌঁছানো নিশ্চিত না হওয়া পর্যন্ত কোনো সিঙ্ক-ডাউন সেগুলো ফেলতে
+   * পারবে না (unsent তালিকা হারালেও নয়)। ক্লাউডে রেকর্ড দেখা
+   * গেলেই তালা থেকে বাদ যায়। */
+  function restoreLockKey() { return KEY + "-restorelock"; }
+  function loadRestoreLock() {
+    try { var o = JSON.parse(sget(restoreLockKey()) || "null"); return (o && Array.isArray(o.ids)) ? o : { at: 0, ids: [] }; } catch (e) { return { at: 0, ids: [] }; }
+  }
+  function saveRestoreLock(lock) { sset(restoreLockKey(), JSON.stringify(lock)); }
+  function setRestoreLock(docIds) {
+    var lock = loadRestoreLock(), seen = {};
+    lock.ids.forEach(function (d) { seen[d] = 1; });
+    (docIds || []).forEach(function (d) { if (!seen[d]) { lock.ids.push(d); seen[d] = 1; } });
+    lock.at = Date.now();
+    saveRestoreLock(lock);
+    return lock;
+  }
+  /* ফেরত আনা রেকর্ডে তাজা ছাপ — পুরনো ছাপে সুরক্ষা-মার্জ সেগুলোকে
+   * "অন্য ডিভাইসের মোছা" ভেবে ফেলে দিতে পারে; তাজা ছাপে থাকে। */
+  function stampRestored(data, kinds) {
+    var now = Date.now(), dev = deviceId(), docIds = [];
+    (kinds || Object.keys(data || {})).forEach(function (k) {
+      if (!Array.isArray(data[k])) return;
+      data[k].forEach(function (r) {
+        if (r && r.id) { r._u = now; r._dev = dev; delete r._bf; docIds.push(docIdFor(k, r.id)); }
+      });
+    });
+    return docIds;
+  }
   function restoreSnapshot(id, opts) {
     opts = opts || {};
     var raw = sget(KEY + "-snap-" + id);
@@ -419,10 +500,11 @@
     try { snap = JSON.parse(raw); } catch (e) { return Promise.resolve({ ok: false, error: "স্ন্যাপশট পড়া যায়নি।" }); }
     if (!snap || !snap.data) return Promise.resolve({ ok: false, error: "স্ন্যাপশট পড়া যায়নি।" });
     var restored = Object.assign(H.emptyData(), snap.data);
-    /* v1.0.20: শাখা মিলকরণ — স্ন্যাপশটের শাখার সঙ্গে বর্তমান (ক্লাউডের)
-     * শাখা মিলিয়ে নেওয়া হয়, যাতে রেকর্ড কোনো শাখায় অনাথ না হয় ও
-     * ডুপ্লিকেট শাখা তৈরি না হয়। */
+    /* v1.0.21: আগে migrate (শাখা-ছাপ বসে), তারপর শাখা মিলকরণ —
+     * উল্টো ক্রমে migrate ডুপ্লিকেট প্রধান শাখা বসিয়ে দিত। */
+    H.migrateData(restored, { numLocale: sget("hisab-num") || undefined });
     H.reconcileBranches(restored, (D.branches || []).slice());
+    var snapTotals = snapshotTotals(restored);
     /* আগে হিসাব: কয়টা মোছা তৈরি হবে (কিছু না বদলে) */
     var delList = [], putCount = 0, byKind = {};
     Object.keys(D).forEach(function (k) {
@@ -440,7 +522,7 @@
     if (delList.length > HELD_DEL_LIMIT && !opts.confirmed) {
       return Promise.resolve({
         ok: false, needsConfirm: true, code: "mass-delete",
-        delCount: delList.length, putCount: putCount, byKind: byKind,
+        delCount: delList.length, putCount: putCount, byKind: byKind, totals: snapTotals,
         error: "এই স্ন্যাপশটে ফেরত গেলে " + delList.length + "টি রেকর্ড ক্লাউড থেকে মুছে যাবে। নিশ্চিত হয়ে আবার চাপ দিন।"
       });
     }
@@ -451,16 +533,26 @@
     D = restored;
     PHOTOS = (snap.photos && typeof snap.photos === "object") ? snap.photos : {};
     rehydratePhotos();
-    H.migrateData(D, { numLocale: sget("hisab-num") || undefined });
+    /* v1.0.21: তাজা ছাপ + ফেরত-তালা — সিঙ্ক-ডাউন ফেরত আনা রেকর্ড
+     * ফেলতে পারবে না, ক্লাউডে পৌঁছানো পর্যন্ত। */
+    var lockIds = stampRestored(D);
+    setRestoreLock(lockIds);
     Object.keys(D).forEach(function (k) {
       if (!Array.isArray(D[k])) return;
       D[k].forEach(function (r) { if (r && r.id) markUnsent(k, r.id, "put", src); });
     });
     markUnsent("settings", "", "put", src); markUnsent("lockedMonths", "", "put", src);
-    lsave();
-    emit("snapshotRestored", { id: id });
+    var persistOk = lsave();
+    if (!persistOk) {
+      /* জায়গা ভরে গেলে পুরনো স্ন্যাপশট ছেঁটে আবার সেভ — ফেরত আনা
+       * তথ্য ফোনে টেকানোই আগে। */
+      saveSnapIndex(pruneSnapshots(loadSnapIndex()));
+      persistOk = lsave();
+    }
+    var finalTotals = snapshotTotals(D);
+    emit("snapshotRestored", { id: id, totals: finalTotals, persistOk: persistOk });
     scheduleRetryUnsent(0);
-    return Promise.resolve({ ok: true, records: countRecords(D), delCount: delList.length, putCount: putCount });
+    return Promise.resolve({ ok: true, records: countRecords(D), delCount: delList.length, putCount: putCount, totals: finalTotals, persistOk: persistOk });
   }
   function load() {
     FBS = readFbConfig();
@@ -474,7 +566,8 @@
     D = Object.assign(H.emptyData(), parsed || {});
     rehydratePhotos(); /* v1.0.16 (#2) */
     H.migrateData(D, { numLocale: sget("hisab-num") || undefined });
-    H.reconcileBranches(D, []); /* v1.0.20: অনাথ branchId main-এ, ডুপ্লিকেট শাখা এক */
+    var recBoot = H.reconcileBranches(D, []); /* v1.0.20: অনাথ branchId main-এ, ডুপ্লিকেট শাখা এক */
+    if (recBoot && (recBoot.remapped || recBoot.orphans)) lsave(); /* v1.0.21: বুটে মেলানো শাখা সংরক্ষিত থাকে */
     loadRetryHalt();
     /* v1.0.17 (#7) + v1.0.18: পুরনো রেকর্ডে ভিত্তি-স্ট্যাম্প — একবারই,
      * idle-তে খণ্ডে খণ্ডে; বুট আটকায় না, প্রতি বুটে আবার হয় না। */
@@ -1018,8 +1111,19 @@
     H.OLD_KEYS.concat(H.NEW_KEYS).forEach(function (k) {
       (Array.isArray(b[k]) ? b[k] : []).forEach(function (o) { if (o && o.id) toSync.push({ k: k, id: o.id }); });
     });
+    takeSnapshot("prerestore"); /* v1.0.21: ফেরত আনার আগের অবস্থাও থাকে */
     var res = H.mergeBackup(D, b);
-    lsave();
+    /* v1.0.21: ব্যাকআপ ফেরতেও শাখা মিলকরণ + তাজা ছাপ + ফেরত-তালা —
+     * অনাথ branchId-ওয়ালা রেকর্ড শাখা কার্ডে শূন্য দেখাবে না, আর
+     * সিঙ্ক-ডাউন ফেরত আনা রেকর্ড ফেলতে পারবে না। */
+    H.migrateData(D, { numLocale: sget("hisab-num") || undefined });
+    H.reconcileBranches(D, []);
+    var impKinds = {};
+    toSync.forEach(function (it) { impKinds[it.k] = 1; });
+    setRestoreLock(stampRestored(D, Object.keys(impKinds)));
+    var persistOk = lsave();
+    if (!persistOk) { saveSnapIndex(pruneSnapshots(loadSnapIndex())); persistOk = lsave(); }
+    var impTotals = snapshotTotals(D);
     var jobs = toSync.map(function (it) {
       var rec = (D[it.k] || []).find(function (x) { return x.id === it.id; });
       return rec ? cput(it.k, rec) : Promise.resolve(true);
@@ -1029,7 +1133,7 @@
       return logHistory("ব্যাকআপ ইমপোর্ট", { ent: "ব্যাকআপ", ref: "", ch: [["যোগ", "", String(res.added)], ["বদল", "", String(res.replaced)]] });
     }).then(function () {
       emit("import", res);
-      return { ok: true, added: res.added, replaced: res.replaced, skipped: res.skipped };
+      return { ok: true, added: res.added, replaced: res.replaced, skipped: res.skipped, totals: impTotals, persistOk: persistOk };
     });
   }
   function autoBackupDue() {
@@ -2388,13 +2492,19 @@
      * শেষ সিঙ্কের পরে তৈরি (বা এই ডিভাইসে তৈরি, সিঙ্ক-ইতিহাস না
      * থাকলে) হলে থাকে; নাহলে অন্য ডিভাইসের বৈধ মোছা ধরা হয়। */
     var lastSync = lastSyncAt(), myDev = deviceId();
+    /* v1.0.21: ফেরত-তালা — ফেরত আনা রেকর্ড ক্লাউডে না দেখা পর্যন্ত
+     * সিঙ্ক-ডাউনে থাকে; ক্লাউডে দেখা গেলে তালা থেকে বাদ। */
+    var rLock = loadRestoreLock(), lockSet = {}, lockChanged = false;
+    rLock.ids.forEach(function (d) { lockSet[d] = 1; });
     H.OLD_KEYS.concat(H.NEW_KEYS).forEach(function (kind) {
       if (!Array.isArray(n[kind])) n[kind] = [];
       (D[kind] || []).forEach(function (local) {
         if (!local || !local.id) return;
-        if (UNSENT[docIdFor(kind, local.id)]) return; /* উপরের unsent-মার্জেই সামলানো */
+        var docId = docIdFor(kind, local.id);
+        if (UNSENT[docId]) return; /* উপরের unsent-মার্জেই সামলানো */
         var ix = n[kind].findIndex(function (x) { return x.id === local.id; });
         if (ix >= 0) {
+          if (lockSet[docId]) { delete lockSet[docId]; lockChanged = true; }
           var cloud = n[kind][ix];
           if (!local._bf && H.num(local._u) > H.num(cloud._u) && stableContent(local) !== stableContent(cloud)) {
             n[kind][ix] = H.clone(local);
@@ -2405,19 +2515,19 @@
            * না থাকলে (lastSync 0) ক্লাউডই সত্য — অন্য ডিভাইসের মোছা
            * রেকর্ড ফিরে আসে না। */
           var afterSync = lastSync > 0 && H.num(local._u) > lastSync && !local._bf && local._dev === myDev;
-          if (afterSync) {
+          if (afterSync || lockSet[docId]) {
             n[kind].push(H.clone(local));
             markUnsent(kind, local.id, "put");
           }
         }
       });
     });
+    if (lockChanged) { rLock.ids = Object.keys(lockSet); saveRestoreLock(rLock); }
     n.c = H.seqCounters(n, myCode());
-    /* v1.0.20: শাখা মিলকরণ — ক্লাউডের শাখার সঙ্গে স্থানীয় শাখা মিলিয়ে
-     * নেওয়া হয়; রেকর্ডের branchId কোনো শাখায় না মিললে main-এ যায়
-     * (শাখা কার্ডে নীরব শূন্য নয়)। ক্লাউড-ফেরতে মোছা তৈরি হয় না। */
-    H.reconcileBranches(n, (D.branches || []).slice());
+    /* v1.0.21: আগে migrate, তারপর শাখা মিলকরণ (ডুপ্লিকেট প্রধান
+     * শাখা এড়াতে)। ক্লাউড-ফেরতে মোছা তৈরি হয় না। */
     H.migrateData(n, { numLocale: sget("hisab-num") || undefined });
+    H.reconcileBranches(n, (D.branches || []).slice());
     if (MEMBERS.length) n.users = MEMBERS.map(mapMemberToUser);
     return n;
   }
@@ -3220,7 +3330,7 @@
     memberLinkState: memberLinkState, membersNeedingLink: membersNeedingLink, employeesWithoutAccess: employeesWithoutAccess,
     validateStaffCreate: validateStaffCreate, unsentCount: unsentCount, unsentList: unsentList, retryUnsent: retryUnsent, retryHaltState: retryHaltState, unsentStatusText: unsentStatusText,
     retryUnsentEntry: retryUnsentEntry, refreshMemberWmaps: refreshMemberWmaps,
-    takeSnapshot: takeSnapshot, listSnapshots: listSnapshots, restoreSnapshot: restoreSnapshot, lastSyncAt: lastSyncAt, countRecords: countRecords,
+    takeSnapshot: takeSnapshot, listSnapshots: listSnapshots, restoreSnapshot: restoreSnapshot, lastSyncAt: lastSyncAt, countRecords: countRecords, snapshotTotals: snapshotTotals, healBranches: healBranches,
     heldDelInfo: heldDelInfo, confirmHeldDels: confirmHeldDels, discardHeldDels: discardHeldDels, isHeldDel: isHeldDel,
     wipeGuardInfo: wipeGuardInfo, acceptWipeGuard: acceptWipeGuard, rejectWipeGuard: rejectWipeGuard, emptyUpwardBlocked: emptyUpwardBlocked, lastCloudCount: lastCloudCount, businessCount: businessCount,
     rulesText: rulesText, fbErr: fbErr, parseCfg: parseCfg, b64e: b64e, b64d: b64d,

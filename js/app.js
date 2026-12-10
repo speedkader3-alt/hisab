@@ -4,7 +4,7 @@
   var H = root.H, S = root.S, N = root.Native || {};
   /* v1.0.19: সংস্করণের একটাই উৎস — সব লেবেল (সেটিংস, PC সাইডবার)
    * এখান থেকে আসে; পুরনো হার্ডকোড লেবেল আর থাকে না। */
-  var APP_VERSION = "1.0.20";
+  var APP_VERSION = "1.0.21";
   if (!H || !S) { document.body.innerHTML = "<p style='padding:20px'>ইঞ্জিন লোড হয়নি। অ্যাপ আবার খুলুন।</p>"; return; }
 
   /* ================= i18n ================= */
@@ -665,6 +665,8 @@
   function gateLoading() {
     showGate('<h1>' + t("appName") + '</h1><p class="muted">' + t("loading") + "</p>");
   }
+  /* v1.0.21: লগইন পেজে শুধু লগইন — মালিক/কর্মী বাছাই লগইনের আগে
+   * নয়; ভূমিকা অ্যাকাউন্ট থেকে আসে। নতুন সেটআপ আলাদা পেজে। */
   function gateLogin(extra) {
     showGate(
       "<h1>" + t("appName") + "</h1>" +
@@ -673,11 +675,9 @@
       '<label>' + t("password") + '<input id="gPw" type="password" autocomplete="current-password"></label>' +
       '<div id="gMsg" class="bad small"></div>' +
       '<button class="btn block" id="gLogin" type="button">' + t("login") + "</button>" +
+      '<p class="small muted" style="text-align:center">লগইন করলেই আপনার ভূমিকা (মালিক/কর্মী) ও শাখা অ্যাকাউন্ট থেকে আসবে।</p>' +
       '<div class="acts"><button class="btn ghost sm" id="gReset" type="button">পাসওয়ার্ড ভুলে গেছি</button></div>' +
-      "<hr><h3>নতুন সেটআপ</h3>" +
-      '<div class="acts"><button class="btn ghost" id="gOwner" type="button">মালিক হিসেবে সেটআপ</button>' +
-      '<button class="btn ghost" id="gStaff" type="button">স্টাফ সংযোগ কোড</button></div>' +
-      '<div class="acts"><button class="btn ghost sm" id="gLocal" type="button">ক্লাউড ছাড়া এই ডিভাইসেই ব্যবহার করুন</button></div>',
+      '<div class="acts"><button class="btn ghost sm" id="gSetup" type="button">নতুন দোকান? সেটআপ করুন</button></div>',
       function (b) {
         $("#gLogin", b).onclick = function () {
           $("#gMsg", b).textContent = t("loading");
@@ -692,10 +692,23 @@
             $("#gMsg", b).textContent = r.ok ? "পাসওয়ার্ড বদলানোর ইমেইল পাঠানো হয়েছে।" : (r.error || t("failed"));
           });
         };
+        $("#gSetup", b).onclick = gateSetupChoice;
+      });
+  }
+  function gateSetupChoice() {
+    showGate(
+      "<h1>নতুন সেটআপ</h1>" +
+      '<p class="muted small">একবারই লাগে। সেটআপের পর সবাই একই লগইন পেজ দিয়ে ঢুকবে — ভূমিকা অ্যাকাউন্ট থেকে আসবে।</p>' +
+      '<button class="btn block" id="gOwner" type="button">নতুন দোকান তৈরি করুন</button>' +
+      '<button class="btn ghost block" id="gStaff" type="button">সংযোগ কোড দিয়ে যোগ দিন</button>' +
+      '<div class="acts"><button class="btn ghost sm" id="gLocal" type="button">ক্লাউড ছাড়া এই ফোনেই ব্যবহার করুন</button></div>' +
+      '<div class="acts"><button class="btn ghost sm" id="gBack" type="button">' + t("back") + "</button></div>",
+      function (b) {
         $("#gOwner", b).onclick = gateOwnerSetup;
         $("#gStaff", b).onclick = gateStaff;
+        $("#gBack", b).onclick = function () { gateLogin(); };
         $("#gLocal", b).onclick = function () {
-          confirmDlg("ক্লাউড সিঙ্ক বন্ধ হয়ে যাবে; ডাটা শুধু এই ডিভাইসে থাকবে। চলবে?").then(function (ok) {
+          confirmDlg("ক্লাউড সিঙ্ক বন্ধ হয়ে যাবে; ডাটা শুধু এই ফোনে থাকবে। চলবে?").then(function (ok) {
             if (!ok) return;
             S.leaveMulti();
             try { location.reload(); } catch (e) { startLocal(); }
@@ -714,7 +727,7 @@
       '<button class="btn block" id="oGo" type="button">সেটআপ শুরু করুন</button>' +
       '<div class="acts"><button class="btn ghost" id="oBack" type="button">' + t("back") + "</button></div>",
       function (b) {
-        $("#oBack", b).onclick = function () { gateLogin(); };
+        $("#oBack", b).onclick = function () { gateSetupChoice(); };
         $("#oGo", b).onclick = function () {
           $("#oMsg", b).textContent = t("loading");
           S.ownerSetup({ name: val(b, "#oName"), email: val(b, "#oEmail"), pw: val(b, "#oPw"), cfgText: val(b, "#oCfg") })
@@ -730,7 +743,7 @@
       '<button class="btn block" id="sGo" type="button">সংযোগ করুন</button>' +
       '<div class="acts"><button class="btn ghost" id="sBack" type="button">' + t("back") + "</button></div>",
       function (b) {
-        $("#sBack", b).onclick = function () { gateLogin(); };
+        $("#sBack", b).onclick = function () { gateSetupChoice(); };
         $("#sGo", b).onclick = function () {
           var r = S.staffConnect(val(b, "#sCode"));
           if (r && r.then) r.then(function (x) { if (!x.ok) $("#sMsg", b).textContent = x.error || t("failed"); });
@@ -1156,9 +1169,23 @@
         bannerHtml += '<div class="dash-banner bad"><span>⚠ ক্লাউড থেকে তথ্য কমে যাচ্ছে (' + fmt(wgInfo.localBiz) + ' → ' + fmt(wgInfo.newBiz) + 'টি রেকর্ড) — সিদ্ধান্ত বাকি আছে</span></div>';
       }
       var orph = H.branchOrphans ? H.branchOrphans(D()) : { count: 0 };
-      if (orph.count > 0) {
-        bannerHtml += '<div class="dash-banner warn"><span>⚠ ' + fmt(orph.count) + 'টি রেকর্ড কোনো শাখায় মিলছে না — "সব শাখা মিলিয়ে" দৃশ্যে দেখুন</span></div>';
+      if (orph.count > 0 && S.healBranches && !App._branchHealed) {
+        /* v1.0.21: অনাথ রেকর্ড নিজে থেকে প্রধান শাখায় মিলিয়ে নেওয়া */
+        App._branchHealed = 1;
+        try { S.healBranches(); } catch (e) {}
+        setTimeout(function () { try { rerender(); } catch (e) {} }, 50);
       }
+      if (orph.count === 0) App._branchHealed = 0;
+      if (orph.count > 0) {
+        bannerHtml += '<div class="dash-banner warn"><span>⚠ ' + fmt(orph.count) + 'টি রেকর্ড কোনো শাখায় মিলছে না — শাখা মিলিয়ে নেওয়া হচ্ছে</span></div>';
+      }
+      /* v1.0.21: রেকর্ড আছে অথচ সব মোট শূন্য — নীরব শূন্য নয়, সতর্কতা */
+      try {
+        var _bizN = S.businessCount ? S.businessCount(D()) : 0;
+        if (_bizN > 0 && !ds.receivable && !ds.payable && !bal._total && !H.stockValTotal(D(), branchId())) {
+          bannerHtml += '<button type="button" class="dash-banner bad" id="zeroBanner">⚠ ' + fmt(_bizN) + 'টি ব্যবসার রেকর্ড আছে, কিন্তু হিসাব শূন্য দেখাচ্ছে — ব্যাকআপ পেজে স্ন্যাপশটের মোট যাচাই করতে চাপ দিন</button>';
+        }
+      } catch (e) {}
       if (S.MULTI && S.businessCount && S.businessCount(D()) === 0 && S.listSnapshots && S.listSnapshots().length) {
         bannerHtml += '<button type="button" class="dash-banner bad" id="recoverBanner">🛡 তথ্য খালি দেখাচ্ছে — স্ন্যাপশট থেকে ফিরিয়ে আনতে চাপ দিন</button>';
       }
@@ -1214,6 +1241,8 @@
     if (hb) hb.onclick = function () { go("unsent", {}); };
     var rb = $("#recoverBanner", el);
     if (rb) rb.onclick = function () { go("backup", {}); };
+    var zb = $("#zeroBanner", el);
+    if (zb) zb.onclick = function () { go("backup", {}); };
     var ub = $("#unsentBanner", el);
     if (ub) ub.onclick = function () { go("unsent", {}); };
     var bg = $("#bkGo", el); if (bg) bg.onclick = function () { go("backup", {}); };
