@@ -2136,6 +2136,8 @@
     var a = round2(num(input.a)); if (!(a > 0)) return { ok: false, error: "টাকার অঙ্ক দিন।" };
     var before = clone(t);
     t.d = input.d || t.d; t.a = a; if (input.medium) t.m = mediumKey(D, input.medium); t.n = nm(input.n || "");
+    /* v1.0.26: শাখা বদল — ম্যানুয়াল লেনদেনের শাখা এডিটে সরানো যায় */
+    if (input.branchId !== undefined) t.branchId = input.branchId;
     return { ok: true, before: before, tx: t };
   }
   function txEditable(t) {
@@ -2166,9 +2168,17 @@
     if (input.sc) o.sc = input.sc;
     return o;
   }
-  function adjustmentGuard(D, i, q, editing) {
-    var m = calc(D), left = m[i] ? m[i].left : 0;
-    if (editing && editing.i === i) left += num(editing.q);
+  function adjustmentGuard(D, i, q, editing, branchId) {
+    var left;
+    if (branchId !== undefined && branchId !== null) {
+      /* v1.0.26: শাখা অনুযায়ী স্টক — একই শাখায় এডিট হলে আগের পরিমাণ
+       * ফেরত ধরা হয়; শাখা বদলালে গন্তব্য শাখার স্টকেই মিলতে হবে */
+      left = stockOf(D, i, branchId);
+      if (editing && editing.i === i && branchOf(editing) === branchId) left += num(editing.q);
+    } else {
+      var m = calc(D); left = m[i] ? m[i].left : 0;
+      if (editing && editing.i === i) left += num(editing.q);
+    }
     if (num(q) > left) return "স্টকে মাত্র " + fmtNum(left, settingsOf(D)) + " আছে।";
     return "";
   }
@@ -2439,17 +2449,26 @@
     function it(a) { return (a || []).map(function (x) { return x.i + "×" + N(x.q) + "@" + N(x.u) + (x.d ? "(−" + N(x.d) + ")" : ""); }).join("; "); }
     function cs(a) { return (a || []).map(function (x) { return (x.n || "?") + ":" + N(x.a); }).join("; "); }
     if (k === "p" || k === "s") return { "তারিখ": o.d, "পক্ষ": o.who || "", "মোবাইল": o.ph || "", "ঠিকানা": o.ad || "", "শাখা": branchName(D, branchOf(o)), "পণ্য": it(o.items), "খরচ": cs(o.costs), "ইনভয়েজ ডিসকাউন্ট": N(o.dc || 0) };
-    if (k === "e") return { "তারিখ": o.d, "খাত": o.c, "বিবরণ": o.n || "", "টাকা": N(o.a) };
+    if (k === "e") return { "তারিখ": o.d, "খাত": o.c, "বিবরণ": o.n || "", "টাকা": N(o.a), "শাখা": o.branchId === "" ? "সাধারণ" : branchName(D, branchOf(o)) };
     if (k === "t") return { "তারিখ": o.d, "মাধ্যম": o.m, "টাকা": N(o.a), "শাখা": o.branchId === "" ? "সাধারণ" : branchName(D, branchOf(o)), "বিবরণ": o.n || "" };
     if (k === "r") return { "তারিখ": o.d, "শাখা": branchName(D, branchOf(o)), "পণ্য": (o.items || []).map(function (x) { return x.i + "×" + N(x.q); }).join("; "), "কারণ": o.note || "" };
-    if (k === "a") return { "তারিখ": o.d, "পণ্য": o.i, "পরিমাণ": N(o.q), "বিবরণ": o.n || "" };
-    if (k === "f") return { "খাত": o.c, "টাকা": N(o.a), "প্রতি মাসের": String(o.day), "মাধ্যম": o.m, "বিবরণ": o.n || "", "অটো": o.auto ? "হ্যাঁ" : "না" };
+    if (k === "a") return { "তারিখ": o.d, "পণ্য": o.i, "পরিমাণ": N(o.q), "বিবরণ": o.n || "", "শাখা": branchName(D, branchOf(o)) };
+    if (k === "f") return { "খাত": o.c, "টাকা": N(o.a), "প্রতি মাসের": String(o.day), "মাধ্যম": o.m, "বিবরণ": o.n || "", "অটো": o.auto ? "হ্যাঁ" : "না", "শাখা": o.branchId ? branchName(D, o.branchId) : "সাধারণ" };
     if (k === "k") return { "নাম": o.n, "একক": o.unit || "", "বিক্রয় মূল্য": N(o.sp || 0), "কম স্টকের সীমা": N(o.min || 0) };
-    if (k === "n") return { "তারিখ": o.d, "ধরন": TYN[o.ty], "টাকা": N(o.a), "সুদ/অতিরিক্ত": N(o.int || 0), "মাধ্যম": o.m, "বিবরণ": o.n || "" };
+    if (k === "n") return { "তারিখ": o.d, "ধরন": TYN[o.ty], "টাকা": N(o.a), "সুদ/অতিরিক্ত": N(o.int || 0), "মাধ্যম": o.m, "বিবরণ": o.n || "", "শাখা": branchName(D, branchOf(o)) };
     if (k === "u") return { "নাম": o.n, "মোবাইল": o.ph || "", "ঠিকানা": o.ad || "" };
-    if (k === "x") return { "নাম": o.n, "কেনার তারিখ": o.d, "দাম": N(o.cost), "আয়ুষ্কাল (বছর)": String(o.life), "অবশিষ্ট মূল্য": N(o.salv || 0), "অবস্থা": o.st === "on" ? "চালু" : o.st === "sold" ? "বিক্রি" : "বাতিল" };
-    if (k === "khata") return { "তারিখ": o.d, "পক্ষ": o.who || "", "ধরন": o.k === "s" ? (o.dir === "give" ? "দিলাম/বেচা" : "পেলাম") : (o.dir === "receive" ? "পেলাম" : "দিলাম/পরিশোধ"), "টাকা": N(o.a), "মাধ্যম": o.m || "", "বিবরণ": o.n || "", "ছবি": o.photo ? "আছে" : "নেই" };
-    if (k === "notes") return { "তারিখ": o.d, "শিরোনাম": o.title || "", "নোট": o.text || "" };
+    if (k === "x") return { "নাম": o.n, "কেনার তারিখ": o.d, "দাম": N(o.cost), "আয়ুষ্কাল (বছর)": String(o.life), "অবশিষ্ট মূল্য": N(o.salv || 0), "অবস্থা": o.st === "on" ? "চালু" : o.st === "sold" ? "বিক্রি" : "বাতিল", "শাখা": branchName(D, branchOf(o)) };
+    if (k === "khata") return { "তারিখ": o.d, "পক্ষ": o.who || "", "ধরন": o.k === "s" ? (o.dir === "give" ? "দিলাম/বেচা" : "পেলাম") : (o.dir === "receive" ? "পেলাম" : "দিলাম/পরিশোধ"), "টাকা": N(o.a), "মাধ্যম": o.m || "", "বিবরণ": o.n || "", "ছবি": o.photo ? "আছে" : "নেই", "শাখা": branchName(D, branchOf(o)) };
+    /* v1.0.26: নতুন কালেকশনগুলোর ইতিহাসেও শাখা বদলের লাইন যাবে */
+    if (k === "cheques") return { "তারিখ": o.d, "পক্ষ": o.party || "", "টাকা": N(o.amount), "অবস্থা": o.status || "", "শাখা": branchName(D, branchOf(o)), "বিবরণ": o.note || "" };
+    if (k === "quotations" || k === "purchaseOrders") return { "তারিখ": o.d, "পক্ষ": o.who || "", "পণ্য": it(o.items), "শাখা": branchName(D, branchOf(o)), "বিবরণ": o.note || "" };
+    if (k === "challans") return { "তারিখ": o.d, "পক্ষ": o.who || "", "শাখা": branchName(D, branchOf(o)), "বিবরণ": o.note || "" };
+    if (k === "stockCounts") return { "তারিখ": o.d, "অবস্থা": o.status || "", "শাখা": branchName(D, branchOf(o)), "বিবরণ": o.note || "" };
+    if (k === "employees") return { "নাম": o.name || "", "পদ": o.post || "", "বেতন": N(o.salary || 0), "শাখা": branchName(D, branchOf(o)) };
+    if (k === "payroll") return { "তারিখ": o.d, "মাস": o.month || "", "টাকা": N(o.amount), "শাখা": branchName(D, branchOf(o)), "বিবরণ": o.note || "" };
+    if (k === "cashClosings") return { "তারিখ": o.d, "গোনা টাকা": N(o.counted), "হিসাব অনুযায়ী": N(o.expected), "শাখা": branchName(D, branchOf(o)), "বিবরণ": o.note || "" };
+    if (k === "bankRecons") return { "তারিখ": o.d, "মাধ্যম": o.medium || "", "শাখা": o.branchId ? branchName(D, o.branchId) : "সব শাখা মিলিয়ে" };
+    if (k === "notes") return { "তারিখ": o.d, "শিরোনাম": o.title || "", "নোট": o.text || "", "শাখা": branchName(D, branchOf(o)) };
     return { "তথ্য": JSON.stringify(o) };
   }
   function refOf(k, o) { if (k === "khata") return (o && o.who) || ""; if (k === "notes") return (o && (o.title || o.d)) || ""; return (o && (o.no || o.n || o.c || o.i || o.d)) || ""; }
@@ -3399,7 +3418,7 @@
     } else if (kind === "a") {
       if (!entry.i) err("no-items", "পণ্য বাছুন।");
       else {
-        var g = adjustmentGuard(D, entry.i, entry.q, editing);
+        var g = adjustmentGuard(D, entry.i, entry.q, editing, entry.branchId || (editing ? branchOf(editing) : MAIN_BRANCH)); /* v1.0.26: শাখার স্টকেই মেলে */
         if (g) err("stock", g);
         if (!(num(entry.q) > 0) && !(num(entry.q) < 0 && entry.allowSurplus)) err("bad-qty", "পরিমাণ দিন।");
       }

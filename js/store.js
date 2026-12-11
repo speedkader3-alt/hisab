@@ -23,7 +23,7 @@
   var H = root.H || (typeof require !== "undefined" ? require("./engine.js") : null);
   if (!H) throw new Error("engine.js আগে লোড করুন (H পাওয়া যায়নি)");
   /* v1.0.24: সংস্করণ-গেটের জন্য নিজের সংস্করণ (gradle versionCode-এর সঙ্গে মিলিয়ে) */
-  var APP_VC = 26, APP_VN = "1.0.25";
+  var APP_VC = 27, APP_VN = "1.0.26";
 
   /* ---------------- storage (localStorage বা মেমরি fallback) ---------------- */
   var memStore = {};
@@ -2656,11 +2656,26 @@
     var t = (D.t || []).find(function (x) { return x.id === id; });
     if (!t) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "লেনদেন পাওয়া যায়নি।" }], warnings: [] });
     if (!canBranch(t.branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই লেনদেন অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    /* v1.0.26: শাখা বদলালে গন্তব্য শাখায়ও অনুমতি লাগবে */
+    if (input.branchId !== undefined && !canBranch(input.branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     if (!H.txEditable(t)) return Promise.resolve({ ok: false, errors: [{ code: "not-editable", msg: "মূল এন্ট্রি থেকে বদলান।" }], warnings: [] });
     if ((input.d && H.isMonthLocked(D, input.d)) || H.isMonthLocked(D, t.d)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: "লক করা মাসের লেনদেন বদলানো যাবে না।" }], warnings: [] });
     var res = H.editTx(D, t, input);
     if (!res.ok) return Promise.resolve({ ok: false, errors: [{ code: "edit", msg: res.error }], warnings: [] });
-    return put("t", t).then(function () { return logEdit("t", res.before, t); })
+    var jobs = [put("t", t)];
+    /* v1.0.26: ট্রান্সফারের জোড়া লেনদেন — শাখা বদলালে দুটোই একসঙ্গে সরে,
+     * নাহলে এক শাখা থেকে টাকা বেরিয়ে অন্য শাখায় ঢুকত (মাধ্যম-ট্রান্সফার
+     * একই শাখার ভিতরেই হয়)। জোড়া: একই তারিখ/অঙ্ক/আগের শাখা, উল্টো
+     * দিক, মাধ্যম বদলানো, বিবরণে "ট্রান্সফার"। */
+    if (input.branchId !== undefined && res.before.branchId !== t.branchId && /^ট্রান্সফার/.test(String(t.n || ""))) {
+      var pair = (D.t || []).find(function (x) {
+        return x.id !== t.id && x.rk === "o" && !x.ref && x.k !== t.k && x.d === res.before.d &&
+          Math.abs(H.num(x.a) - H.num(res.before.a)) < 0.005 && x.branchId === res.before.branchId &&
+          /^ট্রান্সফার/.test(String(x.n || ""));
+      });
+      if (pair) { pair.branchId = t.branchId; jobs.push(put("t", pair)); }
+    }
+    return Promise.all(jobs).then(function () { return logEdit("t", res.before, t); })
       .then(function () { emit("change", { op: "editTx" }); return { ok: true, warnings: [], tx: t }; });
   }
   function addManualTx(input) {
@@ -2680,6 +2695,28 @@
     var a = H.buildAdjustment(D, input);
     return put("a", a).then(function () { return logCreate("a", a); })
       .then(function () { emit("change", { op: "addAdjustment" }); return { ok: true, warnings: v.warnings, adjustment: a }; });
+  }
+  /* v1.0.26: স্টক সমন্বয় এডিট — শাখা বদলসহ। আগে UI সরাসরি put করত আর
+   * গার্ড-ডাক ভুল আর্গুমেন্টে যেত (এডিট কার্যত আটকে থাকত)। গার্ড এখন
+   * গন্তব্য শাখার স্টকে মেলে; দুই শাখাতেই অনুমতি লাগবে। */
+  function editAdjustment(id, input) {
+    input = input || {};
+    var a = (D.a || []).find(function (x) { return x.id === id; });
+    if (!a) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "সমন্বয় পাওয়া যায়নি।" }], warnings: [] });
+    if (!canBranch(H.branchOf(a))) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই সমন্বয় অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    var newBranch = input.branchId !== undefined ? input.branchId : H.branchOf(a);
+    if (!canBranch(newBranch)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    var newD = input.d || a.d;
+    if (H.isMonthLocked(D, newD) || H.isMonthLocked(D, a.d)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: "লক করা মাসের সমন্বয় বদলানো যাবে না।" }], warnings: [] });
+    var newI = H.canon(input.i !== undefined ? input.i : a.i, H.prodNames(D));
+    var newQ = input.q !== undefined ? H.num(input.q) : H.num(a.q);
+    if (!(newQ > 0)) return Promise.resolve({ ok: false, errors: [{ code: "bad-qty", msg: "পরিমাণ দিন।" }], warnings: [] });
+    var g = H.adjustmentGuard(D, newI, newQ, a, newBranch);
+    if (g) return Promise.resolve({ ok: false, errors: [{ code: "stock", msg: g }], warnings: [] });
+    var before = H.clone(a);
+    a.d = newD; a.i = newI; a.q = newQ; a.n = H.nm(input.n !== undefined ? input.n : (a.n || "")); a.branchId = newBranch;
+    return put("a", a).then(function () { return logEdit("a", before, a); })
+      .then(function () { emit("change", { op: "editAdjustment" }); return { ok: true, warnings: [], adjustment: a }; });
   }
   /* v1.0.9: ব্যবহৃত ক্রমিকের পরেরটা সেটিংসে সংরক্ষণ — সর্বোচ্চ পণ্য
    * মুছে ফেললেও ক্রমিক পুনরায় ব্যবহৃত হবে না। */
@@ -3237,6 +3274,88 @@
       .then(function () { return logHistory("যোগ", { k: "cashClosings", ent: "ক্যাশ মেলানো", ref: rec.d, ch: [["সমন্বয়", "", String(rec.diff)]] }); })
       .then(function () { emit("change", { op: "cashClosingAdjustment" }); return { ok: true, warnings: [], closing: rec, tx: tx }; });
   }
+  /* v1.0.26: ক্যাশ মেলানো এডিট — শাখা/তারিখ/গোনা টাকা বদলালে
+   * প্রত্যাশিত নগদ নতুন শাখা-তারিখে আবার হিসাব হয়; সমন্বয় লেনদেন
+   * থাকলে সেটাও নতুন পার্থক্য ও শাখা অনুযায়ী বদলায় (পার্থক্য শূন্য
+   * হলে লেনদেন মুছে যায়)। */
+  function editCashClosing(id, input) {
+    input = input || {};
+    var rec = (D.cashClosings || []).find(function (x) { return x.id === id; });
+    if (!rec) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "মেলানোর রেকর্ড পাওয়া যায়নি।" }], warnings: [] });
+    if (!canBranch(rec.branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই মেলানো অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    var newBranch = input.branchId !== undefined && input.branchId ? input.branchId : rec.branchId;
+    if (!canBranch(newBranch)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    var newD = input.d || rec.d;
+    if (H.isMonthLocked(D, newD) || H.isMonthLocked(D, rec.d)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: "লক করা মাসের মেলানো বদলানো যাবে না।" }], warnings: [] });
+    var before = H.clone(rec);
+    var counted = input.counted !== undefined ? H.num(input.counted) : H.num(rec.counted);
+    /* সমন্বয় লেনদেন প্রত্যাশিত হিসাবকে প্রভাবিত করে — পুরনো সমন্বয় বাদ
+     * দিয়ে প্রত্যাশিত বের করতে লেনদেনটি সাময়িকভাবে সরিয়ে হিসাব করা হয় */
+    var oldTx = rec.adjustedTxId ? (D.t || []).find(function (x) { return x.id === rec.adjustedTxId; }) : null;
+    var ti = oldTx ? D.t.indexOf(oldTx) : -1;
+    if (ti >= 0) D.t.splice(ti, 1);
+    var exp = H.expectedCash(D, newBranch, newD);
+    if (ti >= 0) D.t.splice(ti, 0, oldTx);
+    rec.d = newD; rec.branchId = newBranch; rec.counted = counted;
+    rec.expected = exp.expected;
+    rec.diff = Math.round((counted - exp.expected) * 100) / 100;
+    if (input.note !== undefined) rec.note = H.nm(input.note || "");
+    var jobs = [put("cashClosings", rec)];
+    if (oldTx) {
+      if (!rec.diff) {
+        var di = D.t.indexOf(oldTx);
+        if (di >= 0) D.t.splice(di, 1);
+        rec.adjustedTxId = "";
+        jobs.push(cdel("t", oldTx.id));
+        jobs[0] = put("cashClosings", rec);
+      } else {
+        oldTx.k = rec.diff > 0 ? "in" : "out";
+        oldTx.a = Math.abs(rec.diff);
+        oldTx.d = rec.d;
+        oldTx.branchId = newBranch;
+        oldTx.n = "ক্যাশ মেলানো সমন্বয় — " + H.branchName(D, newBranch) + " (" + rec.d + ")";
+        jobs.push(put("t", oldTx));
+      }
+    }
+    return Promise.all(jobs).then(function () { return logEdit("cashClosings", before, rec); })
+      .then(function () { emit("change", { op: "editCashClosing" }); return { ok: true, warnings: [], closing: rec }; });
+  }
+  /* v1.0.26: ব্যাংক মিলকরণ সংরক্ষণ/শাখা বদল — আগে UI সরাসরি put
+   * করত (শাখা সক্রিয় দৃশ্য থেকে নীরবে বসত)। branchId "" = সব শাখা
+   * মিলিয়ে (শুধু মালিক/সব-শাখা সদস্য)। */
+  function saveBankRecon(rec) {
+    rec = rec || {};
+    var branchId = rec.branchId || "";
+    if (branchId) {
+      if (!canBranch(branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    } else if (allowedBranchIds() !== null) {
+      return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "সব শাখা মিলিয়ে মিলকরণ শুধু মালিক/সব-শাখা সদস্য করতে পারবেন।" }], warnings: [] });
+    }
+    var out = {
+      id: rec.id || H.uid(), d: rec.d || H.todayStr(), medium: rec.medium || "", from: rec.from || "", to: rec.to || "",
+      bookBalance: H.round2(H.num(rec.bookBalance)), statementBalance: rec.statementBalance == null ? null : H.round2(H.num(rec.statementBalance)),
+      difference: H.round2(H.num(rec.difference)), matched: H.num(rec.matched),
+      unmatchedStatement: H.num(rec.unmatchedStatement), unmatchedTx: H.num(rec.unmatchedTx),
+      branchId: branchId, by: currentUserName()
+    };
+    return put("bankRecons", out).then(function () { return logCreate("bankRecons", out); })
+      .then(function () { emit("change", { op: "saveBankRecon" }); return { ok: true, warnings: [], recon: out }; });
+  }
+  function moveBankReconBranch(id, branchId) {
+    var rec = (D.bankRecons || []).find(function (x) { return x.id === id; });
+    if (!rec) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "মিলকরণ পাওয়া যায়নি।" }], warnings: [] });
+    if (rec.branchId ? !canBranch(rec.branchId) : allowedBranchIds() !== null) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই মিলকরণে কাজের অনুমতি নেই।" }], warnings: [] });
+    if (branchId) {
+      if (!H.branchesOf(D).some(function (b) { return b.id === branchId; })) return Promise.resolve({ ok: false, errors: [{ code: "bad-branch", msg: "সঠিক শাখা বাছুন।" }], warnings: [] });
+      if (!canBranch(branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    } else if (allowedBranchIds() !== null) {
+      return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "সব শাখা মিলিয়ে মিলকরণ শুধু মালিক/সব-শাখা সদস্য করতে পারবেন।" }], warnings: [] });
+    }
+    var before = H.clone(rec);
+    rec.branchId = branchId || "";
+    return put("bankRecons", rec).then(function () { return logEdit("bankRecons", before, rec); })
+      .then(function () { emit("change", { op: "moveBankReconBranch" }); return { ok: true, warnings: [], recon: rec }; });
+  }
   function receiveTransfer(id, date, items) {
     var tr = (D.transfers || []).find(function (x) { return x.id === id; });
     if (!tr) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "পাঠানোর রেকর্ড পাওয়া যায়নি।" }], warnings: [] });
@@ -3279,7 +3398,13 @@
     /* v1.0.5: ঐচ্ছিক ইমেইল ক্ষেত্র (পুরনো রেকর্ডে না থাকলেও চলবে) —
      * অ্যাক্সেস তৈরির সময় লগইন ইমেইল এখান থেকে আগে-বসে। */
     var email = input.email !== undefined ? H.nm(input.email || "") : (ex ? (ex.email || "") : "");
-    var rec = { id: (input && input.id) || H.uid(), name: name, ph: H.nm(input.ph || ""), email: email, role: input.role || "", salary: H.num(input.salary), joinDate: input.joinDate || "", active: input.active !== false, branchId: input.branchId || activeBranch() };
+    /* v1.0.26: branchId না দিলে আগের শাখাই থাকে — আগে এডিটে সক্রিয়
+     * শাখা-দৃশ্য বসে যেত (কর্মী নীরবে শাখা বদলে যেত)। দুই শাখাতেই
+     * অনুমতি লাগবে। */
+    var empBranch = (input && input.branchId !== undefined && input.branchId !== null && input.branchId !== "") ? input.branchId : (ex ? H.branchOf(ex) : activeBranch());
+    if (ex && !canBranch(H.branchOf(ex))) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই কর্মচারী অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    if (!canBranch(empBranch)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    var rec = { id: (input && input.id) || H.uid(), name: name, ph: H.nm(input.ph || ""), email: email, role: input.role || "", salary: H.num(input.salary), joinDate: input.joinDate || "", active: input.active !== false, branchId: empBranch };
     var before = ex ? H.clone(ex) : null;
     var wasActive = before ? before.active !== false : true;
     return put("employees", rec).then(function () { return before ? logEdit("employees", before, rec) : logCreate("employees", rec); })
@@ -3306,6 +3431,8 @@
   function addPayroll(input) {
     var _emp = (D.employees || []).find(function (x) { return x.id === input.employeeId; });
     if (_emp && !canBranch(H.branchOf(_emp))) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই কর্মচারী অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    /* v1.0.26: বেতন যে শাখায় যাবে, সেখানেও অনুমতি লাগবে */
+    if (input.branchId !== undefined && input.branchId && !canBranch(input.branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     var v = validateOrFail(Object.assign({ kind: "payroll" }, input));
     if (!v.ok) return Promise.resolve(v);
     /* v1.0.16 (#11): একই মাসে দ্বিতীয় বেতন — শক্ত নিশ্চিতকরণ ছাড়া নয় */
@@ -3316,7 +3443,35 @@
       .then(function () { return logCreate("payroll", built.payroll); })
       .then(function () { emit("change", { op: "addPayroll" }); return storageFail() || { ok: true, warnings: v.warnings, payroll: built.payroll }; });
   }
+  /* v1.0.26: বেতন এডিট — শাখা বদলসহ; সংযুক্ত খরচ ও লেনদেন একই
+   * (নির্ধারিত) আইডিতে নতুন করে বসে, তাই টাকার হিসাব মিলে থাকে। */
+  function editPayroll(id, input) {
+    input = input || {};
+    var pr = (D.payroll || []).find(function (x) { return x.id === id; });
+    if (!pr) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "বেতনের রেকর্ড পাওয়া যায়নি।" }], warnings: [] });
+    if (!canBranch(H.branchOf(pr))) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই বেতন অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    var newBranch = input.branchId !== undefined && input.branchId ? input.branchId : H.branchOf(pr);
+    if (!canBranch(newBranch)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    var newD = input.d || pr.d;
+    if (H.isMonthLocked(D, newD) || H.isMonthLocked(D, pr.d)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: "লক করা মাসের বেতন বদলানো যাবে না।" }], warnings: [] });
+    var before = H.clone(pr);
+    var baseAmt = input.amount !== undefined ? H.num(input.amount) : (H.num(pr.amount) - H.num(pr.bonus) + H.num(pr.deduction));
+    var built = H.buildPayroll(D, {
+      id: pr.id, employeeId: pr.employeeId, employeeName: pr.employeeName,
+      month: input.month || pr.month, d: newD, amount: baseAmt,
+      bonus: input.bonus !== undefined ? H.num(input.bonus) : H.num(pr.bonus),
+      deduction: input.deduction !== undefined ? H.num(input.deduction) : H.num(pr.deduction),
+      medium: input.medium || pr.medium, note: input.note !== undefined ? input.note : pr.note, branchId: newBranch
+    });
+    if (!(built.payroll.amount > 0)) return Promise.resolve({ ok: false, errors: [{ code: "bad-amount", msg: "বেতনের অঙ্ক দিন।" }], warnings: [] });
+    var jobs = [put("payroll", built.payroll), put("e", built.expense)];
+    if (built.tx) jobs.push(put("t", built.tx));
+    return Promise.all(jobs).then(function () { return logEdit("payroll", before, built.payroll); })
+      .then(function () { emit("change", { op: "editPayroll" }); return storageFail() || { ok: true, warnings: [], payroll: built.payroll }; });
+  }
   function addCheque(input) {
+    /* v1.0.26: চেকের শাখায় অনুমতি লাগবে */
+    if (!canBranch(input.branchId || activeBranch())) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     var v = validateOrFail(Object.assign({ kind: "cheque" }, input));
     if (!v.ok) return Promise.resolve(v);
     var rec = {
@@ -3358,7 +3513,44 @@
     return Promise.all(jobs).then(function () { return logHistory("এডিট", { k: "cheques", ent: "চেক", ref: c.no || c.party, ch: [["অবস্থা", "ক্লিয়ার/বাকি", "বাউন্স"]] }); })
       .then(function () { emit("change", { op: "bounceCheque" }); return { ok: true, warnings: [], cheque: c }; });
   }
+  /* v1.0.26: চেক এডিট — শাখা বদলসহ। ক্লিয়ার হওয়া চেকের শাখা/অঙ্ক/
+   * দিক বদলালে ক্লিয়ারিং লেনদেনও সঙ্গে সরে (একই আইডিতে নতুন করে
+   * বসে); লক করা মাসে ক্লিয়ারিং লেনদেন বদলানো যাবে না। */
+  function editCheque(id, input) {
+    input = input || {};
+    var c = (D.cheques || []).find(function (x) { return x.id === id; });
+    if (!c) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "চেক পাওয়া যায়নি।" }], warnings: [] });
+    if (!canBranch(c.branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই চেক অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    var newBranch = input.branchId !== undefined && input.branchId ? input.branchId : c.branchId;
+    if (!canBranch(newBranch)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    var before = H.clone(c);
+    if (input.d !== undefined) c.d = input.d || c.d;
+    if (input.dueDate !== undefined) c.dueDate = input.dueDate || "";
+    if (input.amount !== undefined) c.amount = H.round2(H.num(input.amount));
+    if (input.dir !== undefined) c.dir = input.dir === "out" ? "out" : "in";
+    if (input.party !== undefined) c.party = H.nm(input.party || "");
+    if (input.ph !== undefined) c.ph = H.nm(input.ph || "");
+    if (input.bank !== undefined) c.bank = H.nm(input.bank || "");
+    if (input.no !== undefined) c.no = H.nm(input.no || "");
+    if (input.note !== undefined) c.note = H.nm(input.note || "");
+    c.branchId = newBranch;
+    if (!(c.amount > 0)) { Object.assign(c, before); return Promise.resolve({ ok: false, errors: [{ code: "bad-amount", msg: "চেকের টাকার অঙ্ক দিন।" }], warnings: [] }); }
+    var jobs = [put("cheques", c)];
+    if (c.status === "cleared" && c.txId) {
+      var oldTx = (D.t || []).find(function (x) { return x.id === c.txId; });
+      if (oldTx) {
+        if (H.isMonthLocked(D, oldTx.d)) { Object.assign(c, before); return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: "লক করা মাসের ক্লিয়ারিং লেনদেন বদলানো যাবে না।" }], warnings: [] }); }
+        var newTx = H.buildChequeClearTx(D, c, { d: oldTx.d, medium: oldTx.m });
+        newTx.id = oldTx.id;
+        jobs.push(put("t", newTx));
+      }
+    }
+    return Promise.all(jobs).then(function () { return logEdit("cheques", before, c); })
+      .then(function () { emit("change", { op: "editCheque" }); return { ok: true, warnings: [], cheque: c }; });
+  }
   function addQuotation(input) {
+    /* v1.0.26: কোটেশনের শাখায় অনুমতি লাগবে */
+    if (input.branchId && !canBranch(input.branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     var v = validateOrFail(Object.assign({ kind: "quotation" }, input));
     if (!v.ok) return Promise.resolve(v);
     var q = H.buildQuotation(D, input, { code: myCode() });
@@ -3383,19 +3575,101 @@
       return put("quotations", q).then(function () { return { ok: true, warnings: res.warnings, invoice: res.invoice, quotation: q }; });
     }).catch(function (e) { delete CONVERTING[id]; throw e; });
   }
+  /* v1.0.26: কোটেশন এডিট — শাখা বদলসহ। বিক্রয়ে রূপান্তরিত কোটেশন
+   * এডিট হবে না (বিক্রয় বিল থেকে শাখা বদলাতে হবে)। */
+  function editQuotation(id, input) {
+    input = input || {};
+    var q = (D.quotations || []).find(function (x) { return x.id === id; });
+    if (!q) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "কোটেশন পাওয়া যায়নি।" }], warnings: [] });
+    var bd = branchDeny(q); if (bd) return Promise.resolve(bd);
+    if (q.status === "converted" || q.convertedSaleId) return Promise.resolve({ ok: false, errors: [{ code: "already-converted", msg: "এই কোটেশন বিক্রয়ে রূপান্তরিত হয়েছে — শাখা বদলাতে বিক্রয় বিল এডিট করুন।" }], warnings: [] });
+    var newBranch = input.branchId !== undefined && input.branchId ? input.branchId : H.branchOf(q);
+    if (!canBranch(newBranch)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    var merged = {
+      id: q.id, no: q.no, d: input.d || q.d, who: input.who !== undefined ? input.who : q.who,
+      ph: input.ph !== undefined ? input.ph : q.ph, ad: input.ad !== undefined ? input.ad : q.ad,
+      items: input.items !== undefined ? input.items : q.items, costs: q.costs,
+      dc: input.dc !== undefined ? input.dc : (input.dv !== undefined ? undefined : q.dc),
+      dv: input.dv, du: input.du, dlv: input.dlv !== undefined ? input.dlv : q.dlv,
+      validTill: input.validTill !== undefined ? input.validTill : q.validTill,
+      note: input.note !== undefined ? input.note : q.note, branchId: newBranch
+    };
+    var v = validateOrFail(Object.assign({ kind: "quotation" }, merged));
+    if (!v.ok) return Promise.resolve(v);
+    var before = H.clone(q);
+    var built = H.buildQuotation(D, merged, { code: myCode() });
+    built.status = q.status || "open";
+    Object.assign(q, built);
+    return put("quotations", q).then(function () { return logEdit("quotations", before, q); })
+      .then(function () { emit("change", { op: "editQuotation" }); return { ok: true, warnings: v.warnings, quotation: q }; });
+  }
   function addChallan(input) {
+    /* v1.0.26: চালানের শাখায় অনুমতি লাগবে */
+    if (input.branchId && !canBranch(input.branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     var v = validateOrFail(Object.assign({ kind: "challan" }, input));
     if (!v.ok) return Promise.resolve(v);
     var c = H.buildChallan(D, input, { code: myCode() });
     return put("challans", c).then(function () { return logCreate("challans", c); })
       .then(function () { emit("change", { op: "addChallan" }); return { ok: true, warnings: v.warnings, challan: c }; });
   }
+  /* v1.0.26: চালান এডিট — শাখা বদলসহ */
+  function editChallan(id, input) {
+    input = input || {};
+    var c = (D.challans || []).find(function (x) { return x.id === id; });
+    if (!c) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "চালান পাওয়া যায়নি।" }], warnings: [] });
+    var bd = branchDeny(c); if (bd) return Promise.resolve(bd);
+    var newBranch = input.branchId !== undefined && input.branchId ? input.branchId : H.branchOf(c);
+    if (!canBranch(newBranch)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    var merged = {
+      id: c.id, no: c.no, d: input.d || c.d, who: input.who !== undefined ? input.who : c.who,
+      ph: input.ph !== undefined ? input.ph : c.ph, ad: input.ad !== undefined ? input.ad : c.ad,
+      items: input.items !== undefined ? input.items : c.items,
+      refSaleId: input.refSaleId !== undefined ? input.refSaleId : c.refSaleId,
+      refNo: input.refNo !== undefined ? input.refNo : c.refNo,
+      status: input.status !== undefined ? input.status : c.status,
+      note: input.note !== undefined ? input.note : c.note, branchId: newBranch
+    };
+    var v = validateOrFail(Object.assign({ kind: "challan" }, merged));
+    if (!v.ok) return Promise.resolve(v);
+    var before = H.clone(c);
+    Object.assign(c, H.buildChallan(D, merged, { code: myCode() }));
+    return put("challans", c).then(function () { return logEdit("challans", before, c); })
+      .then(function () { emit("change", { op: "editChallan" }); return { ok: true, warnings: v.warnings, challan: c }; });
+  }
   function addPurchaseOrder(input) {
+    /* v1.0.26: ক্রয় অর্ডারের শাখায় অনুমতি লাগবে */
+    if (input.branchId && !canBranch(input.branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     var v = validateOrFail(Object.assign({ kind: "purchaseOrder" }, input));
     if (!v.ok) return Promise.resolve(v);
     var po = H.buildPurchaseOrder(D, input, { code: myCode() });
     return put("purchaseOrders", po).then(function () { return logCreate("purchaseOrders", po); })
       .then(function () { emit("change", { op: "addPurchaseOrder" }); return { ok: true, warnings: v.warnings, purchaseOrder: po }; });
+  }
+  /* v1.0.26: ক্রয় অর্ডার এডিট — শাখা বদলসহ। আগেই পাওয়া মালের ক্রয়
+   * বিল আগের শাখাতেই থাকে; শাখা বদল পরের প্রাপ্তিতে প্রযোজ্য। */
+  function editPurchaseOrder(id, input) {
+    input = input || {};
+    var po = (D.purchaseOrders || []).find(function (x) { return x.id === id; });
+    if (!po) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ক্রয় অর্ডার পাওয়া যায়নি।" }], warnings: [] });
+    var bd = branchDeny(po); if (bd) return Promise.resolve(bd);
+    var newBranch = input.branchId !== undefined && input.branchId ? input.branchId : H.branchOf(po);
+    if (!canBranch(newBranch)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    var merged = {
+      id: po.id, no: po.no, d: input.d || po.d, who: input.who !== undefined ? input.who : po.who,
+      ph: input.ph !== undefined ? input.ph : po.ph, ad: input.ad !== undefined ? input.ad : po.ad,
+      items: input.items !== undefined ? input.items : po.items,
+      expectedDate: input.expectedDate !== undefined ? input.expectedDate : po.expectedDate,
+      note: input.note !== undefined ? input.note : po.note, branchId: newBranch
+    };
+    var v = validateOrFail(Object.assign({ kind: "purchaseOrder" }, merged));
+    if (!v.ok) return Promise.resolve(v);
+    var before = H.clone(po);
+    var built = H.buildPurchaseOrder(D, merged, { code: myCode() });
+    built.received = po.received || [];
+    built.status = po.status === "cancelled" ? "cancelled" : H.poStatus(built);
+    Object.assign(po, built);
+    return put("purchaseOrders", po).then(function () { return logEdit("purchaseOrders", before, po); })
+      .then(function () { emit("change", { op: "editPurchaseOrder" }); return { ok: true, warnings: v.warnings, purchaseOrder: po }; });
   }
   function receivePurchaseOrder(poId, purchaseInput) {
     var po = (D.purchaseOrders || []).find(function (x) { return x.id === poId; });
@@ -3418,6 +3692,8 @@
     });
   }
   function addStockCount(input) {
+    /* v1.0.26: গণনার শাখায় অনুমতি লাগবে */
+    if (!canBranch(input.branchId || activeBranch())) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     var rec = {
       id: input.id || H.uid(), no: input.no || H.nextNo(D, "sc", myCode()), d: input.d || H.todayStr(),
       branchId: input.branchId || activeBranch(), status: "draft", note: H.nm(input.note || ""),
@@ -3439,6 +3715,28 @@
     lsave();
     return Promise.all(jobs).then(function () { return logHistory("এডিট", { k: "stockCounts", ent: "স্টক গণনা", ref: sc.no, ch: [["অবস্থা", "খসড়া", "প্রয়োগ করা"]] }); })
       .then(function () { emit("change", { op: "applyStockCount" }); return { ok: true, warnings: [], stockCount: sc, adjustments: res.adjustments, diff: res.diff }; });
+  }
+  /* v1.0.26: স্টক গণনার শাখা বদল — খসড়া হলে শুধু গণনা সরে (পার্থক্য
+   * নতুন শাখার স্টকে আবার হিসাব হয়); প্রয়োগ করা হলে এই গণনা থেকে
+   * তৈরি সমন্বয়গুলোও (sc লিংক) সঙ্গে সরে। */
+  function moveStockCountBranch(id, branchId) {
+    var sc = (D.stockCounts || []).find(function (x) { return x.id === id; });
+    if (!sc) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "স্টক গণনা পাওয়া যায়নি।" }], warnings: [] });
+    if (!canBranch(sc.branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই গণনা অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    if (!branchId || !H.branchesOf(D).some(function (b) { return b.id === branchId; })) return Promise.resolve({ ok: false, errors: [{ code: "bad-branch", msg: "সঠিক শাখা বাছুন।" }], warnings: [] });
+    if (!canBranch(branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    if (H.isMonthLocked(D, sc.d)) return Promise.resolve({ ok: false, errors: [{ code: "month-locked", msg: H.monthOf(sc.d) + " মাস লক করা আছে।" }], warnings: [] });
+    var before = H.clone(sc);
+    sc.branchId = branchId;
+    var jobs = [put("stockCounts", sc)];
+    var moved = 0;
+    if (sc.status === "applied") {
+      (D.a || []).forEach(function (a) {
+        if (a.sc === sc.id && a.branchId !== branchId) { a.branchId = branchId; moved++; jobs.push(put("a", a)); }
+      });
+    }
+    return Promise.all(jobs).then(function () { return logEdit("stockCounts", before, sc); })
+      .then(function () { emit("change", { op: "moveStockCountBranch" }); return { ok: true, warnings: [], stockCount: sc, movedAdjustments: moved }; });
   }
   function convertWebOrder(id, saleInput) {
     var wo = (D.webOrders || []).find(function (x) { return x.id === id; });
@@ -4484,6 +4782,8 @@
   }
   function addKhataEntry(input) {
     input = input || {};
+    /* v1.0.26: খাতা এন্ট্রির শাখায় অনুমতি লাগবে */
+    if (!canBranch(input.branchId || activeBranch())) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     var errors = khataValidate(input, null);
     if (errors.length) return Promise.resolve({ ok: false, errors: errors, warnings: [] });
     /* v1.0.7: মোবাইল আগের পক্ষের সঙ্গে মিললে সেই পক্ষেই এন্ট্রি (forceParty হলে নয়) */
@@ -4507,6 +4807,9 @@
     input = input || {};
     var entry = (D.khata || []).find(function (x) { return x.id === id; });
     if (!entry) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "খাতা এন্ট্রি পাওয়া যায়নি।" }], warnings: [] });
+    /* v1.0.26: দুই শাখাতেই অনুমতি — এন্ট্রির শাখা ও গন্তব্য শাখা */
+    if (!canBranch(H.branchOf(entry))) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই এন্ট্রি অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
+    if (input.branchId !== undefined && input.branchId && !canBranch(input.branchId)) return Promise.resolve({ ok: false, errors: [{ code: "branch-denied", msg: "এই শাখায় কাজের অনুমতি নেই।" }], warnings: [] });
     var errors = khataValidate(Object.assign({}, input, { who: entry.who }), entry);
     if (errors.length) return Promise.resolve({ ok: false, errors: errors, warnings: [] });
     var before = H.clone(entry);
@@ -4540,6 +4843,8 @@
       if (!rec) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "নোট পাওয়া যায়নি।" }], warnings: [] });
       before = H.clone(rec);
       rec.title = H.nm(input.title || ""); rec.text = text;
+      /* v1.0.26: নোটের শাখা এডিটে বদলানো যায় */
+      if (input.branchId !== undefined && input.branchId) rec.branchId = input.branchId;
       rec.updatedAt = new Date().toISOString();
     } else {
       rec = {
@@ -4704,7 +5009,7 @@
     put: put, del: del, cput: cput, cdel: cdel, syncRecords: syncRecords, syncRemoved: syncRemoved,
     addPurchase: addPurchase, editPurchase: editPurchase, addSale: addSale, editSale: editSale,
     addReturn: addReturn, editReturn: editReturn, addPayment: addPayment,
-    addExpense: addExpense, editExpense: editExpenseOp, editTx: editTxOp, addManualTx: addManualTx,
+    addExpense: addExpense, editExpense: editExpenseOp, editTx: editTxOp, addManualTx: addManualTx, editAdjustment: editAdjustment,
     addAdjustment: addAdjustment, saveProduct: saveProduct, archiveProduct: archiveProduct,
     storageUsage: storageUsage, storageUsageAsync: storageUsageAsync, storageError: storageError,
     migratePhotos: migratePhotos, deviceId: deviceId, regenerateBarcodes894: regenerateBarcodes894, assignMissingBarcodes: assignMissingBarcodes, repairBarcodes: repairBarcodes, renumberBarcodes: renumberBarcodes, saveDeliveryOptions: saveDeliveryOptions, addDeliverySettlement: addDeliverySettlement, addDeliveryLumpSettlement: addDeliveryLumpSettlement, saveParty: saveParty, addHead: addHead, renameHead: renameHeadOp,
@@ -4712,14 +5017,14 @@
     saveFund: saveFund, saveAsset: saveAsset, assetDispose: assetDispose, assignWebOrderBranch: assignWebOrderBranch, backfillStamps: backfillStamps,
     addBranch: addBranch, updateBranch: updateBranch, addTransfer: addTransfer, receiveTransfer: receiveTransfer,
     approveTransfer: approveTransfer, rejectTransfer: rejectTransfer, canApproveTransfer: canApproveTransfer,
-    addCashClosing: addCashClosing, cashClosingAdjustment: cashClosingAdjustment,
+    addCashClosing: addCashClosing, editCashClosing: editCashClosing, saveBankRecon: saveBankRecon, moveBankReconBranch: moveBankReconBranch, cashClosingAdjustment: cashClosingAdjustment,
     addKhataEntry: addKhataEntry, editKhataEntry: editKhataEntry, deleteKhataEntry: deleteKhataEntry,
     saveNote: saveNote, saveShopProfile: saveShopProfile,
     setPrimaryBranch: setPrimaryBranch, deleteBranch: deleteBranch, refreshFromCloud: refreshFromCloud,
-    addEmployee: addEmployee, addPayroll: addPayroll, addCheque: addCheque, clearCheque: clearCheque, bounceCheque: bounceCheque,
-    addQuotation: addQuotation, convertQuotation: convertQuotation, addChallan: addChallan,
-    addPurchaseOrder: addPurchaseOrder, receivePurchaseOrder: receivePurchaseOrder,
-    addStockCount: addStockCount, applyStockCount: applyStockCountOp, convertWebOrder: convertWebOrder,
+    addEmployee: addEmployee, addPayroll: addPayroll, editPayroll: editPayroll, addCheque: addCheque, editCheque: editCheque, clearCheque: clearCheque, bounceCheque: bounceCheque,
+    addQuotation: addQuotation, editQuotation: editQuotation, convertQuotation: convertQuotation, addChallan: addChallan, editChallan: editChallan,
+    addPurchaseOrder: addPurchaseOrder, editPurchaseOrder: editPurchaseOrder, receivePurchaseOrder: receivePurchaseOrder,
+    addStockCount: addStockCount, moveStockCountBranch: moveStockCountBranch, applyStockCount: applyStockCountOp, convertWebOrder: convertWebOrder,
     lockMonth: lockMonth, unlockMonth: unlockMonth, closeYear: closeYear, recordInstallmentPayment: recordInstallmentPayment,
     signIn: signIn, signOut: signOut, sendPasswordReset: sendPasswordReset,
     ownerSetup: ownerSetup, staffConnect: staffConnect, connectionCode: connectionCode,

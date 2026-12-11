@@ -4,7 +4,7 @@
   var H = root.H, S = root.S, N = root.Native || {};
   /* v1.0.19: সংস্করণের একটাই উৎস — সব লেবেল (সেটিংস, PC সাইডবার)
    * এখান থেকে আসে; পুরনো হার্ডকোড লেবেল আর থাকে না। */
-  var APP_VERSION = "1.0.25";
+  var APP_VERSION = "1.0.26";
   if (!H || !S) { document.body.innerHTML = "<p style='padding:20px'>ইঞ্জিন লোড হয়নি। অ্যাপ আবার খুলুন।</p>"; return; }
 
   /* ================= i18n ================= */
@@ -150,6 +150,17 @@
     return out + list.map(function (b) {
       return '<option value="' + esc(b.id) + '"' + (b.id === sel ? " selected" : "") + ">" + esc(b.name) + "</option>";
     }).join("");
+  }
+  /* v1.0.26: সব এন্ট্রি ফর্মের শাখা-ঘর — শাখা থাকলেই দেখা যায়; তৈরির
+   * সময় সক্রিয় শাখা-দৃশ্য আগে থেকে বসে (বদলানো যায়), এডিটে রেকর্ডের
+   * নিজের শাখা বসে। অপশন শুধু অনুমোদিত শাখা (branchOptions)। */
+  function branchFieldHTML(id, sel) {
+    if (!H.hasBranches(D())) return "";
+    return '<label>' + t("branch") + '<select id="' + id + '">' + branchOptions(sel || writeBranch(), false) + "</select></label>";
+  }
+  function branchVal(el, id, fallback) {
+    var n = $(id, el);
+    return n ? n.value : (fallback !== undefined ? fallback : writeBranch());
   }
   function headOptions(sel) {
     return H.heads(D()).map(function (h) {
@@ -2174,6 +2185,8 @@
     if (!dst.account) { toast("এই বিল কুরিয়ার হিসাবের আওতায় নেই", true); return; }
     if (dst.outstanding <= 0.004) { toast("এই বিলে আটকে থাকা টাকা নেই", true); return; }
     openModal("<h3>🚚 টাকা পেলাম — " + esc(sale.no) + "</h3>" +
+      /* v1.0.26: প্রাপ্তির শাখা বিলের শাখাই (বিল সরলে প্রাপ্তিও সরে) */
+      (H.hasBranches(D()) ? kv(t("branch"), esc(H.branchName(D(), H.branchOf(sale)))) : "") +
       kv("কুরিয়ার/ডেলিভারি ম্যান", esc(dst.account.label)) +
       kv("ক্রেতা", esc(sale.who || "—")) +
       kv("বিলের মোট", money(dst.total)) +
@@ -2226,6 +2239,9 @@
     if (!rows.length) { toast("ফেরত দেওয়ার মতো পণ্য নেই", true); return; }
     var cashInfo = editRet ? null : H.returnCash(D(), kind, o, 0);
     openModal("<h3>" + (editRet ? "রিটার্ন এডিট" : t("returnBtn")) + " — " + esc(o.no) + "</h3>" +
+      /* v1.0.26: রিটার্নের শাখা বিলের শাখাই (আলাদা বাছাই নেই — বিলের
+       * শাখা বদলালে রিটার্নও সঙ্গে সরে) */
+      (H.hasBranches(D()) ? kv(t("branch"), esc(H.branchName(D(), H.branchOf(o)))) : "") +
       '<label>' + t("date") + '<input type="date" id="retD" value="' + (editRet ? editRet.d : today()) + '"></label>' +
       rows.map(function (r, i) {
         var cur = editRet ? ((editRet.items.find(function (x) { return x.i === r.i; }) || {}).q || 0) : 0;
@@ -4324,7 +4340,7 @@
     printLabels: printLabels, labelPrintOpts: labelPrintOpts, labelCssFor: labelCssFor, labelPageInfo: labelPageInfo, labelSizeOf: labelSizeOf,
     showBarcodeAssignSummary: showBarcodeAssignSummary,
     go: go, back: back, rerender: rerender, screen: screen,
-    mediumOptions: mediumOptions, branchOptions: branchOptions, headOptions: headOptions,
+    mediumOptions: mediumOptions, branchOptions: branchOptions, branchFieldHTML: branchFieldHTML, branchVal: branchVal, headOptions: headOptions,
     invoiceDetail: invoiceDetail, paymentDialog: paymentDialog, returnDialog: returnDialog,
     invoiceListHTML: invoiceListHTML, bindInvList: bindInvList,
     pdfDownload: pdfDownload, pdfShare: pdfShare, printHTML: printHTML,

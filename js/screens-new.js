@@ -138,12 +138,16 @@
             pend.map(function (x) {
               return "<tr><td>" + esc(x.i) + '</td><td class="num">' + fmt(x.ordered) + '</td><td class="num">' + fmt(x.received) + '</td><td class="num">' + fmt(x.pending) + "</td></tr>";
             })) +
+          (H.hasBranches(D()) ? kv(t("branch"), esc(H.branchName(D(), H.branchOf(po)))) : "") +
           '<div class="acts">' +
+          (canW && (flag("edit") || isOwner()) ? '<button class="btn ghost" id="poEdit" type="button">' + t("edit") + "</button>" : "") +
           (canW && H.poStatus(po) !== "received" && H.poStatus(po) !== "cancelled" ? '<button class="btn" id="poRecv" type="button">মাল পাওয়া → ক্রয় করুন</button>' : "") +
           (canW && H.poStatus(po) !== "cancelled" ? '<button class="btn ghost" id="poCancel" type="button">অর্ডার বাতিল</button>' : "") +
           '<button class="btn ghost" id="poClose" type="button">' + t("close") + "</button></div>",
           function (m) {
             $("#poClose", m).onclick = U.closeModal;
+            var pe = $("#poEdit", m);
+            if (pe) pe.onclick = function () { U.closeModal(); go("poForm", { editId: po.id }); };
             var rv = $("#poRecv", m);
             if (rv) rv.onclick = function () {
               U.closeModal();
@@ -175,13 +179,17 @@
       };
     });
   });
-  screen("poForm", "purchaseOrders", function (el) {
-    el.innerHTML = '<div class="card"><h3>নতুন ক্রয় অর্ডার</h3>' +
-      '<div class="row"><label>' + t("date") + '<input type="date" id="poD" value="' + U.today() + '"></label>' +
-      '<label>মাল পাওয়ার প্রত্যাশিত তারিখ<input type="date" id="poExp"></label></div>' +
-      U.partyPickerHTML("po", "p", {}) +
-      "<h3>" + t("productsHead") + "</h3>" + simpleItemsEditor("po", true, [], true) +
-      '<label>' + t("note") + '<input id="poN"></label>' +
+  screen("poForm", "purchaseOrders", function (el, params) {
+    params = params || {};
+    var editing = params.editId ? (D().purchaseOrders || []).find(function (x) { return x.id === params.editId; }) : null;
+    el.innerHTML = '<div class="card"><h3>' + (editing ? "ক্রয় অর্ডার এডিট — " + esc(editing.no) : "নতুন ক্রয় অর্ডার") + "</h3>" +
+      '<div class="row"><label>' + t("date") + '<input type="date" id="poD" value="' + esc(editing ? editing.d : U.today()) + '"></label>' +
+      '<label>মাল পাওয়ার প্রত্যাশিত তারিখ<input type="date" id="poExp" value="' + esc(editing ? (editing.expectedDate || "") : "") + '"></label>' +
+      /* v1.0.26: কোন শাখার অর্ডার তা এখানেই বাছা হয় */
+      U.branchFieldHTML("poBr", editing ? H.branchOf(editing) : U.writeBranch()) + "</div>" +
+      U.partyPickerHTML("po", "p", editing ? { who: editing.who, ph: editing.ph || "", ad: editing.ad || "" } : {}) +
+      "<h3>" + t("productsHead") + "</h3>" + simpleItemsEditor("po", true, editing ? editing.items : [], true) +
+      '<label>' + t("note") + '<input id="poN" value="' + esc(editing ? (editing.note || "") : "") + '"></label>' +
       '<button class="btn block" id="poSave" type="button">' + t("save") + "</button></div>";
     U.bindPartyPicker(el, "po", "p");
     var read = bindSimpleItems(el, "po", true, true, "p");
@@ -189,10 +197,13 @@
       var items = read();
       guardItemsAndDate(items, false, val(el, "#poD")).then(function (ok) {
         if (!ok) return;
-        S.addPurchaseOrder({
+        var input = {
           d: val(el, "#poD"), who: val(el, "#poWho"), ph: val(el, "#poPh"), ad: val(el, "#poAd"),
-          items: items, expectedDate: val(el, "#poExp"), note: val(el, "#poN"), branchId: U.writeBranch()
-        }).then(function (res) { if (showResult(res)) go("purchaseOrders", {}, true); });
+          items: items, expectedDate: val(el, "#poExp"), note: val(el, "#poN"),
+          branchId: U.branchVal(el, "#poBr", editing ? H.branchOf(editing) : U.writeBranch())
+        };
+        var p = editing ? S.editPurchaseOrder(editing.id, input) : S.addPurchaseOrder(input);
+        p.then(function (res) { if (showResult(res)) go("purchaseOrders", {}, true); });
       });
     };
   });
@@ -223,7 +234,9 @@
               return "<tr><td>" + esc(x.i) + '</td><td class="num">' + fmt(x.q) + '</td><td class="num">' + money(x.u) + '</td><td class="num">' + money(H.lv(x)) + "</td></tr>";
             })) +
           kv(t("total"), money(tot.salePayable)) +
+          (H.hasBranches(D()) ? kv(t("branch"), esc(H.branchName(D(), H.branchOf(q)))) : "") +
           '<div class="acts">' +
+          (canW && (flag("edit") || isOwner()) && H.quotationStatus(q) !== "converted" ? '<button class="btn ghost" id="qEdit" type="button">' + t("edit") + "</button>" : "") +
           (canW && H.quotationStatus(q) !== "converted" ? '<button class="btn accent" id="qConv" type="button">বিক্রয়ে রূপান্তর</button>' : "") +
           '<button class="btn ghost" id="qPdf" type="button">⬇ ' + t("pdf") + "</button>" +
           '<button class="btn ghost" id="qPrint" type="button">🖨 ' + t("print") + "</button>" +
@@ -232,6 +245,8 @@
           '<button class="btn ghost" id="qClose" type="button">' + t("close") + "</button></div>",
           function (m) {
             $("#qClose", m).onclick = U.closeModal;
+            var qe = $("#qEdit", m);
+            if (qe) qe.onclick = function () { U.closeModal(); go("quoteForm", { editId: q.id }); };
             var cv = $("#qConv", m);
             if (cv) cv.onclick = function () {
               U.closeModal();
@@ -279,16 +294,20 @@
       };
     });
   });
-  screen("quoteForm", "quotations", function (el) {
-    el.innerHTML = '<div class="card"><h3>নতুন কোটেশন</h3>' +
-      '<div class="row"><label>' + t("date") + '<input type="date" id="qD" value="' + U.today() + '"></label>' +
-      '<label>বৈধ থাকবে (তারিখ)<input type="date" id="qValid"></label></div>' +
-      U.partyPickerHTML("q", "s", {}) +
-      "<h3>" + t("productsHead") + "</h3>" + simpleItemsEditor("q", true, []) +
-      '<div class="row"><label>' + t("discount") + '<input type="number" id="qDv" min="0" step="any"></label>' +
+  screen("quoteForm", "quotations", function (el, params) {
+    params = params || {};
+    var editing = params.editId ? (D().quotations || []).find(function (x) { return x.id === params.editId; }) : null;
+    el.innerHTML = '<div class="card"><h3>' + (editing ? "কোটেশন এডিট — " + esc(editing.no) : "নতুন কোটেশন") + "</h3>" +
+      '<div class="row"><label>' + t("date") + '<input type="date" id="qD" value="' + esc(editing ? editing.d : U.today()) + '"></label>' +
+      '<label>বৈধ থাকবে (তারিখ)<input type="date" id="qValid" value="' + esc(editing ? (editing.validTill || "") : "") + '"></label>' +
+      /* v1.0.26: কোন শাখার কোটেশন তা এখানেই বাছা হয় */
+      U.branchFieldHTML("qBr", editing ? H.branchOf(editing) : U.writeBranch()) + "</div>" +
+      U.partyPickerHTML("q", "s", editing ? { who: editing.who, ph: editing.ph || "", ad: editing.ad || "" } : {}) +
+      "<h3>" + t("productsHead") + "</h3>" + simpleItemsEditor("q", true, editing ? editing.items : []) +
+      '<div class="row"><label>' + t("discount") + '<input type="number" id="qDv" min="0" step="any" value="' + (editing ? esc(editing.dc || "") : "") + '"></label>' +
       '<label>' + t("discountType") + '<select id="qDu"><option value="৳">' + t("taka") + '</option><option value="%">' + t("percent") + "</option></select></label>" +
-      '<label>' + t("deliveryCharge") + '<input type="number" id="qDlv" min="0" step="any"></label></div>' +
-      '<label>' + t("note") + '<input id="qN"></label>' +
+      '<label>' + t("deliveryCharge") + '<input type="number" id="qDlv" min="0" step="any" value="' + (editing ? esc(editing.dlv || "") : "") + '"></label></div>' +
+      '<label>' + t("note") + '<input id="qN" value="' + esc(editing ? (editing.note || "") : "") + '"></label>' +
       '<div class="sumbox" id="qSum"></div>' +
       '<button class="btn block accent" id="qSave" type="button">' + t("save") + "</button></div>";
     U.bindPartyPicker(el, "q", "s");
@@ -315,12 +334,15 @@
       var items = read().map(function (x) { return H.makeLineItem(x.i, x.q, x.u, 0, false); });
       guardItemsAndDate(items, true, val(el, "#qD")).then(function (ok) {
         if (!ok) return;
-        S.addQuotation({
+        var input = {
           d: val(el, "#qD"), who: val(el, "#qWho"), ph: val(el, "#qPh"), ad: val(el, "#qAd"),
           items: items,
           dv: numVal(el, "#qDv"), du: val(el, "#qDu"), dlv: numVal(el, "#qDlv"),
-          validTill: val(el, "#qValid"), note: val(el, "#qN"), branchId: U.writeBranch()
-        }).then(function (res) { if (showResult(res)) go("quotations", {}, true); });
+          validTill: val(el, "#qValid"), note: val(el, "#qN"),
+          branchId: U.branchVal(el, "#qBr", editing ? H.branchOf(editing) : U.writeBranch())
+        };
+        var p = editing ? S.editQuotation(editing.id, input) : S.addQuotation(input);
+        p.then(function (res) { if (showResult(res)) go("quotations", {}, true); });
       });
     };
   });
@@ -345,12 +367,17 @@
           kv("গ্রহীতা", esc(c.who || "")) + kv(t("mobile"), esc(c.ph || "")) + kv(t("address"), esc(c.ad || "")) + kv(t("date"), esc(c.d)) +
           tableHTML([{ t: t("productsHead") }, { t: t("qty"), num: true }],
             (c.items || []).map(function (x) { return '<tr><td><span class="cell-flex">' + U.prodThumbHTML(x.i, "thumb-xs") + "<span>" + esc(x.i) + '</span></span></td><td class="num">' + fmt(x.q) + "</td></tr>"; })) +
-          '<div class="acts"><button class="btn" id="chPdf" type="button">⬇ ' + t("pdf") + "</button>" +
+          (H.hasBranches(D()) ? kv(t("branch"), esc(H.branchName(D(), H.branchOf(c)))) : "") +
+          '<div class="acts">' +
+          (canW && (flag("edit") || isOwner()) ? '<button class="btn ghost" id="chEdit" type="button">' + t("edit") + "</button>" : "") +
+          '<button class="btn" id="chPdf" type="button">⬇ ' + t("pdf") + "</button>" +
           '<button class="btn ghost" id="chPrint" type="button">🖨 ' + t("print") + "</button>" +
           (canW && (flag("del") || isOwner()) ? '<button class="btn danger" id="chDel" type="button">' + t("del") + "</button>" : "") +
           '<button class="btn ghost" id="chClose" type="button">' + t("close") + "</button></div>",
           function (m) {
             $("#chClose", m).onclick = U.closeModal;
+            var ce = $("#chEdit", m);
+            if (ce) ce.onclick = function () { U.closeModal(); go("challanForm", { editId: c.id }); };
             function lines() {
               var ls = [{ l: "ডেলিভারি চালান " + c.no, r: c.d, bold: true }, { l: "গ্রহীতা: " + (c.who || ""), r: c.ph || "" }, { sep: true }];
               if (H.hasBranches(D())) ls.splice(1, 0, "শাখা: " + H.branchName(D(), H.branchOf(c)));
@@ -378,34 +405,48 @@
     });
   });
   screen("challanForm", "challans", function (el, params) {
-    var sale = params.saleId ? (D().s || []).find(function (x) { return x.id === params.saleId; }) : null;
-    el.innerHTML = '<div class="card"><h3>নতুন ডেলিভারি চালান</h3>' +
-      '<div class="row"><label>' + t("date") + '<input type="date" id="chD" value="' + U.today() + '"></label>' +
+    params = params || {};
+    var editing = params.editId ? (D().challans || []).find(function (x) { return x.id === params.editId; }) : null;
+    var sale = editing ? (D().s || []).find(function (x) { return x.id === editing.refSaleId; })
+      : (params.saleId ? (D().s || []).find(function (x) { return x.id === params.saleId; }) : null);
+    var who0 = editing ? editing.who : (sale ? sale.who : "");
+    var ph0 = editing ? (editing.ph || "") : (sale ? sale.ph : "");
+    var ad0 = editing ? (editing.ad || "") : (sale ? sale.ad : "");
+    el.innerHTML = '<div class="card"><h3>' + (editing ? "চালান এডিট — " + esc(editing.no) : "নতুন ডেলিভারি চালান") + "</h3>" +
+      '<div class="row"><label>' + t("date") + '<input type="date" id="chD" value="' + esc(editing ? editing.d : U.today()) + '"></label>' +
       '<label>সংযুক্ত বিক্রয় ইনভয়েজ<select id="chSale"><option value="">— নেই —</option>' +
       (D().s || []).slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); }).map(function (s) {
         return '<option value="' + s.id + '"' + (sale && sale.id === s.id ? " selected" : "") + ">" + esc(s.no) + " — " + esc(s.who) + "</option>";
-      }).join("") + "</select></label></div>" +
-      '<label>গ্রহীতার নাম<input id="chWho" value="' + esc(sale ? sale.who : "") + '"></label>' +
-      '<div class="row"><label>' + t("mobile") + '<input id="chPh" type="tel" value="' + esc(sale ? sale.ph : "") + '"></label>' +
-      '<label>' + t("address") + '<input id="chAd" value="' + esc(sale ? sale.ad : "") + '"></label></div>' +
-      "<h3>" + t("productsHead") + "</h3>" + simpleItemsEditor("ch", false, sale ? sale.items : []) +
-      '<label>অবস্থা<select id="chSt"><option value="delivered">পৌঁছে দেওয়া হয়েছে</option><option value="pending">পথে আছে</option></select></label>' +
-      '<label>' + t("note") + '<input id="chN"></label>' +
+      }).join("") + "</select></label>" +
+      /* v1.0.26: চালান কোন শাখার তা এখানেই বাছা হয় (বিল বাছলে বিলের শাখা বসে) */
+      U.branchFieldHTML("chBr", editing ? H.branchOf(editing) : (sale ? H.branchOf(sale) : U.writeBranch())) + "</div>" +
+      '<label>গ্রহীতার নাম<input id="chWho" value="' + esc(who0) + '"></label>' +
+      '<div class="row"><label>' + t("mobile") + '<input id="chPh" type="tel" value="' + esc(ph0) + '"></label>' +
+      '<label>' + t("address") + '<input id="chAd" value="' + esc(ad0) + '"></label></div>' +
+      "<h3>" + t("productsHead") + "</h3>" + simpleItemsEditor("ch", false, editing ? editing.items : (sale ? sale.items : [])) +
+      '<label>অবস্থা<select id="chSt"><option value="delivered"' + (editing && editing.status === "pending" ? "" : " selected") + '>পৌঁছে দেওয়া হয়েছে</option><option value="pending"' + (editing && editing.status === "pending" ? " selected" : "") + ">পথে আছে</option></select></label>" +
+      '<label>' + t("note") + '<input id="chN" value="' + esc(editing ? (editing.note || "") : "") + '"></label>' +
       '<button class="btn block" id="chSave" type="button">' + t("save") + "</button></div>";
     var read = bindSimpleItems(el, "ch", false);
     $("#chSale", el).addEventListener("change", function (e) {
       var s = (D().s || []).find(function (x) { return x.id === e.target.value; });
-      if (s) { $("#chWho", el).value = s.who || ""; $("#chPh", el).value = s.ph || ""; $("#chAd", el).value = s.ad || ""; }
+      if (s) {
+        $("#chWho", el).value = s.who || ""; $("#chPh", el).value = s.ph || ""; $("#chAd", el).value = s.ad || "";
+        var br = $("#chBr", el); if (br) br.value = H.branchOf(s);
+      }
     });
     $("#chSave", el).onclick = function () {
       confirmFuture(val(el, "#chD")).then(function (fok) {
         if (!fok) return;
         var s = (D().s || []).find(function (x) { return x.id === val(el, "#chSale"); });
-        S.addChallan({
+        var input = {
           d: val(el, "#chD"), who: val(el, "#chWho"), ph: val(el, "#chPh"), ad: val(el, "#chAd"),
           items: read(), refSaleId: s ? s.id : "", refNo: s ? s.no : "",
-          status: val(el, "#chSt"), note: val(el, "#chN"), branchId: U.writeBranch()
-        }).then(function (res) { if (showResult(res)) go("challans", {}, true); });
+          status: val(el, "#chSt"), note: val(el, "#chN"),
+          branchId: U.branchVal(el, "#chBr", editing ? H.branchOf(editing) : U.writeBranch())
+        };
+        var p = editing ? S.editChallan(editing.id, input) : S.addChallan(input);
+        p.then(function (res) { if (showResult(res)) go("challans", {}, true); });
       });
     };
   });
@@ -539,10 +580,13 @@
   /* ================= স্টক গণনা ================= */
   screen("stockCount", "stockCount", function (el) {
     var canW = can("stock", 2);
-    var list = (D().stockCounts || []).slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); });
+    /* v1.0.26: সীমাবদ্ধ সদস্য শুধু নিজের শাখার গণনা দেখবেন */
+    var list = (D().stockCounts || []).filter(function (sc) { return S.canBranch(H.branchOf(sc)); }).slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); });
     el.innerHTML =
       (canW ? '<div class="card"><h3>নতুন স্টক গণনা</h3>' +
         '<div class="row"><label>' + t("date") + '<input type="date" id="scD" value="' + U.today() + '"></label>' +
+        /* v1.0.26: কোন শাখার স্টক গুনছেন তা এখানেই বাছা হয় */
+        U.branchFieldHTML("scBr", U.writeBranch()) +
         '<label>' + t("note") + '<input id="scN"></label></div>' +
         '<div id="scLines"></div>' +
         '<div class="acts"><button class="btn ghost sm" id="scAll" type="button">সব পণ্য আনুন</button>' +
@@ -551,15 +595,16 @@
         '<button class="btn block" id="scSave" type="button">গণনা সংরক্ষণ (খসড়া)</button></div>' : "") +
       '<div class="card"><h3>আগের গণনা</h3><div id="scList">' +
       (list.length ? list.map(function (sc) {
-        return '<div class="list-item" data-sc="' + sc.id + '"><div class="grow"><div class="t1">' + esc(sc.no) + " — " + esc(sc.d) + '</div><div class="t2">' + fmt((sc.lines || []).length) + "টি পণ্য" + (sc.by ? " • " + esc(sc.by) : "") +
+        return '<div class="list-item" data-sc="' + sc.id + '"><div class="grow"><div class="t1">' + esc(sc.no) + " — " + esc(sc.d) + '</div><div class="t2">' + fmt((sc.lines || []).length) + "টি পণ্য" + (sc.by ? " • " + esc(sc.by) : "") + (H.hasBranches(D()) ? ' <span class="badge">' + esc(H.branchName(D(), H.branchOf(sc))) + "</span>" : "") +
           '</div></div><span class="badge ' + (sc.status === "applied" ? "ok" : "warn") + '">' + (sc.status === "applied" ? "প্রয়োগ করা" : "খসড়া") + "</span></div>";
       }).join("") : '<p class="empty">' + t("noData") + "</p>") + "</div></div>";
     var lines = [];
+    function scBranch() { return U.branchVal(el, "#scBr"); }
     function drawLines() {
       var box = $("#scLines", el);
       if (!box) return;
       box.innerHTML = lines.map(function (l, i) {
-        var sys = H.stockOf(D(), l.i, U.writeBranch());
+        var sys = H.stockOf(D(), l.i, scBranch());
         var diff = num(l.actual) - sys;
         return '<div class="item-row"><div class="row"><label style="flex:2 1 150px">পণ্য<input data-sci="' + i + '" value="' + esc(l.i) + '" autocomplete="off"></label>' +
           '<label>হিসাবের স্টক<input value="' + fmt(sys) + '" disabled></label>' +
@@ -582,7 +627,7 @@
     }
     function drawSum() {
       var box = $("#scSum", el); if (!box) return;
-      var diff = H.stockCountDiff(D(), { lines: lines.map(function (l) { return { i: l.i, actual: num(l.actual) }; }) });
+      var diff = H.stockCountDiff(D(), { branchId: scBranch(), lines: lines.map(function (l) { return { i: l.i, actual: num(l.actual) }; }) });
       box.innerHTML = '<div class="line"><span>কম পাওয়া পণ্য</span><b>' + fmt(diff.shortage.length) + '</b></div>' +
         '<div class="line"><span>বেশি পাওয়া পণ্য</span><b>' + fmt(diff.surplus.length) + '</b></div>' +
         '<div class="line grand"><span>পার্থক্যের মূল্য</span><b>' + money(diff.totalDiffValue) + "</b></div>";
@@ -591,13 +636,15 @@
       drawLines();
       $("#scAdd", el).onclick = function () { lines.push({ i: "", actual: "" }); drawLines(); };
       $("#scAll", el).onclick = function () {
-        lines = H.stockReport(D(), U.writeBranch()).rows.map(function (r) { return { i: r.name, actual: r.left }; });
+        lines = H.stockReport(D(), scBranch()).rows.map(function (r) { return { i: r.name, actual: r.left }; });
         drawLines();
       };
+      var scBrSel = $("#scBr", el);
+      if (scBrSel) scBrSel.addEventListener("change", drawLines);
       $("#scSave", el).onclick = function () {
         confirmFuture(val(el, "#scD")).then(function (fok) {
           if (!fok) return;
-          S.addStockCount({ d: val(el, "#scD"), note: val(el, "#scN"), lines: lines, branchId: U.writeBranch() })
+          S.addStockCount({ d: val(el, "#scD"), note: val(el, "#scN"), lines: lines, branchId: scBranch() })
             .then(function (res) { if (showResult(res)) U.rerender(); });
         });
       };
@@ -612,12 +659,25 @@
               return "<tr><td>" + esc(l.i) + '</td><td class="num">' + fmt(l.system) + '</td><td class="num">' + fmt(l.actual) + '</td><td class="num">' + fmt(l.diff) + '</td><td class="num">' + money(l.value) + "</td></tr>";
             })) +
           kv("মোট পার্থক্যের মূল্য", money(diff.totalDiffValue)) +
+          (H.hasBranches(D()) ? kv(t("branch"), esc(H.branchName(D(), H.branchOf(sc)))) : "") +
+          /* v1.0.26: গণনার শাখা বদল (প্রয়োগ করা হলে সমন্বয়ও সরে) */
+          (canW && H.hasBranches(D()) ? '<div class="row">' + U.branchFieldHTML("scMoveBr", H.branchOf(sc)) +
+            '<label>&nbsp;<button class="btn ghost" id="scMove" type="button">শাখা বদলান</button></label></div>' : "") +
           '<div class="acts">' +
           (canW && sc.status !== "applied" ? '<button class="btn accent" id="scApply" type="button">প্রয়োগ করুন (স্টক মেলান)</button>' : "") +
           (canW && (flag("del") || isOwner()) ? '<button class="btn danger" id="scDel" type="button">' + t("del") + "</button>" : "") +
           '<button class="btn ghost" id="scClose" type="button">' + t("close") + "</button></div>",
           function (m) {
             $("#scClose", m).onclick = U.closeModal;
+            var mv = $("#scMove", m);
+            if (mv) mv.onclick = function () {
+              var nb = val(m, "#scMoveBr");
+              if (!nb || nb === H.branchOf(sc)) { toast("আগের শাখাই আছে — অন্য শাখা বাছুন", true); return; }
+              U.confirmDlg("গণনাটি " + H.branchName(D(), nb) + " শাখায় সরাবেন?" + (sc.status === "applied" ? " এই গণনা থেকে তৈরি স্টক সমন্বয়ও সঙ্গে সরবে।" : " পার্থক্য ওই শাখার স্টকে আবার হিসাব হবে।")).then(function (ok) {
+                if (!ok) return;
+                S.moveStockCountBranch(sc.id, nb).then(function (res) { if (showResult(res)) { U.closeModal(); U.rerender(); } });
+              });
+            };
             var ap = $("#scApply", m);
             if (ap) ap.onclick = function () {
               U.confirmDlg("প্রয়োগ করলে কম পাওয়া পণ্য স্টক সমন্বয় হিসেবে বাদ যাবে। চলবে?").then(function (ok) {
@@ -685,6 +745,8 @@
       '<div class="card"><h3>' + t("bankRecon") + "</h3>" +
       '<p class="small muted">ব্যাংক/মোবাইল ব্যাংকিং স্টেটমেন্টের লাইনগুলো দিন — অ্যাপের লেনদেনের সঙ্গে মেলানো হবে। প্রতি লাইনে: তারিখ, টাকা (জমা ধনাত্মক, খরচ ঋণাত্মক)। উপরের তারিখ পরিসরের লেনদেন মেলানো হবে।</p>' +
       '<div class="row"><label>' + t("medium") + '<select id="brM">' + U.mediumOptions(params.medium || "ব্যাংক") + "</select></label>" +
+      /* v1.0.26: কোন শাখার লেনদেন মেলাবেন তা এখানেই বাছা হয় */
+      (H.hasBranches(D()) ? '<label>' + t("branch") + '<select id="brBr">' + (S.allowedBranchIds() === null ? '<option value="">সব শাখা মিলিয়ে</option>' : "") + U.branchOptions(U.branchId() == null ? "" : U.branchId(), false) + "</select></label>" : "") +
       '<label>স্টেটমেন্টের শেষ জের (৳)<input type="number" id="brBal" step="any"></label></div>' +
       '<label>স্টেটমেন্ট লাইন (CSV: তারিখ,টাকা,বিবরণ)<textarea id="brLines" placeholder="2026-12-01,5000,জমা&#10;2026-12-02,-1200,খরচ"></textarea></label>' +
       '<div class="acts"><button class="btn" id="brGo" type="button">মেলান</button>' +
@@ -698,8 +760,10 @@
       }).filter(function (x) { return x.d && x.a !== 0; });
       if (!lines.length) { toast("স্টেটমেন্ট লাইন দিন", true); return; }
       var rng = getRange("bank");
+      var brSel = $("#brBr", el);
+      var reconBranch = brSel ? (brSel.value || null) : U.branchId();
       var res = H.bankRecon(D(), val(el, "#brM"), lines, {
-        from: rng.from || "", to: rng.to || U.today(), branchId: U.branchId(),
+        from: rng.from || "", to: rng.to || U.today(), branchId: reconBranch,
         statementBalance: val(el, "#brBal") === "" ? null : numVal(el, "#brBal")
       });
       $("#brOut", el).innerHTML =
@@ -722,13 +786,12 @@
           })) +
         '<div class="acts"><button class="btn ghost" id="brSave" type="button">মিলকরণ সংরক্ষণ</button></div>';
       $("#brSave", el).onclick = function () {
-        var rec = {
-          id: H.uid(), d: U.today(), medium: res.medium, from: rng.from || "", to: rng.to || U.today(),
+        S.saveBankRecon({
+          d: U.today(), medium: res.medium, from: rng.from || "", to: rng.to || U.today(),
           bookBalance: res.bookBalance, statementBalance: res.statementBalance, difference: res.difference,
           matched: res.matched.length, unmatchedStatement: res.unmatchedStatement.length, unmatchedTx: res.unmatchedTx.length,
-          branchId: U.writeBranch(), by: (S.currentUser() || {}).name || ""
-        };
-        S.put("bankRecons", rec).then(function () { toast("মিলকরণ সংরক্ষিত হয়েছে"); });
+          branchId: reconBranch || ""
+        }).then(function (r2) { if (showResult(r2)) toast("মিলকরণ সংরক্ষিত হয়েছে"); });
       };
     }
     $("#brGo", el).onclick = run;
@@ -738,13 +801,30 @@
       if (!f) return;
       f.text().then(function (txt) { $("#brLines", el).value = txt; run(); });
     });
-    var saved = (D().bankRecons || []).slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); });
+    /* v1.0.26: সীমাবদ্ধ সদস্য শুধু নিজের শাখার মিলকরণ দেখবেন */
+    var saved = (D().bankRecons || []).filter(function (r) { return r.branchId ? S.canBranch(r.branchId) : S.allowedBranchIds() === null; }).slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); });
     if (saved.length) {
       el.innerHTML += '<div class="card"><h3>আগের মিলকরণ</h3>' + saved.map(function (r) {
-        return '<div class="list-item"><div class="grow"><div class="t1">' + esc(r.medium) + " — " + esc(r.d) + '</div><div class="t2">মিলেছে ' + fmt(r.matched) + " • পার্থক্য " + money(r.difference || 0) + "</div></div>" +
+        return '<div class="list-item"><div class="grow"><div class="t1">' + esc(r.medium) + " — " + esc(r.d) + '</div><div class="t2">মিলেছে ' + fmt(r.matched) + " • পার্থক্য " + money(r.difference || 0) + (H.hasBranches(D()) ? ' <span class="badge">' + esc(r.branchId ? H.branchName(D(), r.branchId) : "সব শাখা মিলিয়ে") + "</span>" : "") + "</div></div>" +
+          (can("money", 2) && H.hasBranches(D()) ? '<button type="button" class="btn ghost sm" data-brmove="' + r.id + '">শাখা</button>' : "") +
           (flag("del") || isOwner() ? delBtn("bankRecons", r.id) : "") + "</div>";
       }).join("") + "</div>";
       bindDeletes(el);
+      $all("[data-brmove]", el).forEach(function (b) {
+        b.onclick = function () {
+          var r = (D().bankRecons || []).find(function (x) { return x.id === b.getAttribute("data-brmove"); });
+          if (!r) return;
+          U.openModal("<h3>মিলকরণের শাখা বদল</h3>" +
+            '<label>' + t("branch") + '<select id="brmBr">' + (S.allowedBranchIds() === null ? '<option value="">সব শাখা মিলিয়ে</option>' : "") + U.branchOptions(r.branchId || "", false) + "</select></label>" +
+            '<div class="acts"><button class="btn ghost" id="brmC" type="button">' + t("cancel") + '</button><button class="btn" id="brmGo" type="button">' + t("save") + "</button></div>",
+            function (m) {
+              $("#brmC", m).onclick = U.closeModal;
+              $("#brmGo", m).onclick = function () {
+                S.moveBankReconBranch(r.id, val(m, "#brmBr")).then(function (res) { if (showResult(res)) { U.closeModal(); U.rerender(); } });
+              };
+            });
+        };
+      });
     }
   });
 
@@ -814,6 +894,8 @@
         var f = (D().n || []).find(function (x) { return x.id === b.getAttribute("data-inst"); });
         var sch = H.installmentSchedule(f);
         U.openModal("<h3>কিস্তি পরিশোধ</h3>" + kv("বাকি", money(sch.remaining)) +
+          /* v1.0.26: কিস্তির শাখা মূল এন্ট্রির শাখাই */
+          (H.hasBranches(D()) ? kv(t("branch"), esc(H.branchName(D(), H.branchOf(f)))) : "") +
           '<label>' + t("date") + '<input type="date" id="ipD" value="' + U.today() + '"></label>' +
           '<label>' + t("amount") + '<input type="number" id="ipA" min="0" step="any" value="' + (sch.nextDue ? sch.nextDue.remaining : "") + '"></label>' +
           '<label>সুদ/অতিরিক্ত (ঐচ্ছিক)<input type="number" id="ipInt" min="0" step="any"></label>' +
@@ -837,7 +919,8 @@
   screen("cheques", "cheques", function (el) {
     var canW = can("money", 2);
     var sum = H.chequeSummary(D());
-    var list = (D().cheques || []).slice().sort(function (a, b) { return String(a.dueDate || a.d).localeCompare(String(b.dueDate || b.d)); });
+    /* v1.0.26: সীমাবদ্ধ সদস্য শুধু নিজের শাখার চেক দেখবেন */
+    var list = (D().cheques || []).filter(function (c) { return S.canBranch(H.branchOf(c)); }).slice().sort(function (a, b) { return String(a.dueDate || a.d).localeCompare(String(b.dueDate || b.d)); });
     var stLb = { pending: "বাকি", cleared: "ক্লিয়ার", bounced: "বাউন্স" };
     el.innerHTML =
       '<div class="grid2"><div class="stat"><div class="lb">পাওয়া চেক বাকি</div><div class="vl">' + money(sum.pendingIn) + '</div></div>' +
@@ -851,6 +934,8 @@
         '<label>' + t("amount") + '<input type="number" id="cA" min="0" step="any"></label>' +
         '<label>চেকের তারিখ<input type="date" id="cD" value="' + U.today() + '"></label>' +
         '<label>ক্লিয়ারের তারিখ<input type="date" id="cDue"></label>' +
+        /* v1.0.26: চেক কোন শাখার তা এখানেই বাছা হয় */
+        U.branchFieldHTML("cBr", U.writeBranch()) +
         '<label>' + t("note") + '<input id="cN"></label></div>' +
         '<button class="btn block" id="cSave" type="button">' + t("save") + "</button></div>" : "") +
       '<div class="card"><h3>চেকের তালিকা</h3>' +
@@ -858,7 +943,8 @@
         var late = c.status === "pending" && c.dueDate && c.dueDate < U.today();
         return '<div class="list-item"><div class="grow"><div class="t1">' + (c.dir === "in" ? "পাওয়া" : "দেওয়া") + " — " + esc(c.party || "") + " • " + money(c.amount) +
           '</div><div class="t2">' + esc(c.bank || "") + (c.no ? " • নং " + esc(c.no) : "") + " • ক্লিয়ার " + esc(c.dueDate || "—") +
-          (late ? ' <span class="badge bad">তারিখ পার</span>' : "") + '</div></div><span class="badge ' + (c.status === "cleared" ? "ok" : c.status === "bounced" ? "bad" : "warn") + '">' + esc(stLb[c.status] || c.status) + "</span>" +
+          (late ? ' <span class="badge bad">তারিখ পার</span>' : "") + (H.hasBranches(D()) ? ' <span class="badge">' + esc(H.branchName(D(), H.branchOf(c))) + "</span>" : "") + '</div></div><span class="badge ' + (c.status === "cleared" ? "ok" : c.status === "bounced" ? "bad" : "warn") + '">' + esc(stLb[c.status] || c.status) + "</span>" +
+          (canW && (flag("edit") || isOwner()) ? '<button type="button" class="btn ghost sm" data-cedit="' + c.id + '">' + t("edit") + "</button>" : "") +
           (canW && c.status !== "cleared" ? '<button type="button" class="btn ghost sm" data-cclear="' + c.id + '">ক্লিয়ার</button>' : "") +
           (canW && c.status !== "bounced" ? '<button type="button" class="btn ghost sm" data-cbounce="' + c.id + '">বাউন্স</button>' : "") +
           (canW && (flag("del") || isOwner()) ? delBtn("cheques", c.id) : "") + "</div>";
@@ -868,9 +954,38 @@
     if (save) save.onclick = function () {
       S.addCheque({
         dir: val(el, "#cDir"), party: val(el, "#cParty"), ph: val(el, "#cPh"), bank: val(el, "#cBank"), no: val(el, "#cNo"),
-        amount: numVal(el, "#cA"), d: val(el, "#cD"), dueDate: val(el, "#cDue"), note: val(el, "#cN"), branchId: U.writeBranch()
+        amount: numVal(el, "#cA"), d: val(el, "#cD"), dueDate: val(el, "#cDue"), note: val(el, "#cN"), branchId: U.branchVal(el, "#cBr")
       }).then(function (res) { if (showResult(res)) U.rerender(); });
     };
+    /* v1.0.26: চেক এডিট — শাখা বদলসহ (ক্লিয়ারিং লেনদেন সঙ্গে সরে) */
+    $all("[data-cedit]", el).forEach(function (b) {
+      b.onclick = function () {
+        var c = (D().cheques || []).find(function (x) { return x.id === b.getAttribute("data-cedit"); });
+        if (!c) return;
+        U.openModal("<h3>চেক এডিট</h3>" +
+          '<div class="row"><label>ধরন<select id="ceDir"><option value="in"' + (c.dir === "in" ? " selected" : "") + '>পাওয়া চেক</option><option value="out"' + (c.dir === "out" ? " selected" : "") + ">দেওয়া চেক</option></select></label>" +
+          '<label>পক্ষের নাম<input id="ceParty" value="' + esc(c.party || "") + '"></label>' +
+          '<label>' + t("mobile") + '<input id="cePh" type="tel" value="' + esc(c.ph || "") + '"></label>' +
+          '<label>ব্যাংক<input id="ceBank" value="' + esc(c.bank || "") + '"></label><label>চেক নম্বর<input id="ceNo" value="' + esc(c.no || "") + '"></label>' +
+          '<label>' + t("amount") + '<input type="number" id="ceA" min="0" step="any" value="' + esc(c.amount) + '"></label>' +
+          '<label>চেকের তারিখ<input type="date" id="ceD" value="' + esc(c.d) + '"></label>' +
+          '<label>ক্লিয়ারের তারিখ<input type="date" id="ceDue" value="' + esc(c.dueDate || "") + '"></label>' +
+          U.branchFieldHTML("ceBr", H.branchOf(c)) +
+          '<label>' + t("note") + '<input id="ceN" value="' + esc(c.note || "") + '"></label></div>' +
+          (c.status === "cleared" ? '<p class="small muted">চেকটি ক্লিয়ার হয়েছে — শাখা বা অঙ্ক বদলালে ক্লিয়ারিং লেনদেনও সঙ্গে বদলাবে।</p>' : "") +
+          '<div class="acts"><button class="btn ghost" id="ceC" type="button">' + t("cancel") + '</button><button class="btn" id="ceGo" type="button">' + t("save") + "</button></div>",
+          function (m) {
+            $("#ceC", m).onclick = U.closeModal;
+            $("#ceGo", m).onclick = function () {
+              S.editCheque(c.id, {
+                dir: val(m, "#ceDir"), party: val(m, "#ceParty"), ph: val(m, "#cePh"), bank: val(m, "#ceBank"), no: val(m, "#ceNo"),
+                amount: numVal(m, "#ceA"), d: val(m, "#ceD"), dueDate: val(m, "#ceDue"), note: val(m, "#ceN"),
+                branchId: U.branchVal(m, "#ceBr", H.branchOf(c))
+              }).then(function (res) { if (showResult(res)) { U.closeModal(); U.rerender(); } });
+            };
+          });
+      };
+    });
     $all("[data-cclear]", el).forEach(function (b) {
       b.onclick = function () {
         var c = (D().cheques || []).find(function (x) { return x.id === b.getAttribute("data-cclear"); });
@@ -910,7 +1025,9 @@
       (canW ? '<div class="row"><label>নাম<input id="empN"></label><label>' + t("mobile") + '<input id="empPh" type="tel"></label>' +
         '<label>' + t("email") + ' (অ্যাক্সেসের লগইন, ঐচ্ছিক)<input id="empEmail" type="email"></label>' +
         '<label>পদবি<input id="empRole"></label><label>মাসিক বেতন (৳)<input type="number" id="empSal" min="0" step="any"></label>' +
-        '<label>যোগদানের তারিখ<input type="date" id="empJoin"></label></div>' +
+        '<label>যোগদানের তারিখ<input type="date" id="empJoin"></label>' +
+        /* v1.0.26: কর্মচারী কোন শাখার তা এখানেই বাছা হয় */
+        U.branchFieldHTML("empBr", U.writeBranch()) + "</div>" +
         '<p class="small muted">অ্যাপ অ্যাক্সেস দিতে হলে আগে এখানে কর্মচারী যোগ করুন — তারপর ব্যবহারকারী পেজ থেকে এই কর্মীর জন্য অ্যাক্সেস বানানো যাবে।</p>' +
         '<button class="btn" id="empSave" type="button">কর্মচারী যোগ</button>' : "") + "</div>" +
       (canW ? '<div class="card"><h3>বেতন / অগ্রিম দিন</h3>' +
@@ -921,6 +1038,8 @@
         '<label>বোনাস (৳)<input type="number" id="prB" min="0" step="any"></label>' +
         '<label>কাটা/অগ্রিম সমন্বয় (৳)<input type="number" id="prDed" min="0" step="any"></label>' +
         '<label>' + t("medium") + '<select id="prM">' + U.mediumOptions("নগদ") + "</select></label>" +
+        /* v1.0.26: বেতন কোন শাখা থেকে যাবে (কর্মচারীর শাখা আগে থেকে বসে) */
+        U.branchFieldHTML("prBr", U.writeBranch()) +
         '<label>' + t("note") + '<input id="prN"></label></div>' +
         '<div class="sumbox" id="prSum"></div>' +
         '<button class="btn block" id="prSave" type="button">বেতন সংরক্ষণ</button></div>' : "") +
@@ -934,9 +1053,10 @@
         : ' <span class="badge bad">অ্যাপ অ্যাক্সেস: বন্ধ (' + esc(info.role) + ")</span>";
     }
     function drawEmps() {
-      var emps = (D().employees || []);
+      /* v1.0.26: সীমাবদ্ধ সদস্য শুধু নিজের শাখার কর্মচারী দেখবেন */
+      var emps = (D().employees || []).filter(function (e) { return S.canBranch(H.branchOf(e)); });
       $("#empList", el).innerHTML = emps.length ? emps.map(function (e) {
-        return '<div class="list-item stack"><div class="grow"><div class="t1">' + esc(e.name) + accessBadge(e) + '</div><div class="t2">' + esc(e.role || "") + (e.ph ? " • " + esc(e.ph) : "") + (e.email ? " • " + esc(e.email) : "") + " • বেতন " + money(e.salary) + (e.active === false ? ' <span class="badge bad">বন্ধ</span>' : "") + "</div></div>" +
+        return '<div class="list-item stack"><div class="grow"><div class="t1">' + esc(e.name) + accessBadge(e) + '</div><div class="t2">' + esc(e.role || "") + (e.ph ? " • " + esc(e.ph) : "") + (e.email ? " • " + esc(e.email) : "") + " • বেতন " + money(e.salary) + (H.hasBranches(D()) ? ' <span class="badge">' + esc(H.branchName(D(), H.branchOf(e))) + "</span>" : "") + (e.active === false ? ' <span class="badge bad">বন্ধ</span>' : "") + "</div></div>" +
           (canW ? '<div class="row-acts"><button type="button" class="btn ghost sm" data-empedit="' + e.id + '">' + t("edit") + "</button>" +
           '<button type="button" class="btn ghost sm" data-empactive="' + e.id + '">' + (e.active === false ? "চালু করুন" : "বন্ধ করুন") + "</button>" +
           ((flag("del") || isOwner()) ? '<button type="button" class="btn danger sm" data-empdel="' + e.id + '">🗑 ' + t("del") + "</button>" : "") + "</div>" : "") + "</div>";
@@ -988,9 +1108,10 @@
           var e = emps.find(function (x) { return x.id === b.getAttribute("data-empedit"); });
           $("#empN", el).value = e.name; $("#empPh", el).value = e.ph || ""; $("#empEmail", el).value = e.email || ""; $("#empRole", el).value = e.role || "";
           $("#empSal", el).value = e.salary; $("#empJoin", el).value = e.joinDate || "";
+          var empBr = $("#empBr", el); if (empBr) empBr.value = H.branchOf(e);
           $("#empSave", el).textContent = "হালনাগাদ";
           $("#empSave", el).onclick = function () {
-            S.addEmployee({ id: e.id, name: val(el, "#empN"), ph: val(el, "#empPh"), email: val(el, "#empEmail"), role: val(el, "#empRole"), salary: numVal(el, "#empSal"), joinDate: val(el, "#empJoin"), active: e.active !== false })
+            S.addEmployee({ id: e.id, name: val(el, "#empN"), ph: val(el, "#empPh"), email: val(el, "#empEmail"), role: val(el, "#empRole"), salary: numVal(el, "#empSal"), joinDate: val(el, "#empJoin"), active: e.active !== false, branchId: U.branchVal(el, "#empBr", H.branchOf(e)) })
               .then(function (res) { if (showResult(res)) U.rerender(); });
           };
         };
@@ -999,12 +1120,46 @@
     function drawList() {
       var m = val(el, "#prListMon") || mon;
       var sum = H.payrollSummary(D(), m);
-      $("#prList", el).innerHTML = kv("মোট বেতন (" + m + ")", money(sum.total)) +
-        tableHTML([{ t: "কর্মচারী" }, { t: t("date") }, { t: t("amount"), num: true }, { t: t("medium") }],
-          (sum.rows || []).map(function (p) {
-            return "<tr><td>" + esc(p.employeeName) + "</td><td>" + esc(p.d) + '</td><td class="num">' + money(p.amount) + "</td><td>" + esc(p.medium) + "</td></tr>";
+      /* v1.0.26: সীমাবদ্ধ সদস্য শুধু নিজের শাখার বেতন দেখবেন */
+      var rows = (sum.rows || []).filter(function (p) { return S.canBranch(H.branchOf(p)); });
+      $("#prList", el).innerHTML = kv("মোট বেতন (" + m + ")", money(rows.reduce(function (a, p) { return a + num(p.amount); }, 0))) +
+        tableHTML([{ t: "কর্মচারী" }, { t: t("date") }, { t: t("amount"), num: true }, { t: t("medium") }, { t: "" }],
+          rows.map(function (p) {
+            return "<tr><td>" + esc(p.employeeName) + (H.hasBranches(D()) ? ' <span class="badge">' + esc(H.branchName(D(), H.branchOf(p))) + "</span>" : "") + "</td><td>" + esc(p.d) + '</td><td class="num">' + money(p.amount) + "</td><td>" + esc(p.medium) + "</td><td>" +
+              (canW && (flag("edit") || isOwner()) ? '<button type="button" class="btn ghost sm" data-predit="' + p.id + '">' + t("edit") + "</button>" : "") + "</td></tr>";
           })) +
         ((sum.unpaid || []).length ? '<div class="alert">এই মাসে বেতন বাকি: ' + sum.unpaid.map(function (e) { return esc(e.name || e.employeeName || ""); }).join(", ") + "</div>" : "");
+      /* v1.0.26: বেতন এডিট — শাখা বদলসহ */
+      $all("[data-predit]", el).forEach(function (b) {
+        b.onclick = function () {
+          var p = (D().payroll || []).find(function (x) { return x.id === b.getAttribute("data-predit"); });
+          if (!p) return;
+          var base = num(p.amount) - num(p.bonus) + num(p.deduction);
+          U.openModal("<h3>বেতন এডিট — " + esc(p.employeeName || "") + "</h3>" +
+            '<label>মাস<input type="month" id="peMon" value="' + esc(p.month || "") + '"></label>' +
+            '<label>' + t("date") + '<input type="date" id="peD" value="' + esc(p.d) + '"></label>' +
+            '<label>বেতন (৳)<input type="number" id="peA" min="0" step="any" value="' + esc(base) + '"></label>' +
+            '<label>বোনাস (৳)<input type="number" id="peB" min="0" step="any" value="' + esc(p.bonus || "") + '"></label>' +
+            '<label>কাটা/অগ্রিম সমন্বয় (৳)<input type="number" id="peDed" min="0" step="any" value="' + esc(p.deduction || "") + '"></label>' +
+            '<label>' + t("medium") + '<select id="peM">' + U.mediumOptions(p.medium) + "</select></label>" +
+            U.branchFieldHTML("peBr", H.branchOf(p)) +
+            '<label>' + t("note") + '<input id="peN" value="' + esc(p.note || "") + '"></label>' +
+            '<div class="acts"><button class="btn ghost" id="peC" type="button">' + t("cancel") + '</button><button class="btn" id="peGo" type="button">' + t("save") + "</button></div>",
+            function (mm) {
+              $("#peC", mm).onclick = U.closeModal;
+              $("#peGo", mm).onclick = function () {
+                confirmFuture(val(mm, "#peD")).then(function (fok) {
+                  if (!fok) return;
+                  S.editPayroll(p.id, {
+                    month: val(mm, "#peMon"), d: val(mm, "#peD"), amount: numVal(mm, "#peA"),
+                    bonus: numVal(mm, "#peB"), deduction: numVal(mm, "#peDed"), medium: val(mm, "#peM"),
+                    note: val(mm, "#peN"), branchId: U.branchVal(mm, "#peBr", H.branchOf(p))
+                  }).then(function (res) { if (showResult(res)) { U.closeModal(); drawList(); } });
+                });
+              };
+            });
+        };
+      });
     }
     function refreshSum() {
       var box = $("#prSum", el); if (!box) return;
@@ -1013,16 +1168,23 @@
     }
     drawEmps(); drawList(); refreshSum();
     var empSel = $("#prEmp", el);
+    function syncPrBranch() {
+      var e = (D().employees || []).find(function (x) { return x.id === val(el, "#prEmp"); });
+      var br = $("#prBr", el);
+      if (e && br) br.value = H.branchOf(e);
+    }
     if (empSel) empSel.addEventListener("change", function () {
       var e = (D().employees || []).find(function (x) { return x.id === empSel.value; });
       if (e) $("#prA", el).value = e.salary;
+      syncPrBranch();
       refreshSum();
     });
+    syncPrBranch();
     ["#prA", "#prB", "#prDed"].forEach(function (s) { var n = $(s, el); if (n) n.addEventListener("input", refreshSum); });
     $("#prListMon", el).addEventListener("change", drawList);
     var es = $("#empSave", el);
     if (es) es.onclick = function () {
-      S.addEmployee({ name: val(el, "#empN"), ph: val(el, "#empPh"), email: val(el, "#empEmail"), role: val(el, "#empRole"), salary: numVal(el, "#empSal"), joinDate: val(el, "#empJoin"), branchId: U.writeBranch() })
+      S.addEmployee({ name: val(el, "#empN"), ph: val(el, "#empPh"), email: val(el, "#empEmail"), role: val(el, "#empRole"), salary: numVal(el, "#empSal"), joinDate: val(el, "#empJoin"), branchId: U.branchVal(el, "#empBr") })
         .then(function (res) { if (showResult(res)) U.rerender(); });
     };
     var ps = $("#prSave", el);
@@ -1032,7 +1194,7 @@
         var prInput = {
           employeeId: val(el, "#prEmp"), month: val(el, "#prMon"), d: val(el, "#prD"),
           amount: numVal(el, "#prA"), bonus: numVal(el, "#prB"), deduction: numVal(el, "#prDed"),
-          medium: val(el, "#prM"), note: val(el, "#prN")
+          medium: val(el, "#prM"), note: val(el, "#prN"), branchId: U.branchVal(el, "#prBr")
         };
         S.addPayroll(prInput).then(function (res) {
           /* v1.0.16 (#11): একই মাসে দ্বিতীয় বেতনে কঠিন নিশ্চিতকরণ */
@@ -1750,7 +1912,9 @@
       '<label>' + t("amount") + '<input id="khA" type="number" min="0" step="any" inputmode="decimal" value="' + (editing ? esc(editing.a) : "") + '"></label>' +
       '<div id="khMedWrap"><label>' + t("medium") + '<select id="khM">' + U.mediumOptions(editing ? editing.m : "নগদ") + "</select></label></div>" +
       '<label>' + t("note") + '<input id="khN" value="' + esc(editing ? editing.n || "" : "") + '" placeholder="যেমন: বাকি মাল / নগদ পেলাম"></label>' +
-      '<div class="row"><label>' + t("date") + '<input id="khD" type="date" value="' + esc(editing ? editing.d : U.today()) + '"></label></div>' +
+      '<div class="row"><label>' + t("date") + '<input id="khD" type="date" value="' + esc(editing ? editing.d : U.today()) + '"></label>' +
+      /* v1.0.26: খাতা এন্ট্রি কোন শাখার তা এখানেই বাছা হয় */
+      U.branchFieldHTML("khBr", editing ? H.branchOf(editing) : U.writeBranch()) + "</div>" +
       '<div class="acts"><button type="button" class="btn ghost sm" id="khImg">🖼 ছবি বাছুন</button><button type="button" class="btn ghost sm" id="khCam">📷 ছবি তুলুন</button></div>' +
       '<div id="khPhotoBox"></div>' +
       '<div class="switch-row"><div class="grow">সংরক্ষণের পর WhatsApp মেসেজ পাঠান</div><label class="switch"><input type="checkbox" id="khMsg" checked><span class="tr"></span></label></div>' +
@@ -1796,7 +1960,7 @@
       var input = {
         k: kind, who: val(el, "#khWho").trim(), ph: val(el, "#khPh").trim(), dir: dir,
         a: numVal(el, "#khA"), d: val(el, "#khD") || U.today(), n: val(el, "#khN").trim(),
-        m: val(el, "#khM"), photo: photo, branchId: U.writeBranch()
+        m: val(el, "#khM"), photo: photo, branchId: U.branchVal(el, "#khBr", editing ? H.branchOf(editing) : U.writeBranch())
       };
       var sendMsg = $("#khMsg", el).checked;
       confirmFuture(input.d).then(function (fok) {
@@ -1838,11 +2002,13 @@
         '<label>শিরোনাম<input id="ntT" value="' + esc(n ? n.title || "" : "") + '"></label>' +
         '<label>নোট<textarea id="ntX" rows="4">' + esc(n ? n.text || "" : "") + "</textarea></label>" +
         '<label>' + t("date") + '<input id="ntD" type="date" value="' + esc(n ? n.d : U.today()) + '"></label>' +
+        /* v1.0.26: নোট কোন শাখার তা এখানেই বাছা হয় */
+        U.branchFieldHTML("ntBr", n ? H.branchOf(n) : U.writeBranch()) +
         '<div class="acts"><button class="btn ghost" id="ntC" type="button">' + t("cancel") + '</button><button class="btn" id="ntGo" type="button">' + t("save") + "</button></div>",
         function (m) {
           $("#ntC", m).onclick = U.closeModal;
           $("#ntGo", m).onclick = function () {
-            S.saveNote({ id: n ? n.id : "", title: val(m, "#ntT"), text: val(m, "#ntX"), d: val(m, "#ntD") }).then(function (res) {
+            S.saveNote({ id: n ? n.id : "", title: val(m, "#ntT"), text: val(m, "#ntX"), d: val(m, "#ntD"), branchId: U.branchVal(m, "#ntBr", n ? H.branchOf(n) : U.writeBranch()) }).then(function (res) {
               if (showResult(res)) { U.closeModal(); draw(); }
             });
           };
