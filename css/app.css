@@ -389,3 +389,29 @@ html[data-theme="dark"] .qr-num{color:var(--text)}
   .paper.small.pw-58{width:58mm;padding:2mm 5mm}
   .paper.small.pw-80{width:80mm;padding:2mm 4mm}
 }
+
+/* ===== PC সাইডবার (v1.0.27-2 পুনরুদ্ধার: বড় স্ক্রিনে বামে মেনু) ===== */
+.sidebar{display:none}
+@media(min-width:1024px){
+  .app{display:grid; max-width:none; grid-template-columns:268px 1fr; grid-template-rows:auto auto auto auto 1fr;
+    grid-template-areas:"top top" "side branch" "side search" "side ptr" "side view"}
+  .topbar{grid-area:top}
+  .sidebar{grid-area:side; display:flex; flex-direction:column; overflow-y:auto; background:var(--surface);
+    border-right:1px solid var(--border); padding:10px 10px 14px}
+  .branch-bar{grid-area:branch}
+  .search-bar{grid-area:search}
+  .ptr-bar{grid-area:ptr}
+  .view{grid-area:view; padding:16px 20px 24px}
+  .bottom-nav{display:none}
+  .side-group{font-size:12px; font-weight:700; color:var(--muted); margin:14px 8px 6px}
+  .side-group:first-child{margin-top:2px}
+  .side-item{display:flex; align-items:center; gap:10px; width:100%; text-align:left; border:0; background:transparent;
+    color:var(--text); font:inherit; font-size:15px; font-weight:600; padding:9px 10px; border-radius:10px; cursor:pointer}
+  .side-item .ic{flex:0 0 auto; width:22px; text-align:center}
+  .side-item:hover{background:var(--surface2)}
+  .side-item.on{background:var(--primary); color:#fff}
+  html[data-theme="dark"] .side-item.on{background:#3565d8; color:#fff}
+  .side-item:disabled{opacity:.35; cursor:default}
+  .side-foot{margin-top:auto; padding:14px 8px 0; font-size:12px; color:var(--muted)}
+}
+@media print{ .sidebar{display:none !important} }

@@ -480,7 +480,8 @@
     if (replace && App.stack.length) App.stack[App.stack.length - 1] = entry;
     else App.stack.push(entry);
     render(entry);
-    try { history.replaceState(null, "", "#" + id); } catch (e) {}
+    if (replace) { try { history.replaceState({ hisab: id }, "", "#" + id); } catch (e) {} }
+    else histPush(id);
   }
   function back() {
     if (modalOpen()) { closeModal(); return true; }
@@ -502,7 +503,6 @@
     catch (e) { view.innerHTML = '<div class="alert bad">' + esc(String(e && e.message || e)) + "</div>"; }
     if (opts.restore) restoreEntry(entry);
     else view.scrollTop = scroll;
-    try { history.replaceState(null, "", "#" + entry.id); } catch (e) {}
   }
   function renderNav() {
     var nav = $("#bottomNav");
@@ -518,16 +518,71 @@
       return '<button type="button" data-nav="' + it[0] + '" class="' + (tab === it[0] ? "on" : "") + '"' + (it[3] ? "" : " disabled") +
         '><span class="ic">' + it[1] + "</span>" + esc(it[2]) + "</button>";
     }).join("");
+    renderSidebar();
     $all("[data-nav]", nav).forEach(function (b) {
       b.onclick = function () {
         var id = b.getAttribute("data-nav");
         /* ট্যাবে চাপ দিলে সেই ট্যাবের মূল পেইজ একদম উপর থেকে নতুন করে খোলে
          * (মালিকের নির্দেশ 2026-12-04)। ব্যাক বাটনের আচরণ আলাদা: প্রবাহের
          * ভিতরে ব্যাক চাপলে আগের জায়গাতেই ফেরে (back() → restore)। */
-        App.stack = [{ id: id, params: {} }];
-        render(App.stack[0]);
+        tabRoot(id);
       };
     });
+  }
+
+  /* ট্যাবের মূল পেজ একদম উপর থেকে নতুন করে খোলে (নিচের নেভ + PC সাইডবার) */
+  function tabRoot(id) {
+    App.stack = [{ id: id, params: {} }];
+    render(App.stack[0]);
+    histPush(id);
+  }
+  /* PC সাইডবার (বড় স্ক্রিনে CSS দেখায়; ছোট স্ক্রিনে লুকানো থাকে) */
+  function renderSidebar() {
+    var bar = $("#sidebar");
+    if (!bar) return;
+    var cur = App.current ? App.current.id : "dashboard";
+    var tab = navTabOf(cur);
+    var main = [
+      ["dashboard", "▦", t("dashboard"), true],
+      ["sale", "🧾", t("sale"), can("sale", 1)],
+      ["purchase", "🛒", t("purchase"), can("purchase", 1)],
+      ["reports", "📊", t("reports"), can("report", 1)]
+    ];
+    function item(it, isMain) {
+      var on = isMain ? (tab === it[0] && (cur === it[0] || navTabOf(cur) === it[0])) : (cur === it[0]);
+      if (isMain && it[0] !== "dashboard" && cur !== it[0]) on = tab === it[0];
+      return '<button type="button" class="side-item' + (on ? " on" : "") + '" data-side="' + it[0] + '"' +
+        (isMain ? ' data-main="1"' : "") + (it[3] ? "" : " disabled") +
+        '><span class="ic">' + it[1] + '</span><span class="lb">' + esc(it[2]) + "</span></button>";
+    }
+    var html = '<div class="side-group">ড্যাশবোর্ড / আরো</div>' +
+      main.map(function (it) { return item(it, true); }).join("");
+    moreGroups().forEach(function (g) {
+      var items = g[1].filter(function (it) { return it[4]; });
+      if (!items.length) return;
+      html += '<div class="side-group">' + esc(g[0]) + "</div>" +
+        items.map(function (it) { return item([it[0], it[1], it[2], true], false); }).join("");
+    });
+    html += '<div class="side-foot">Confidence Hisab v' + APP_VERSION + " (PC)</div>";
+    bar.innerHTML = html;
+    $all("[data-side]", bar).forEach(function (b) {
+      b.onclick = function () {
+        var id = b.getAttribute("data-side");
+        if (b.getAttribute("data-main")) tabRoot(id);
+        else go(id, {});
+      };
+    });
+  }
+  /* PC ব্রাউজার-ইতিহাস: ব্যাক বাটনে আগের পেজে ফেরে */
+  var histGuard = false;
+  function histPush(id) {
+    if (histGuard) return;
+    try { history.pushState({ hisab: id }, "", "#" + id); } catch (e) {}
+  }
+  function onPopState() {
+    histGuard = true;
+    try { if (!back()) { App.stack = [{ id: "dashboard", params: {} }]; render(App.stack[0]); } }
+    finally { histGuard = false; }
   }
   function renderBranchBar() {
     var bar = $("#branchBar");
@@ -4355,13 +4410,16 @@
   });
 
   /* ================= আরো ================= */
-  screen("more", "more", function (el) {
-    var groups = [
+  /* PC সাইডবার ও "আরো" পেজ — একই মেনু-তালিকা (moreGroups) */
+  function moreGroups() {
+    return [
       ["পণ্য ও স্টক", [
         ["products", "📦", t("products"), "ছবি, বারকোড, মেয়াদসহ", can("stock", 1)],
         ["stock", "📊", t("stockReport"), "স্টক ও মূল্যায়ন", can("stock", 1)],
         ["adjust", "⚖", t("stockAdjust"), "নষ্ট / হারানো / নমুনা", can("stock", 1)],
-        ["stockCount", "🔢", t("stockCount"), "আসল স্টক মেলানো", feat("stockCount") && can("stock", 1)]
+        ["stockCount", "🔢", t("stockCount"), "আসল স্টক মেলানো", feat("stockCount") && can("stock", 1)],
+        ["reportReorder", "🛎", "অর্ডারের তালিকা", "কম স্টকের পণ্য সরবরাহকারী অনুযায়ী", can("report", 1)],
+        ["reportVelocity", "🐢", "দ্রুত/ধীর বিক্রি", "কোন পণ্য কত দ্রুত বিক্রি হয়", can("report", 1)]
       ]],
       ["টাকা ও খরচ", [
         ["expenses", "💸", t("expenses"), "সাধারণ খরচ ও খাত", can("expense", 1)],
@@ -4403,6 +4461,9 @@
         ["settings", "⚙", t("settings"), "ফিচার, ভাষা, লক, রোল", true]
       ]]
     ];
+  }
+  screen("more", "more", function (el) {
+    var groups = moreGroups();
     el.innerHTML = groups.map(function (g) {
       var items = g[1].filter(function (it) { return it[4]; });
       if (!items.length) return "";
@@ -4638,7 +4699,8 @@
         '<button class="btn danger" id="gateResetOff" type="button">গেট বন্ধ করুন</button></div></div>' : "") +
       '<div class="card"><h3>🏪 ' + t("shopInfo") + '</h3><button class="btn block ghost" id="setShop" type="button">' + t("shopInfo") + "</button>" +
       (S.MULTI ? '<div class="acts"><button class="btn danger" id="setOut" type="button">' + t("logout") + "</button></div>" : "") + "</div>" +
-      '<p class="small muted" style="text-align:center">' + t("appName") + " • " + t("version") + " " + APP_VERSION + "</p>";
+      '<p class="small muted" style="text-align:center">' + t("appName") + " • " + t("version") + " " + APP_VERSION + " (PC ওয়েব)</p>" +
+      '<p class="small muted" style="text-align:center">ওয়েবসাইট (PC) থেকে ব্যবহার করছেন — ফোন অ্যাপের সাথে একই ডাটা সিঙ্ক হয়। বারকোড স্ক্যানে সমস্যা হলে ফোন অ্যাপে স্ক্যান করুন।</p>';
     $all("[data-feat]", el).forEach(function (inp) {
       inp.onchange = function () {
         var k = inp.getAttribute("data-feat");
@@ -5089,6 +5151,13 @@
     bindSuggest: bindSuggest, bindProductSuggest: bindProductSuggest, hideAllSuggests: hideAllSuggests,
     scheduleReminders: scheduleReminders, STR: STR, FEATURE_LABELS: FEATURE_LABELS, App: App
   };
+  try { root.addEventListener("popstate", onPopState); } catch (e) {}
+  /* PC ওয়েব: সার্ভিস ওয়ার্কার (অফলাইন শেল + নতুন সংস্করণে ক্যাশ বদল) */
+  try {
+    if (root.navigator && "serviceWorker" in root.navigator && /^https?:$/.test(root.location.protocol)) {
+      root.navigator.serviceWorker.register("sw.js").catch(function () {});
+    }
+  } catch (e) {}
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
   else init();
 })(typeof self !== "undefined" ? self : this);
