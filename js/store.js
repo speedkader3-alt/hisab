@@ -23,7 +23,7 @@
   var H = root.H || (typeof require !== "undefined" ? require("./engine.js") : null);
   if (!H) throw new Error("engine.js আগে লোড করুন (H পাওয়া যায়নি)");
   /* v1.0.24: সংস্করণ-গেটের জন্য নিজের সংস্করণ (gradle versionCode-এর সঙ্গে মিলিয়ে) */
-  var APP_VC = 27, APP_VN = "1.0.26";
+  var APP_VC = 28, APP_VN = "1.0.27";
 
   /* ---------------- storage (localStorage বা মেমরি fallback) ---------------- */
   var memStore = {};
@@ -62,15 +62,23 @@
     var map = {};
     (D.k || []).forEach(function (p) { if (p && p.id && typeof p.image === "string" && p.image.indexOf("data:") === 0) map[p.id] = p.image; });
     (D.khata || []).forEach(function (e) { if (e && e.id && typeof e.photo === "string" && e.photo.indexOf("data:") === 0) map["kh_" + e.id] = e.photo; });
+    /* v1.0.27 (Phase 2, E/I): ক্রয়ের বিলের ছবি একই ছবি-পাইপলাইনে (bp_<id>) */
+    (D.p || []).forEach(function (o) { if (o && o.id && typeof o.billPhoto === "string" && o.billPhoto.indexOf("data:") === 0) map["bp_" + o.id] = o.billPhoto; });
     return map;
   }
   function persistedData() {
     var copy = Object.assign({}, D);
+    /* v1.0.27 (F-06): PIN হ্যাশ মূল ডাটা/স্ন্যাপশটে থাকে না — ডিভাইসের
+     * আলাদা কীতে থাকে (hisab-pin-local)। */
+    if (copy.settings) { copy.settings = Object.assign({}, copy.settings); delete copy.settings.appLock; }
     copy.k = (D.k || []).map(function (p) {
       return (p && typeof p.image === "string" && p.image.indexOf("data:") === 0) ? Object.assign({}, p, { image: "ph:" + p.id }) : p;
     });
     copy.khata = (D.khata || []).map(function (e) {
       return (e && typeof e.photo === "string" && e.photo.indexOf("data:") === 0) ? Object.assign({}, e, { photo: "ph:kh_" + e.id }) : e;
+    });
+    copy.p = (D.p || []).map(function (o) {
+      return (o && typeof o.billPhoto === "string" && o.billPhoto.indexOf("data:") === 0) ? Object.assign({}, o, { billPhoto: "ph:bp_" + o.id }) : o;
     });
     return copy;
   }
@@ -82,6 +90,9 @@
     });
     (D.khata || []).forEach(function (e) {
       if (e && typeof e.photo === "string" && e.photo.indexOf("ph:") === 0 && PHOTOS[e.photo.slice(3)]) e.photo = PHOTOS[e.photo.slice(3)];
+    });
+    (D.p || []).forEach(function (o) {
+      if (o && typeof o.billPhoto === "string" && o.billPhoto.indexOf("ph:") === 0 && PHOTOS[o.billPhoto.slice(3)]) o.billPhoto = PHOTOS[o.billPhoto.slice(3)];
     });
   }
   /* "ph:<id>" রেফারেন্সকে আসল ছবিতে মেলানো (হ্যাশ/আপলোডের জন্য) */
@@ -111,17 +122,37 @@
     return false;
   }
   function healPhotoRefs(local, cloud) {
-    var healed = healPhotoField(local, cloud, "image") | healPhotoField(local, cloud, "photo");
+    var healed = healPhotoField(local, cloud, "image") | healPhotoField(local, cloud, "photo") | healPhotoField(local, cloud, "billPhoto");
     return !!healed;
+  }
+  /* v1.0.27 (F-04 আংশিক): ক্লাউড ডকে j-এর পাশাপাশি সার্ভার-যাচাইযোগ্য
+   * ঘর — m (মাস YYYY-MM, রেকর্ডের তারিখ থেকে), br (শাখা), l_ ডকে
+   * actorUid (লেখক)। পুরনো ডকে এগুলো নেই — নিয়ম শুধু থাকলেই যাচাই
+   * করে, তাই মিশ্র-সংস্করণে ভাঙে না (সংস্করণ-গেট আপডেট বাধ্য করবে)। */
+  function cloudDocBody(kind, record) {
+    if (kind === "settings") return { j: JSON.stringify(settingsForSync()) };
+    if (kind === "lockedMonths") return { j: JSON.stringify(D.lockedMonths || []), months: (D.lockedMonths || []).slice() };
+    var body = { j: JSON.stringify(recordForCloud(record)) };
+    if (record && typeof record === "object") {
+      if (kind !== "l" && typeof record.d === "string" && /^\d{4}-\d{2}/.test(record.d)) body.m = record.d.slice(0, 7);
+      if (kind !== "l" && record.branchId) body.br = String(record.branchId);
+      if (kind === "l") {
+        var au = ME_UID || (currentUser() && currentUser().id) || "";
+        if (au) body.actorUid = String(au);
+      }
+    }
+    return body;
   }
   function recordForCloud(record) {
     if (!record || typeof record !== "object") return record;
     var need = (typeof record.image === "string" && record.image.indexOf("ph:") === 0) ||
-      (typeof record.photo === "string" && record.photo.indexOf("ph:") === 0);
+      (typeof record.photo === "string" && record.photo.indexOf("ph:") === 0) ||
+      (typeof record.billPhoto === "string" && record.billPhoto.indexOf("ph:") === 0);
     if (!need) return record;
     var c = Object.assign({}, record);
     if (typeof c.image === "string") c.image = resolvePhotoVal(c.image);
     if (typeof c.photo === "string") c.photo = resolvePhotoVal(c.photo);
+    if (typeof c.billPhoto === "string") c.billPhoto = resolvePhotoVal(c.billPhoto);
     return c;
   }
   function loadPhotos() {
@@ -460,7 +491,11 @@
   var subscribers = [], statusCbs = [], gateCbs = [], errorCbs = [];
   var fbOpts = {};
   var OKT = "✔ ক্লাউডে সংরক্ষিত", BADT = "⚠ ক্লাউডে সেভ হয়নি — এখনই ব্যাকআপ নিন";
-  var FB_URLS = ["https://cdnjs.cloudflare.com/ajax/libs/firebase/11.9.0/firebase-app-compat.min.js", "https://cdnjs.cloudflare.com/ajax/libs/firebase/11.9.0/firebase-auth-compat.min.js", "https://cdnjs.cloudflare.com/ajax/libs/firebase/11.9.0/firebase-firestore-compat.min.js"];
+  /* v1.0.27 (F-12): Firebase SDK অ্যাপের ভেতরে বান্ডল (js/vendor/) —
+   * CDN আক্রান্ত হলেও অ্যাপে বাইরের স্ক্রিপ্ট চলবে না। স্থানীয় ফাইল
+   * না পেলে (পুরনো PC ফাইল) CDN-এ ফেরত যায়। */
+  var FB_URLS = ["js/vendor/firebase-app-compat.min.js", "js/vendor/firebase-auth-compat.min.js", "js/vendor/firebase-firestore-compat.min.js"];
+  var FB_CDN_URLS = ["https://cdnjs.cloudflare.com/ajax/libs/firebase/11.9.0/firebase-app-compat.min.js", "https://cdnjs.cloudflare.com/ajax/libs/firebase/11.9.0/firebase-auth-compat.min.js", "https://cdnjs.cloudflare.com/ajax/libs/firebase/11.9.0/firebase-firestore-compat.min.js"];
 
   function emit(event, detail) { subscribers.slice().forEach(function (cb) { try { cb(D, event, detail); } catch (e) { /* UI ত্রুটি সিঙ্ক থামাবে না */ } }); }
   function onChange(cb) { subscribers.push(cb); return function () { subscribers = subscribers.filter(function (x) { return x !== cb; }); }; }
@@ -590,20 +625,51 @@
     return JSON.parse(Buffer.from(s, "base64").toString("utf8"));
   }
   function parseCfg(txt) { var o = {}; String(txt).replace(/["']?(\w+)["']?\s*:\s*["']([^"']+)["']/g, function (m, k, v) { o[k] = v; return m; }); return o; }
+  /* v1.0.27 (F-15): লিংকের #fb= কনফিগ — আগের কনফিগ থাকলে উপেক্ষা;
+   * নতুন হলে প্রকল্পের নাম দেখিয়ে মালিকের নিশ্চিতকরণের পরেই বসে
+   * (অন্যের লিংক চাপলেই দোকান বদলে যাবে না)। */
+  var FB_HASH_PENDING = null;
+  function stripFbHash() {
+    try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
+  }
   function readFbConfig() {
     try {
       if (typeof location !== "undefined" && location.hash) {
         var m = location.hash.match(/#fb=([A-Za-z0-9+\/=_-]+)/);
         if (m) {
-          var o = b64d(m[1]);
-          if (o && o.c && o.c.apiKey) {
-            sset("hisab-fb", JSON.stringify({ cfg: o.c, shop: o.s || "main" }));
-            try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
+          if (sget("hisab-fb")) {
+            stripFbHash(); /* আগের কনফিগ আছে — লিংকেরটা উপেক্ষা */
+          } else {
+            var o = b64d(m[1]);
+            if (o && o.c && o.c.apiKey) {
+              FB_HASH_PENDING = { cfg: o.c, shop: o.s || "main" };
+              sset("hisab-fb-hash-pending", JSON.stringify(FB_HASH_PENDING));
+              stripFbHash();
+            }
           }
         }
       }
     } catch (e) { /* উপেক্ষা */ }
+    if (!FB_HASH_PENDING) {
+      try { var pend = JSON.parse(sget("hisab-fb-hash-pending") || "null"); if (pend && pend.cfg && pend.cfg.apiKey && !sget("hisab-fb")) FB_HASH_PENDING = pend; } catch (e) {}
+    }
     try { return JSON.parse(sget("hisab-fb") || "null"); } catch (e) { return null; }
+  }
+  function pendingFbHash() {
+    if (!FB_HASH_PENDING || sget("hisab-fb")) return null;
+    return { projectId: FB_HASH_PENDING.cfg.projectId || "", shop: FB_HASH_PENDING.shop || "main" };
+  }
+  function acceptFbHash() {
+    if (!FB_HASH_PENDING) return { ok: false };
+    sset("hisab-fb", JSON.stringify(FB_HASH_PENDING));
+    sdel("hisab-fb-hash-pending");
+    FB_HASH_PENDING = null;
+    return { ok: true };
+  }
+  function rejectFbHash() {
+    sdel("hisab-fb-hash-pending");
+    FB_HASH_PENDING = null;
+    return { ok: true };
   }
   function readPending() { try { return JSON.parse(sget("hisab-owner-pending") || "null"); } catch (e) { return null; } }
 
@@ -818,6 +884,8 @@
   }
   function restoreSnapshot(id, opts) {
     opts = opts || {};
+    /* v1.0.27 (F-05): স্ন্যাপশট ফেরত শুধু মালিক (স্থানীয় মোডে মালিকই) */
+    if (!isOwner()) return Promise.resolve({ ok: false, code: "owner-only", error: "স্ন্যাপশট ফেরত আনা শুধু মালিক করতে পারেন।" });
     var raw0 = getSnapPayload(id);
     var getRaw = raw0 != null ? Promise.resolve(raw0) : (IDB_MIGRATED ? idbGet("snaps", idbKey(id)) : Promise.resolve(null));
     return getRaw.then(function (raw) {
@@ -834,6 +902,7 @@
     /* v1.0.21: আগে migrate (শাখা-ছাপ বসে), তারপর শাখা মিলকরণ —
      * উল্টো ক্রমে migrate ডুপ্লিকেট প্রধান শাখা বসিয়ে দিত। */
     H.migrateData(restored, { numLocale: sget("hisab-num") || undefined });
+    if (restored.settings) delete restored.settings.appLock; /* PIN ডিভাইস-স্থানীয় */
     H.reconcileBranches(restored, (D.branches || []).slice());
     var snapTotals = snapshotTotals(restored);
     /* আগে হিসাব: কয়টা মোছা তৈরি হবে (কিছু না বদলে) */
@@ -903,7 +972,12 @@
      * (আর ক্লাউডে যাবে না)। */
     if (sget(THEME_KEY) == null && D.settings && D.settings.theme) setTheme(D.settings.theme);
     if (D.settings) delete D.settings.theme;
+    /* v1.0.27 (F-06): পুরনো সিঙ্ক-হওয়া PIN প্রথমবার এই ডিভাইসে নেওয়া
+     * হয়, তারপর settings থেকে সরিয়ে দেওয়া হয় (আর ক্লাউডে যাবে না)। */
+    migrateLegacyPin(D.settings && D.settings.appLock);
+    if (D.settings) delete D.settings.appLock;
     loadSyncBase(); loadChoices(); loadResolved();
+    noteSyncedSettings(); /* F-07: ফেরতের ভিত্তি */
     checkVersionGate(null); /* v1.0.24: শেষ জানা চিহ্নে অফলাইনেও গেট */
     initIdbStorage(); /* v1.0.22: ছবি/স্ন্যাপশট IDB-তে (async; ব্যর্থ হলে localStorage পথই থাকে) */
     var recBoot = H.reconcileBranches(D, []); /* v1.0.20: অনাথ branchId main-এ, ডুপ্লিকেট শাখা এক */
@@ -1045,7 +1119,7 @@
   }
   function hashesOfSettings(s) {
     var out = {};
-    Object.keys(s || {}).forEach(function (f) { if (f !== "_fs" && f !== "theme") out[f] = fieldHash(s[f]); });
+    Object.keys(s || {}).forEach(function (f) { if (f !== "_fs" && f !== "theme" && f !== "appLock") out[f] = fieldHash(s[f]); });
     return out;
   }
   /* base-এ ঘরপ্রতি [hash, ছাপের সময়, ডিভাইস] থাকে — শুধু hash
@@ -1061,7 +1135,7 @@
   function baseOfSettings(s) {
     var out = {};
     Object.keys(s || {}).forEach(function (f) {
-      if (f === "_fs" || f === "theme") return;
+      if (f === "_fs" || f === "theme" || f === "appLock") return;
       var fs = s._fs && s._fs[f];
       out[f] = [fieldHash(s[f]), fs ? fs[0] : 0, fs ? fs[1] : ""];
     });
@@ -1125,6 +1199,7 @@
   function settingsForSync() {
     var s = H.clone(D.settings || {});
     delete s.theme; /* v1.0.22: থিম ডিভাইস-স্থানীয়, ক্লাউডে যায় না */
+    delete s.appLock; /* v1.0.27 (F-06): PIN ডিভাইস-স্থানীয়, ক্লাউডে যায় না */
     return s;
   }
   /* v1.0.22: থিম ডিভাইস-স্থানীয় — সিঙ্ক ও ব্যাকআপ থেকে বাদ */
@@ -1151,8 +1226,8 @@
     return [H.num(rec && rec._u), (rec && rec._dev) || "", ""];
   }
   var FIELD_LABELS = {
-    n: "নাম", sp: "বিক্রয় মূল্য", cp: "ক্রয়মূল্য", pp: "ক্রয়মূল্য", unit: "একক", u: "একক", min: "কম স্টকের সীমা",
-    image: "ছবি", photo: "ছবি", barcode: "বারকোড", d: "তারিখ", who: "পক্ষ", ph: "মোবাইল", ad: "ঠিকানা",
+    n: "নাম", sp: "বিক্রয় মূল্য", cp: "ক্রয়মূল্য", pp: "ক্রয়মূল্য", unit: "একক", u: "একক", min: "কম স্টকের সীমা", category: "ক্যাটাগরি", brand: "ব্র্যান্ড", open: "প্রাথমিক স্টক",
+    image: "ছবি", photo: "ছবি", billPhoto: "বিলের ছবি", claimNote: "ঘাটতির দাবি", claimSettled: "দাবি মিটেছে", barcode: "বারকোড", d: "তারিখ", who: "পক্ষ", ph: "মোবাইল", ad: "ঠিকানা",
     items: "পণ্য", costs: "খরচ", dc: "ইনভয়েজ ডিসকাউন্ট", dv: "ডেলিভারি চার্জ", pm: "পরিশোধ", a: "টাকা",
     m: "মাধ্যম", c: "খাত", branchId: "শাখা", no: "নম্বর", amount: "টাকা", name: "নাম", addr: "ঠিকানা",
     note: "বিবরণ", title: "শিরোনাম", text: "নোট", stock: "স্টক", q: "পরিমাণ", day: "দিন", auto: "অটো",
@@ -1211,11 +1286,16 @@
     saveChoices();
   }
   function syncChoiceCount() { loadChoices(); return SYNC_CHOICES.length; }
+  /* v1.0.27 (F-01): ছবির মান শুধু data:image/… হলেই দেখানো হয় —
+   * অন্য data: মান (স্ক্রিপ্ট-ঢোকানো) ছবি হিসেবে কখনো বসে না। */
+  function safePhotoVal(v) {
+    return (typeof v === "string" && /^data:image\/[A-Za-z0-9.+-]+(;base64)?,/i.test(v) && v.indexOf('"') < 0 && v.indexOf("<") < 0) ? v : "";
+  }
   function choiceDisplay(cv) {
     if (!cv) return { text: "—" };
     if (cv.del) return { text: "(মুছে ফেলা)" };
-    if (cv.blob) return { text: "ছবি", photo: BLOBS[cv.blob] || "" };
-    if (typeof cv.v === "string" && cv.v.indexOf("data:") === 0) return { text: "ছবি", photo: cv.v };
+    if (cv.blob) return { text: "ছবি", photo: safePhotoVal(BLOBS[cv.blob] || "") };
+    if (typeof cv.v === "string" && cv.v.indexOf("data:") === 0) return { text: "ছবি", photo: safePhotoVal(cv.v) };
     return { text: fmtVal(cv.v) };
   }
   function syncChoices() {
@@ -1541,6 +1621,11 @@
     }
     return JSON.stringify(norm(rec || {}));
   }
+  /* v1.0.27 (F-07): সার্ভারে গৃহীত শেষ সেটিংস — অনুমতি-অস্বীকারে
+   * স্থানীয় সেটিংস এখানেই ফিরে যায় (updateMyProfile-এর ধাঁচে), যাতে
+   * কর্মীর ডিভাইসের সেটিংস সার্ভারের থেকে আলাদা হয়ে না থাকে। */
+  var LAST_SYNCED_SETTINGS = null;
+  function noteSyncedSettings() { LAST_SYNCED_SETTINGS = H.clone(D.settings || {}); }
   function cput(kind, record, opts) {
     opts = opts || {};
     if (VERSION_BLOCKED) return Promise.resolve(false); /* v1.0.24: আটকানো ডিভাইস লেখে না */
@@ -1550,13 +1635,17 @@
     if (!col) return Promise.resolve(true);
     if (!opts.quiet) setStatus("সেভ হচ্ছে…");
     markUnsent(kind, record && record.id, "put");
-    var body = kind === "settings" ? { j: JSON.stringify(settingsForSync()) } :
-      kind === "lockedMonths" ? { j: JSON.stringify(D.lockedMonths || []) } :
-      { j: JSON.stringify(recordForCloud(record)) };
+    var body = cloudDocBody(kind, record);
     return col.doc(docIdFor(kind, record && record.id)).set(body).then(function () {
       clearUnsent(kind, record && record.id);
+      if (kind === "settings") noteSyncedSettings();
       if (!opts.quiet) updateSyncStatus(); return true;
     }).catch(function (e) {
+      if (kind === "settings" && e && e.code === "permission-denied" && LAST_SYNCED_SETTINGS) {
+        D.settings = H.clone(LAST_SYNCED_SETTINGS);
+        clearUnsent("settings", "");
+        lsave(); emit("settings");
+      }
       setUnsentReason(kind, record && record.id, e);
       if (opts.quiet) { if (opts.onError) { try { opts.onError(e); } catch (x) {} } return false; }
       updateSyncStatus();
@@ -1590,11 +1679,7 @@
    * অপরিবর্তিত)। ব্যাচ না থাকলে (টেস্ট মক) একটা একটা করে, মাঝে
    * মাঝে yield — UI আটকায় না, অগ্রগতি সংরক্ষিত থাকে। */
   function cloudBatchAvailable() { return !!(fbFs && typeof fbFs.batch === "function" && col); }
-  function opBody(kind, record) {
-    return kind === "settings" ? { j: JSON.stringify(settingsForSync()) } :
-      kind === "lockedMonths" ? { j: JSON.stringify(D.lockedMonths || []) } :
-      { j: JSON.stringify(recordForCloud(record)) };
-  }
+  function opBody(kind, record) { return cloudDocBody(kind, record); }
   function commitOneOp(op) {
     var ref = col.doc(op.docId);
     var pr = op.op === "del" ? ref.delete() : ref.set(op.body);
@@ -1606,6 +1691,8 @@
   function commitOps(ops, hooks) {
     hooks = hooks || {};
     var results = ops.map(function () { return { ok: false, skipped: true }; });
+    /* v1.0.27 (F-11): আটকানো ডিভাইস কোনো পথেই লেখে না */
+    if (VERSION_BLOCKED) return Promise.resolve(results);
     if (!col || !ops.length) return Promise.resolve(results);
     var done = 0;
     function note(i, r) { results[i] = r; done++; if (hooks.onOp) { try { hooks.onOp(ops[i], r); } catch (e) {} } if (hooks.onDone) { try { hooks.onDone(done); } catch (e) {} } }
@@ -1828,7 +1915,7 @@
   }
   function put(kind, record) {
     if (record && record.id) clearStreak(docIdFor(kind, record.id)); /* v1.0.24: আসল এডিট স্থিরতা ভাঙে */
-    if (kind === "settings") { D.settings = record; if (D.settings) delete D.settings.theme; save(); return cput("settings").then(function () { emit("put", { k: kind }); return record; }); }
+    if (kind === "settings") { D.settings = record; if (D.settings) { delete D.settings.theme; delete D.settings.appLock; } save(); return cput("settings").then(function () { emit("put", { k: kind }); return record; }); }
     if (kind === "lockedMonths") { D.lockedMonths = record; save(); return cput("lockedMonths").then(function () { emit("put", { k: kind }); return record; }); }
     if (!Array.isArray(D[kind])) D[kind] = [];
     var i = D[kind].findIndex(function (x) { return x.id === record.id; });
@@ -1843,7 +1930,7 @@
     });
   }
   function putLocal(kind, record) {
-    if (kind === "settings") { D.settings = record; if (D.settings) delete D.settings.theme; return; }
+    if (kind === "settings") { D.settings = record; if (D.settings) { delete D.settings.theme; delete D.settings.appLock; } return; }
     if (kind === "lockedMonths") { D.lockedMonths = record; return; }
     if (!Array.isArray(D[kind])) D[kind] = [];
     var i = D[kind].findIndex(function (x) { return x.id === record.id; });
@@ -1974,15 +2061,45 @@
     });
   }
 
+  /* v1.0.27: পণ্য ইমপোর্ট (স্টোর স্তর) — প্রাথমিক স্টকের শাখা বাছাই
+   * (শুধু অনুমোদিত শাখা), পণ্য + প্রাথমিক স্টক এন্ট্রি ক্লাউডে যায়,
+   * ইতিহাসে সারসংক্ষেপ থাকে। টাকার হিসাব ইঞ্জিনেই (কোনো দেনা নয়)। */
+  function importProductsStore(rows, opts) {
+    opts = opts || {};
+    if (!can("stock", 2)) return Promise.resolve({ ok: false, error: "পণ্য ইমপোর্টের অনুমতি নেই।" });
+    var branchId = opts.branchId || activeBranch();
+    if (!canBranch(branchId)) return Promise.resolve({ ok: false, error: "এই শাখায় প্রাথমিক স্টক বসানোর অনুমতি নেই।" });
+    var res = H.importProducts(D, rows, { updateExisting: !!opts.updateExisting, branchId: branchId, date: H.todayStr() });
+    var jobs = res.added.concat(res.updated).map(function (p) { return put("k", p); });
+    (res.openings || []).forEach(function (o) { jobs.push(put("a", o.record)); });
+    return Promise.all(jobs).then(function () {
+      save();
+      var histJobs = (res.openings || []).map(function (o) {
+        return o.isNew ? logCreate("a", o.record) : logRaw("প্রাথমিক স্টক", o.name, "এডিট", [["পরিমাণ", "", String(o.q)], ["ক্রয়মূল্য", "", String(o.u)], ["শাখা", "", H.branchName(D, branchId)]]);
+      });
+      return Promise.all(histJobs).then(function () {
+        return logRaw("পণ্য ইমপোর্ট", H.branchName(D, branchId), "তৈরি", [
+          ["যোগ", "", String(res.added.length)], ["হালনাগাদ", "", String(res.updated.length)],
+          ["প্রাথমিক স্টক", "", res.openingTotals.count + "টি পণ্য, পরিমাণ " + res.openingTotals.qty + ", মূল্য " + res.openingTotals.value]
+        ]);
+      });
+    }).then(function () {
+      emit("change", { op: "importProducts" });
+      return Object.assign({ ok: true }, res);
+    }).catch(function (err) { return { ok: false, error: String(err && err.message || err) }; });
+  }
+
   /* ---------------- ব্যাকআপ ---------------- */
   function exportBackup() {
-    /* v1.0.22: থিম ব্যাকআপে যায় না (ডিভাইস-স্থানীয়) */
+    /* v1.0.27 (F-05): ব্যাকআপ শুধু মালিক; থিম/PIN ব্যাকআপে যায় না */
+    if (!isOwner()) return null;
     var copy = H.clone(D);
-    if (copy.settings) delete copy.settings.theme;
+    if (copy.settings) { delete copy.settings.theme; delete copy.settings.appLock; }
     return JSON.stringify(copy);
   }
   function downloadBackup() {
     var name = "hisab-backup-" + H.todayStr() + ".json", data = exportBackup();
+    if (data == null) return { ok: false, code: "owner-only", error: "ব্যাকআপ শুধু মালিক নিতে পারেন।", filename: name };
     try { sset("hisab-lastbk", new Date().toLocaleString("bn-BD")); } catch (e) {}
     if (typeof document === "undefined") return { ok: false, reason: "no-dom", filename: name, data: data };
     try {
@@ -1993,6 +2110,8 @@
     } catch (e) { return { ok: false, error: String(e && e.message || e), filename: name, data: data }; }
   }
   function importBackup(json) {
+    /* v1.0.27 (F-05): ব্যাকআপ ফেরত শুধু মালিক */
+    if (!isOwner()) return Promise.resolve({ ok: false, code: "owner-only", error: "ব্যাকআপ ফেরত আনা শুধু মালিক করতে পারেন।" });
     var b;
     try { b = typeof json === "string" ? JSON.parse(json) : json; } catch (e) { return Promise.resolve({ ok: false, error: "ফাইলটি পড়া যায়নি।" }); }
     if (!b || typeof b !== "object" || Array.isArray(b)) return Promise.resolve({ ok: false, error: "ফাইলটি পড়া যায়নি।" });
@@ -2006,7 +2125,7 @@
      * অনাথ branchId-ওয়ালা রেকর্ড শাখা কার্ডে শূন্য দেখাবে না, আর
      * সিঙ্ক-ডাউন ফেরত আনা রেকর্ড ফেলতে পারবে না। */
     H.migrateData(D, { numLocale: sget("hisab-num") || undefined });
-    if (D.settings) delete D.settings.theme; /* v1.0.22: ব্যাকআপের থিম এই ডিভাইসে আসে না */
+    if (D.settings) { delete D.settings.theme; delete D.settings.appLock; } /* থিম/PIN ডিভাইস-স্থানীয় — ব্যাকআপ থেকে আসে না */
     H.reconcileBranches(D, []);
     var impKinds = {};
     toSync.forEach(function (it) { impKinds[it.k] = 1; });
@@ -2035,6 +2154,7 @@
     return H.dhakaToday(last) !== H.todayStr();
   }
   function checkAutoBackup(cb) {
+    if (!isOwner()) return Promise.resolve(false); /* F-05: অটো ব্যাকআপও মালিকের ডিভাইসে */
     if (!autoBackupDue()) return Promise.resolve(false);
     var data = exportBackup(), name = "hisab-backup-" + H.todayStr() + ".json";
     var done = function () {
@@ -2054,6 +2174,7 @@
       employeeId: m.employeeId || "",
       /* v1.0.23: প্রোফাইল — পদবি (মালিক বসান) ও ছবি (নিজে বদলানো যায়) */
       designation: m.designation || "", photo: m.photo || "",
+      mustChangePw: !!m.mustChangePw,
       p: m.p || {}, f: m.f || {}, w: m.w || {}, canEdit: !!m.canEdit, canDel: !!m.canDel,
       branches: m.branches || []
     };
@@ -2148,15 +2269,16 @@
   function registerMemberPhoto(uid, dataUrl) {
     if (!uid) return;
     var pid = "mem_" + uid;
-    if (typeof dataUrl === "string" && dataUrl.indexOf("data:") === 0) {
+    if (safePhotoVal(dataUrl)) {
       if (PHOTOS[pid] !== dataUrl) { PHOTOS[pid] = dataUrl; persistPhotos(); }
     } else if (PHOTOS[pid]) { delete PHOTOS[pid]; persistPhotos(); }
   }
   function memberPhotoOf(m) {
     if (!m) return "";
-    if (typeof m.photo === "string" && m.photo.indexOf("data:") === 0) return m.photo;
+    var own = safePhotoVal(m.photo);
+    if (own) return own;
     var uid = m.uid || m.id || "";
-    return (uid && PHOTOS["mem_" + uid]) || "";
+    return safePhotoVal(uid && PHOTOS["mem_" + uid]) || "";
   }
   /* পদবি: মালিকের বসানো লেখা → কর্মীর পদ → রোলের নাম (COO/CEO/কাস্টমসহ) */
   function designationOf(m) {
@@ -2191,7 +2313,7 @@
       role: "owner", roleLabel: H.roleLabel(D, "owner"),
       designation: String(lp.designation || "").trim() || H.roleLabel(D, "owner"),
       designationRaw: String(lp.designation || ""),
-      photo: (typeof lp.photo === "string" && lp.photo.indexOf("data:") === 0) ? lp.photo : (PHOTOS["mem_local"] || ""),
+      photo: safePhotoVal(lp.photo) || safePhotoVal(PHOTOS["mem_local"]) || "",
       branches: [], branchText: "সব শাখা", employeeId: "", isOwner: true
     };
   }
@@ -2292,6 +2414,7 @@
   }
   function updateMyProfile(patch) {
     patch = patch || {};
+    if (VERSION_BLOCKED) return Promise.resolve({ ok: false, code: "version-blocked", error: "এই ডিভাইস আটকানো আছে — আগে আপডেট করুন।" });
     var fields = {};
     if (patch.name !== undefined) {
       var nmv = H.nm(patch.name || "");
@@ -2300,7 +2423,7 @@
     }
     if (patch.photo !== undefined) {
       var ph = String(patch.photo || "");
-      if (ph && ph.indexOf("data:") !== 0) return Promise.resolve({ ok: false, error: "ছবি পড়া যায়নি — অন্য ছবি বাছুন।" });
+      if (ph && !safePhotoVal(ph)) return Promise.resolve({ ok: false, error: "ছবি পড়া যায়নি — অন্য ছবি বাছুন।" });
       fields.photo = ph;
     }
     if (!Object.keys(fields).length) return Promise.resolve({ ok: true });
@@ -2355,10 +2478,26 @@
     if (!isOwner()) return Promise.resolve({ ok: false, code: "owner-only", error: "পদবি শুধু মালিক বসাতে পারেন।" });
     return updateMember(uid, { designation: String(text || "").trim().slice(0, 60) });
   }
+  function mustChangePassword() {
+    return !!(MULTI && ME && ME.mustChangePw && ME.role !== "owner");
+  }
+  function clearMustChangePw() {
+    if (!MULTI || !ME || !ME_UID || !fbFs) return Promise.resolve({ ok: false });
+    if (ME) ME.mustChangePw = false;
+    cacheMe(); emit("members");
+    var ref = fbFs.doc("shops/" + FBS.shop + "/members/" + ME_UID);
+    var write = (ref && typeof ref.update === "function") ? ref.update({ mustChangePw: false })
+      : ref.set(Object.assign({}, ME, { mustChangePw: false }));
+    return Promise.resolve(write).then(function () { return { ok: true }; }).catch(function () { return { ok: false }; });
+  }
+  function setMustChangePw(uid, on) {
+    if (!isOwner()) return Promise.resolve({ ok: false, code: "owner-only", error: "শুধু মালিক এই নির্দেশ দিতে পারেন।" });
+    return updateMember(uid, { mustChangePw: !!on });
+  }
   function changeMyPassword(curPw, newPw) {
     if (!MULTI || !fbAuth || !fbAuth.currentUser) return Promise.resolve({ ok: false, error: "ক্লাউড লগইন ছাড়া পাসওয়ার্ড বদলানো যাবে না।" });
     newPw = String(newPw || "");
-    if (newPw.length < 6) return Promise.resolve({ ok: false, error: "নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের দিন।" });
+    if (newPw.length < 8) return Promise.resolve({ ok: false, error: "নতুন পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের দিন।" });
     var user = fbAuth.currentUser;
     var email = user.email || (ME && ME.email) || "";
     var cred;
@@ -2366,6 +2505,7 @@
     catch (e) { return Promise.resolve({ ok: false, error: fbErr(e) }); }
     return user.reauthenticateWithCredential(cred)
       .then(function () { return user.updatePassword(newPw); })
+      .then(function () { return clearMustChangePw(); })
       .then(function () { return { ok: true }; })
       .catch(function (e) { return { ok: false, error: fbErr(e) }; });
   }
@@ -2391,6 +2531,13 @@
     return saveSettings();
   }
   function updateSettings(patch) {
+    /* v1.0.27 (F-06): appLock patch সিঙ্ক-সেটিংসে যায় না — ফিঙ্গারপ্রিন্ট
+     * পছন্দ ডিভাইস-স্থানীয় PIN ভান্ডারে যায়। */
+    if (patch && patch.appLock !== undefined) {
+      if (patch.appLock && patch.appLock.biometric !== undefined) setPinBiometric(!!patch.appLock.biometric);
+      patch = Object.assign({}, patch); delete patch.appLock;
+      if (!Object.keys(patch).length) { emit("settings"); return Promise.resolve(); }
+    }
     /* v1.0.22: থিম ডিভাইস-স্থানীয় — patch-এ থিম থাকলে শুধু এই
      * ডিভাইসেই বসে, সিঙ্ক হওয়া settings-এ যায় না। */
     if (patch && patch.theme !== undefined) {
@@ -2482,6 +2629,7 @@
     var built = H.buildPurchase(D, input, { code: myCode(), byId: (currentUser() && currentUser().id) || "", by: currentUserName() });
     return syncRecords([{ k: "p", record: built.invoice }].concat(built.txs.map(function (t) { return { k: "t", record: t }; })))
       .then(function () { return logCreate("p", built.invoice); })
+      .then(function () { return input.src === "scan" ? logHistory("বিল স্ক্যান থেকে ক্রয়", { k: "p", ref: built.invoice.no, branchId: histBranchId(built.invoice) }) : null; })
       .then(function () { emit("change", { op: "addPurchase" }); return storageFail() || { ok: true, warnings: withPartyWarning(v.warnings, dupEx ? dupMobileWarning("p", dupEx) : null), partyReused: dupEx || undefined, invoice: built.invoice, txs: built.txs }; });
   }
   /* v1.0.25: ইনভয়েজের শাখা বদলালে সংযুক্ত রেকর্ডও (পরিশোধ/প্রাপ্তি/
@@ -2512,12 +2660,40 @@
     o.items = items; o.costs = costs;
     o.dc = H.round2(input.dc != null ? H.num(input.dc) : H.invoiceDiscount(input.dv, input.du === "%", H.tv(o))); /* v1.0.17 (#5) */
     if (input.dueDate !== undefined) o.dueDate = input.dueDate;
+    /* v1.0.27 (Phase 2, G/I): ঘাটতির দাবি ও বিলের ছবি এডিটে থাকে/বদলায় */
+    if (input.claimNote !== undefined) { if (H.nm(input.claimNote)) o.claimNote = H.nm(input.claimNote); else delete o.claimNote; }
+    if (input.claimSettled !== undefined) { if (input.claimSettled) o.claimSettled = 1; else delete o.claimSettled; }
+    if (input.billPhoto !== undefined) { if (input.billPhoto) o.billPhoto = input.billPhoto; else delete o.billPhoto; }
     var movedP = !!(newBranchP && H.branchOf(o) !== newBranchP);
     if (newBranchP) o.branchId = newBranchP;
     var jobsP = [put("p", o)];
     if (movedP) jobsP = jobsP.concat(invoiceBranchMoveJobs(o, newBranchP));
     return Promise.all(jobsP).then(function () { return logEdit("p", before, o); })
       .then(function () { emit("change", { op: "editPurchase" }); return { ok: true, warnings: withPartyWarning(v.warnings, dupExP ? dupMobileWarning("p", dupExP) : null), partyReused: dupExP || undefined, invoice: o }; });
+  }
+  /* v1.0.27 (Phase 2, E): বিল-স্ক্যানের শেখা মিল (alias) — zz_aliases_ ডক,
+   * ঘরভিত্তিক মিলে নিরাপদ (put → _fs ছাপ)। একই সরবরাহকারী+নামে আগের
+   * alias থাকলে সেটাই হালনাগাদ হয় (দ্বিতীয় রেকর্ড জমে না)। */
+  function learnAliases(list) {
+    var jobs = [];
+    (list || []).forEach(function (a) {
+      if (!a || !a.rawName || !a.productName) return;
+      var ex = (D.aliases || []).find(function (x) { return x.supplierKey === a.supplierKey && x.rawName === a.rawName; });
+      var rec = ex ? Object.assign({}, ex, { productId: a.productId || ex.productId || "", productName: a.productName, rawText: a.rawText || ex.rawText || "", by: currentUserName(), byId: (currentUser() && currentUser().id) || "", at: new Date().toISOString() })
+        : { id: H.uid(), supplierKey: a.supplierKey, rawName: a.rawName, rawText: a.rawText || "", productId: a.productId || "", productName: a.productName, by: currentUserName(), byId: (currentUser() && currentUser().id) || "", at: new Date().toISOString() };
+      jobs.push(put("aliases", rec));
+    });
+    return Promise.all(jobs).then(function () { return { ok: true, count: jobs.length }; });
+  }
+  /* v1.0.27 (Phase 2, G): ঘাটতির দাবি মেটানো/আবার বাকি করা (মালিকের হাতে) */
+  function setClaimSettled(purchaseId, settled) {
+    var o = (D.p || []).find(function (x) { return x.id === purchaseId; });
+    if (!o) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ইনভয়েজ পাওয়া যায়নি।" }], warnings: [] });
+    var bd = branchDeny(o); if (bd) return Promise.resolve(bd);
+    var before = H.clone(o);
+    if (settled) o.claimSettled = 1; else delete o.claimSettled;
+    return put("p", o).then(function () { return logEdit("p", before, o); })
+      .then(function () { emit("change", { op: "setClaimSettled" }); return { ok: true, invoice: o }; });
   }
   function addSale(input) {
     if (!input.branchId) input = Object.assign({}, input, { branchId: activeBranch() });
@@ -2754,6 +2930,9 @@
     if (dup && !input.id) return Promise.resolve({ ok: false, errors: [{ code: "duplicate", msg: "এই পণ্য আগে থেকেই আছে: " + dup.n }], warnings: [] });
     var fields = {
       unit: H.nm(input.unit || ""), sp: H.num(input.sp), min: H.num(input.min),
+      /* v1.0.27: ক্যাটাগরি/ব্র্যান্ড/ক্রয়মূল্য-রেফারেন্স (cp শুধু তথ্য —
+       * গড় দাম ক্রয় বিল থেকেই আসে, cp দিয়ে হিসাব বদলায় না) */
+      category: H.nm(input.category || ""), brand: H.nm(input.brand || ""), cp: H.num(input.cp),
       /* v1.0.13: শাখাভিত্তিক বিক্রয়মূল্য (খালি = সাধারণ দাম) */
       branchPrices: (function () { var o = {}; var bp = input.branchPrices || {}; Object.keys(bp).forEach(function (k) { var v = H.num(bp[k]); if (v > 0) o[k] = v; }); return o; })(),
       barcode: H.nm(input.barcode || ""), image: input.image || "", expiryDate: input.expiryDate || "",
@@ -3826,6 +4005,18 @@
     var map = { "auth/wrong-password": "পাসওয়ার্ড ভুল।", "auth/invalid-credential": "ইমেইল বা পাসওয়ার্ড ভুল।", "auth/invalid-login-credentials": "ইমেইল বা পাসওয়ার্ড ভুল।", "auth/user-disabled": "এই অ্যাকাউন্টটি বন্ধ করা হয়েছে।", "auth/user-not-found": "এই ইমেইলে কোনো অ্যাকাউন্ট নেই।", "auth/invalid-email": "ইমেইলটি সঠিক নয়।", "auth/email-already-in-use": "এই ইমেইল আগে থেকেই ব্যবহার হচ্ছে।", "auth/weak-password": "পাসওয়ার্ড অন্তত ৬ অক্ষরের দিন।", "auth/network-request-failed": "ইন্টারনেট সংযোগ নেই।", "auth/too-many-requests": "অনেকবার ভুল হয়েছে। কিছুক্ষণ পরে চেষ্টা করুন।", "auth/operation-not-allowed": "Firebase-এ Email/Password লগইন চালু করা হয়নি।", "auth/requires-recent-login": "নিরাপত্তার জন্য লগআউট করে আবার লগইন করে চেষ্টা করুন।", "permission-denied": "অনুমতি নেই (সার্ভারের নিয়মে আটকে গেছে)।" };
     return map[c] || ("ত্রুটি: " + (c || (e && e.message) || "অজানা"));
   }
+  /* v1.0.27 নিরাপত্তা নিয়ম (F-03/F-04 আংশিক/F-08):
+   * - l_ (ইতিহাস) ডক update শুধু uid-মালিক; create-এ actorUid থাকলে
+   *   তা লগইন করা ব্যবহারকারীর uid-এর সঙ্গে মিলতে হবে (জাল ইতিহাস নয়)।
+   * - zz_settings_main / zz_lockedMonths_main মোছা সবার জন্য বন্ধ।
+   * - ডকে m (মাস) থাকলে লক-করা মাসে লেখা বন্ধ (মালিক/cfg ছাড়া);
+   *   br (শাখা) থাকলে শাখা-সীমার বাইরে লেখা বন্ধ (মালিক ছাড়া)।
+   *   m/br না থাকা পুরনো ডক আগের মতোই চলে (মিশ্র-সংস্করণ নিরাপদ)।
+   * - F-02 (পড়া এলাকা/শাখা অনুযায়ী ভাগ করা) এই ধাপে করা হয়নি:
+   *   সিঙ্কের কাঠামো সব ডক নামায় — ভাগ করতে হলে সিঙ্ক নতুন করে
+   *   সাজাতে হবে (আলাদা বড় কাজ)। তার বদলে সেটিংস ডক থেকে গোপন
+   *   তথ্য (PIN হ্যাশ) সরানো হয়েছে (F-06), তাই পড়া খোলা থাকলেও
+   *   PIN আর ফাঁস হয় না। */
   function rulesText(uid) {
     var oldKinds = [["s", "s"], ["p", "p"], ["r", "r"], ["e", "e"], ["t", "t"], ["a", "a"], ["h", "h"], ["k", "k"], ["f", "f"], ["g", "g"], ["n", "n"], ["u", "u"], ["x", "x"], ["l", "l"]];
     /* v1.0.14: zz_ ডকে রাখা kind-এর তালিকা engine-এর NEW_KEYS থেকে সরাসরি
@@ -3839,6 +4030,10 @@
     var okNew = newKinds.map(function (k) { return "(id.matches('zz_" + k + "_.*') && me().w.get('" + k + "', false))"; });
     var ok = okOld.concat(okNew).join(" ||\n          ");
     return "rules_version = '2';\n" +
+      "// Confidence Hisab নিরাপত্তা নিয়ম v1.0.27\n" +
+      "// নোট: পড়া সব সদস্যের জন্য খোলা (সিঙ্কের কাঠামো সব ডক নামায় —\n" +
+      "// এলাকা/শাখা অনুযায়ী পড়া ভাগ করা আলাদা বড় কাজ, পরে হবে)।\n" +
+      "// সেটিংস ডকে আর PIN হ্যাশ থাকে না (PIN ডিভাইস-স্থানীয়)।\n" +
       "service cloud.firestore {\n" +
       "  match /databases/{database}/documents {\n" +
       "    match /shops/{shop} {\n" +
@@ -3847,19 +4042,32 @@
       "      function me() { return get(mref()).data; }\n" +
       "      function isMember() { return request.auth != null && (isOwner() || (exists(mref()) && me().enabled == true)); }\n" +
       "      function isRoleOwner() { return exists(mref()) && me().get('enabled', false) == true && me().get('role', '') == 'owner'; }\n" +
+      "      function hasCfg() { return exists(mref()) && me().get('f', {}).get('cfg', false) == true; }\n" +
       "      function kindOk(id) {\n" +
       "        return isOwner() || isRoleOwner() || (\n          " + ok + " ||\n          ((id == 'zz_settings_main' || id == 'zz_lockedMonths_main') && me().get('f', {}).get('cfg', false))\n        );\n" +
+      "      }\n" +
+      "      function lref() { return /databases/$(database)/documents/shops/$(shop)/docs/zz_lockedMonths_main; }\n" +
+      "      function lockedList() { return exists(lref()) ? get(lref()).data.get('months', []) : []; }\n" +
+      "      function monthOk() {\n" +
+      "        return !('m' in request.resource.data) || isOwner() || isRoleOwner() || hasCfg() || !(request.resource.data.m in lockedList());\n" +
+      "      }\n" +
+      "      function branchOk() {\n" +
+      "        return !('br' in request.resource.data) || request.resource.data.br == '' || isOwner() || isRoleOwner() ||\n" +
+      "          me().get('branches', []).size() == 0 || request.resource.data.br in me().get('branches', []);\n" +
+      "      }\n" +
+      "      function actorOk(id) {\n" +
+      "        return !id.matches('l_.*') || !('actorUid' in request.resource.data) || request.resource.data.actorUid == request.auth.uid;\n" +
       "      }\n" +
       "      match /members/{uid} {\n" +
       "        allow read: if request.auth != null && (request.auth.uid == uid || isOwner() || isRoleOwner());\n" +
       "        allow write: if isOwner() || isRoleOwner();\n" +
-      "        allow update: if request.auth != null && request.auth.uid == uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'photo', '_fs', '_u', '_dev']);\n" +
+      "        allow update: if request.auth != null && request.auth.uid == uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'photo', '_fs', '_u', '_dev', 'mustChangePw']) && (request.resource.data.photo == '' || request.resource.data.photo.matches('^data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=]+$'));\n" +
       "      }\n" +
       "      match /docs/{id} {\n" +
       "        allow read: if isMember();\n" +
-      "        allow create: if isMember() && (kindOk(id) || id.matches('l_.*'));\n" +
-      "        allow update: if isMember() && kindOk(id) && (isOwner() || me().canEdit == true);\n" +
-      "        allow delete: if isMember() && kindOk(id) && (isOwner() || (!id.matches('l_.*') && (me().canDel == true || (id.matches('t_.*') && me().canEdit == true))));\n" +
+      "        allow create: if isMember() && (kindOk(id) || id.matches('l_.*')) && monthOk() && branchOk() && actorOk(id);\n" +
+      "        allow update: if isMember() && kindOk(id) && (isOwner() || me().canEdit == true) && monthOk() && branchOk() && actorOk(id) && (!id.matches('l_.*') || isOwner());\n" +
+      "        allow delete: if isMember() && kindOk(id) && id != 'zz_settings_main' && id != 'zz_lockedMonths_main' && (isOwner() || (!id.matches('l_.*') && (me().canDel == true || (id.matches('t_.*') && me().canEdit == true))));\n" +
       "      }\n" +
       "    }\n" +
       "  }\n" +
@@ -3874,9 +4082,13 @@
       });
     }
     /* v1.0.18: app আগে, তারপর auth+firestore একসাথে — বুটের পথে নয়,
-     * initFirebase-এর পেছনে চলে। */
-    return loadOne(FB_URLS[0]).then(function () {
-      return Promise.all([loadOne(FB_URLS[1]), loadOne(FB_URLS[2])]);
+     * initFirebase-এর পেছনে চলে। v1.0.27: স্থানীয় বান্ডল আগে;
+     * ব্যর্থ হলে CDN (পুরনো PC ফাইলের জন্য)। */
+    return loadOne(FB_URLS[0]).catch(function () { return loadOne(FB_CDN_URLS[0]); }).then(function () {
+      return Promise.all([
+        loadOne(FB_URLS[1]).catch(function () { return loadOne(FB_CDN_URLS[1]); }),
+        loadOne(FB_URLS[2]).catch(function () { return loadOne(FB_CDN_URLS[2]); })
+      ]);
     });
   }
   /* v1.0.18: সংঘর্ষ একই ক্লাউড-সংস্করণের জন্য একবারই জানানো হয় —
@@ -3937,14 +4149,17 @@
         n.settings = H.clone(D.settings || {});
         var fm = markerOf(settingsDoc), lm2 = markerOf(n.settings);
         if (markerWins(fm, lm2)) { n.settings.minVc = fm.vc; n.settings.minVcAt = fm.at; n.settings.minVcBy = fm.by; n.settings.minVcName = fm.name; }
-        delete n.settings.theme;
+        delete n.settings.theme; delete n.settings.appLock;
         BASE_UPDATES[sDocId] = baseOfSettings(n.settings);
+        LAST_SYNCED_SETTINGS = H.clone(n.settings);
         clearUnsent("settings", "");
       } else {
         var evB = events.length;
         var sm = mergeFields("settings", "", "সেটিংস", D.settings || {}, settingsDoc, events);
         n.settings = sm.merged;
         delete n.settings.theme;
+        migrateLegacyPin(settingsDoc.appLock); /* পুরনো ডিভাইসের সিঙ্ক PIN → এই ডিভাইসে (একবার) */
+        delete n.settings.appLock;
         var sFrozen = noteMergeCycle(sDocId, events.length > evB || stableContent(n.settings) !== stableContent(settingsDoc));
         if (sFrozen) {
           events.splice(evB, events.length - evB);
@@ -3959,7 +4174,7 @@
       }
     } else if (D.settings) {
       n.settings = H.clone(D.settings);
-      delete n.settings.theme;
+      delete n.settings.theme; delete n.settings.appLock;
       /* ক্লাউডে সেটিংস ডক না থাকলে স্থানীয় সেটিংসই প্রথম মিলিত
        * ভিত্তি — পরের ঘরভিত্তিক মিল এখান থেকেই শুরু হয়। */
       if (!getBase("settings", "")) BASE_UPDATES[docIdFor("settings", "")] = baseOfSettings(n.settings);
@@ -4462,7 +4677,9 @@
     var cfg = parseCfg(input.cfgText || input.cfg || "");
     var name = H.nm(input.name || ""), email = String(input.email || "").trim(), pw = input.pw || "";
     if (!cfg.apiKey || !cfg.projectId) return Promise.resolve({ ok: false, error: "Firebase কনফিগারেশন পুরোটা পেস্ট করুন (apiKey ও projectId লাগবে)।" });
-    if (!name || !email || pw.length < 6) return Promise.resolve({ ok: false, error: "নাম, ইমেইল ও কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন।" });
+    if (!name || !email || pw.length < 8) return Promise.resolve({ ok: false, error: "নাম, ইমেইল ও কমপক্ষে ৮ অক্ষরের পাসওয়ার্ড দিন।" });
+    /* v1.0.27 (F-14): দুর্বল পাসওয়ার্ডে সতর্কতা — মালিক নিশ্চিত করলে তবেই */
+    if (weakPassword(pw, email) && !input.confirmWeak) return Promise.resolve({ ok: false, code: "weak-pw", needsConfirm: true, error: "পাসওয়ার্ডটি দুর্বল (সহজে অনুমান করা যায়)। শক্ত পাসওয়ার্ড দিন, অথবা নিশ্চিত করে এগোন — কর্মী প্রথম লগইনেই বদলাতে বাধ্য থাকবেন।" });
     return loadFirebase().then(function () {
       try { root.firebase.initializeApp(cfg); } catch (e) {}
       return root.firebase.auth().createUserWithEmailAndPassword(email, pw).catch(function (e) {
@@ -4495,7 +4712,7 @@
     } catch (e) { return { ok: false, error: "সংযোগ কোডটি সঠিক নয়।" }; }
   }
   function connectionCode() { return FBS ? b64e({ c: FBS.cfg, s: FBS.shop }) : ""; }
-  function leaveMulti() { sdel("hisab-fb"); sdel("hisab-owner-pending"); sdel(meCacheKey()); FBS = null; MULTI = false; PEND = null; }
+  function leaveMulti() { sdel("hisab-fb"); sdel("hisab-fb-hash-pending"); FB_HASH_PENDING = null; sdel("hisab-owner-pending"); sdel(meCacheKey()); FBS = null; MULTI = false; PEND = null; }
   function nextCode() {
     var used = {};
     MEMBERS.forEach(function (m) { if (m.code) used[m.code] = 1; });
@@ -4512,8 +4729,20 @@
     if (out.length >= valid.length) return [];
     return out;
   }
+  function weakPassword(pw, email) {
+    var p = String(pw || "");
+    if (p.length < 8) return true;
+    if (/^\d+$/.test(p)) return true;
+    if (/^(password|12345678|87654321|qwerty|abc123|11111111|00000000|hisab|confidence)/i.test(p)) return true;
+    var local = String(email || "").split("@")[0].toLowerCase();
+    if (local && p.toLowerCase() === local) return true;
+    if (/^(.)\1+$/.test(p)) return true;
+    return false;
+  }
   function createStaffUser(input) {
     input = input || {};
+    /* v1.0.27 (F-11): আটকানো ডিভাইস সদস্য-লেখাও করে না */
+    if (VERSION_BLOCKED) return Promise.resolve({ ok: false, code: "version-blocked", error: "এই ডিভাইস আটকানো আছে — আগে আপডেট করুন।" });
     /* v1.0.5 (#14a): কর্মী এন্ট্রি ছাড়া অ্যাক্সেস নয় (মালিক বাদে) */
     var vc = validateStaffCreate(input);
     if (!vc.ok) return Promise.resolve({ ok: false, code: vc.code, error: vc.error });
@@ -4535,7 +4764,7 @@
     }).then(function () {
       return app2.delete().catch(function () {});
     }).then(function () {
-      var doc = Object.assign({ name: name, email: email, role: input.role || "staff", enabled: true, code: nextCode(), employeeId: emp ? emp.id : "", designation: String(input.designation || (emp ? emp.role || "" : "")).trim().slice(0, 60) }, base);
+      var doc = Object.assign({ name: name, email: email, role: input.role || "staff", enabled: true, code: nextCode(), employeeId: emp ? emp.id : "", designation: String(input.designation || (emp ? emp.role || "" : "")).trim().slice(0, 60), mustChangePw: true }, base);
       return fbFs.doc("shops/" + FBS.shop + "/members/" + uid).set(doc).then(function () { return doc; });
     }).then(function (doc) {
       /* v1.0.5 (#12): snapshot-এর অপেক্ষা না করে তালিকা সঙ্গে সঙ্গে হালনাগাদ */
@@ -4553,6 +4782,7 @@
   }
   function updateMember(uid, patch) {
     patch = patch || {};
+    if (VERSION_BLOCKED) return Promise.resolve({ ok: false, code: "version-blocked", error: "এই ডিভাইস আটকানো আছে — আগে আপডেট করুন।" });
     var m = MEMBERS.find(function (x) { return x.uid === uid; });
     if (!m) return Promise.resolve({ ok: false, error: "ব্যবহারকারী পাওয়া যায়নি।" });
     /* v1.0.5 (#11): নাম বদলানো যায় — খালি নাম নয় */
@@ -4749,21 +4979,99 @@
       return Array.from(new Uint8Array(buf)).map(function (b) { return b.toString(16).padStart(2, "0"); }).join("");
     });
   }
+  /* v1.0.27 (F-06/F-23): PIN সম্পূর্ণ ডিভাইস-স্থানীয় — হ্যাশ ক্লাউডে,
+   * ব্যাকআপে বা স্ন্যাপশটে যায় না। নতুন হ্যাশ PBKDF2 (১,২০,০০০ বার);
+   * পুরনো SHA-256 হ্যাশ মিললে নিজে থেকে PBKDF2-তে উঠে যায়। নতুন
+   * PIN কমপক্ষে ৬ অঙ্ক (পুরনো ৪ অঙ্কের PIN বদলানো পর্যন্ত চলবে)।
+   * ভুল চেষ্টায় ক্রমবর্ধমান অপেক্ষা (৫ বার → ৩০ সেকেন্ড, দ্বিগুণ করে
+   * সর্বোচ্চ ৫ মিনিট) — এই ডিভাইসেই সংরক্ষিত। */
+  var PIN_KEY = "hisab-pin-local";
+  var PIN_ITER = 120000;
+  function loadPin() {
+    try { var o = JSON.parse(sget(PIN_KEY) || "null"); return (o && typeof o === "object") ? o : {}; } catch (e) { return {}; }
+  }
+  function savePin(o) { sset(PIN_KEY, JSON.stringify(o || {})); }
+  function migrateLegacyPin(legacy) {
+    if (!legacy || !legacy.pinHash) return;
+    var cur = loadPin();
+    if (cur.pinHash) return; /* এই ডিভাইসে আগেই PIN আছে */
+    savePin({ enabled: !!legacy.enabled, pinHash: legacy.pinHash, salt: legacy.salt || "", algo: "sha256", biometric: !!legacy.biometric, fails: 0, lockUntil: 0 });
+  }
+  function pinState() {
+    var p = loadPin();
+    return { enabled: !!(p.enabled && p.pinHash), biometric: !!p.biometric };
+  }
+  function pinLockInfo() {
+    var p = loadPin(), now = Date.now();
+    var wait = p.lockUntil && p.lockUntil > now ? Math.ceil((p.lockUntil - now) / 1000) : 0;
+    return { locked: wait > 0, waitSec: wait, fails: H.num(p.fails) };
+  }
+  function pbkdf2Hex(pin, salt, iter) {
+    if (typeof require !== "undefined") {
+      try { return Promise.resolve(require("crypto").pbkdf2Sync(String(pin), String(salt), iter, 32, "sha256").toString("hex")); } catch (e) {}
+    }
+    var subtle = (typeof crypto !== "undefined" && crypto.subtle) || (root.crypto && root.crypto.subtle);
+    if (!subtle) return Promise.reject(new Error("crypto unavailable"));
+    var enc = new TextEncoder();
+    return subtle.importKey("raw", enc.encode(String(pin)), "PBKDF2", false, ["deriveBits"]).then(function (key) {
+      return subtle.deriveBits({ name: "PBKDF2", salt: enc.encode(String(salt)), iterations: iter, hash: "SHA-256" }, key, 256);
+    }).then(function (buf) {
+      return Array.from(new Uint8Array(buf)).map(function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+    });
+  }
+  function pinSalt() {
+    try {
+      var a = new Uint8Array(16);
+      (root.crypto || crypto).getRandomValues(a);
+      return Array.from(a).map(function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+    } catch (e) { return H.uid() + H.uid(); }
+  }
   function setPin(pin) {
-    var salt = H.uid() + H.uid();
-    return sha256Hex(salt + ":" + String(pin)).then(function (hash) {
-      D.settings.appLock = Object.assign({}, D.settings.appLock, { enabled: true, pinHash: hash, salt: salt });
-      return saveSettings();
-    }).then(function () { return { ok: true }; });
+    pin = String(pin || "");
+    if (!/^\d{6,8}$/.test(pin)) return Promise.resolve({ ok: false, error: "PIN ৬–৮ অঙ্কের সংখ্যা দিন।" });
+    var salt = pinSalt();
+    return pbkdf2Hex(pin, salt, PIN_ITER).then(function (hash) {
+      var cur = loadPin();
+      savePin({ enabled: true, pinHash: hash, salt: salt, algo: "pbkdf2", iter: PIN_ITER, biometric: !!cur.biometric, fails: 0, lockUntil: 0 });
+      return { ok: true };
+    }).catch(function () { return { ok: false, error: "PIN বসানো হয়নি।" }; });
   }
   function verifyPin(pin) {
-    var lock = (D.settings && D.settings.appLock) || {};
-    if (!lock.enabled || !lock.pinHash) return Promise.resolve(true);
-    return sha256Hex((lock.salt || "") + ":" + String(pin)).then(function (hash) { return hash === lock.pinHash; });
+    var p = loadPin();
+    if (!p.enabled || !p.pinHash) return Promise.resolve(true);
+    var info = pinLockInfo();
+    if (info.locked) return Promise.resolve(false);
+    var check = p.algo === "pbkdf2"
+      ? pbkdf2Hex(pin, p.salt || "", H.num(p.iter) || PIN_ITER).then(function (h) { return h === p.pinHash; })
+      : sha256Hex((p.salt || "") + ":" + String(pin)).then(function (h) { return h === p.pinHash; });
+    return check.then(function (ok) {
+      if (ok) {
+        if (p.algo !== "pbkdf2") {
+          /* পুরনো হ্যাশ → PBKDF2-তে তোলা (মালিক আটকাবেন না) */
+          var salt = pinSalt();
+          return pbkdf2Hex(pin, salt, PIN_ITER).then(function (hash) {
+            savePin({ enabled: true, pinHash: hash, salt: salt, algo: "pbkdf2", iter: PIN_ITER, biometric: !!p.biometric, fails: 0, lockUntil: 0 });
+            return true;
+          }).catch(function () { savePin(Object.assign({}, p, { fails: 0, lockUntil: 0 })); return true; });
+        }
+        savePin(Object.assign({}, p, { fails: 0, lockUntil: 0 }));
+        return true;
+      }
+      var fails = H.num(p.fails) + 1;
+      var lockUntil = 0;
+      if (fails >= 5) lockUntil = Date.now() + Math.min(300, 30 * Math.pow(2, fails - 5)) * 1000;
+      savePin(Object.assign({}, p, { fails: fails, lockUntil: lockUntil }));
+      return false;
+    }).catch(function () { return false; });
   }
   function clearPin() {
-    D.settings.appLock = Object.assign({}, D.settings.appLock, { enabled: false, pinHash: "", salt: "" });
-    return saveSettings().then(function () { return { ok: true }; });
+    savePin({});
+    return Promise.resolve({ ok: true });
+  }
+  function setPinBiometric(on) {
+    var p = loadPin();
+    savePin(Object.assign({}, p, { biometric: !!on }));
+    return Promise.resolve({ ok: true });
   }
 
   /* ======================================================================
@@ -5008,6 +5316,7 @@
     activeBranch: activeBranch, setBranch: setBranch,
     put: put, del: del, cput: cput, cdel: cdel, syncRecords: syncRecords, syncRemoved: syncRemoved,
     addPurchase: addPurchase, editPurchase: editPurchase, addSale: addSale, editSale: editSale,
+    learnAliases: learnAliases, setClaimSettled: setClaimSettled,
     addReturn: addReturn, editReturn: editReturn, addPayment: addPayment,
     addExpense: addExpense, editExpense: editExpenseOp, editTx: editTxOp, addManualTx: addManualTx, editAdjustment: editAdjustment,
     addAdjustment: addAdjustment, saveProduct: saveProduct, archiveProduct: archiveProduct,
@@ -5044,7 +5353,10 @@
     rulesText: rulesText, fbErr: fbErr, parseCfg: parseCfg, b64e: b64e, b64d: b64d,
     offerMigrateCheck: offerMigrateCheck, migrateLocal: migrateLocal,
     autoBackupDue: autoBackupDue, checkAutoBackup: checkAutoBackup,
-    fetchWebOrders: fetchWebOrders, setPin: setPin, verifyPin: verifyPin, clearPin: clearPin,
+    fetchWebOrders: fetchWebOrders, setPin: setPin, verifyPin: verifyPin, clearPin: clearPin, pinState: pinState, pinLockInfo: pinLockInfo, setPinBiometric: setPinBiometric,
+    mustChangePassword: mustChangePassword, setMustChangePw: setMustChangePw, weakPassword: weakPassword,
+    pendingFbHash: pendingFbHash, acceptFbHash: acceptFbHash, rejectFbHash: rejectFbHash,
+    importProductsStore: importProductsStore, cloudDocBody: cloudDocBody, safePhotoVal: safePhotoVal,
     configure: function (cfg) { if (cfg && cfg.storage) storage = cfg.storage; if (cfg && cfg.onGate) fbOpts.onGate = cfg.onGate; },
     _resetForTest: resetForTest,
     _internals: {

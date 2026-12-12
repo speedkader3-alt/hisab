@@ -96,6 +96,7 @@
     el.innerHTML =
       '<div class="fab-row">' + (canW ? '<button class="btn" id="prNew" type="button">＋ নতুন পণ্য</button>' : "") +
       (feat("barcode") ? '<button class="btn ghost" id="prScan" type="button">▦ ' + t("barcode") + "</button>" : "") +
+      (canW ? '<button class="btn ghost" id="prPacket" type="button">📷 ছবি থেকে পণ্য</button>' : "") +
       (canW ? '<button class="btn ghost" id="prImport" type="button">⬆ Excel/CSV</button>' : "") + "</div>" +
       /* v1.0.9: সব পণ্যের কোড একসাথে ছাপার বোতাম — তালিকার উপরেই বড় করে,
        * স্ক্রল না করেই চোখে পড়ে (মালিকের অনুরোধ)। */
@@ -103,7 +104,16 @@
       /* v1.0.12: "সব কোড সিরিয়ালে সাজান" বোতাম সরানো হয়েছে (মালিকের নির্দেশ) — নতুন পণ্যের কোড এমনিতেই সিরিয়ালে বসে। */
       '<div id="prBanner"></div>' +
       '<label>পণ্য খুঁজুন (নাম / বারকোড)<input id="prQ" type="search" value="' + esc(params.q || "") + '"></label>' +
-      '<div id="prList"></div>';
+      /* v1.0.27: ফিল্টার (অবস্থা params-এ থাকে — Back-এ ফিরে আসে) */
+      '<div class="row"><label>স্টক অবস্থা<select id="prFSt">' +
+      [["", "সব"], ["ok", "স্টকে আছে"], ["out", "স্টক আউট"], ["low", "স্টক কম"]].map(function (o) { return '<option value="' + o[0] + '"' + ((params.fSt || "") === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select></label>" +
+      '<label>ক্যাটাগরি<select id="prFCat"><option value="">সব</option>' +
+      H.productCategories(D()).map(function (c) { return '<option value="' + esc(c) + '"' + ((params.fCat || "") === c ? " selected" : "") + ">" + esc(c) + "</option>"; }).join("") + "</select></label>" +
+      '<label>ব্র্যান্ড<select id="prFBrand"><option value="">সব</option>' +
+      H.productBrands(D()).map(function (b) { return '<option value="' + esc(b) + '"' + ((params.fBrand || "") === b ? " selected" : "") + ">" + esc(b) + "</option>"; }).join("") + "</select></label></div>" +
+      '<div id="prFilterLine"></div>' +
+      '<div id="prList"></div>' +
+      '<div id="prExport"></div>';
     var prLimit = PAGE_SIZE;
     function drawBanner() {
       var box = $("#prBanner", el);
@@ -196,6 +206,17 @@
       var byName = {};
       (rep.rows || []).forEach(function (r) { byName[r.name] = r; byName["nk:" + H.nk(r.name)] = r; });
       var list = (D().k || []).slice().sort(function (a, b) { return String(a.n).localeCompare(String(b.n), "bn"); });
+      var totalProducts = list.length;
+      /* v1.0.27: ফিল্টার — স্টক অবস্থা বর্তমান শাখা-দৃশ্যের স্টকে */
+      var prFilter = { status: params.fSt || "", category: params.fCat || "", brand: params.fBrand || "" };
+      if (H.stockFilterActive(prFilter)) {
+        list = list.filter(function (p) {
+          var r0 = byName[p.n] || byName["nk:" + H.nk(p.n)] || { left: 0 };
+          return H.stockFilterMatch({ state: stockStateOf(r0.left, p.min), category: p.category || "", brand: p.brand || "" }, prFilter);
+        });
+      }
+      var flBox = $("#prFilterLine", el);
+      if (flBox) flBox.innerHTML = H.stockFilterActive(prFilter) ? '<p class="small"><span class="badge warn">' + esc(H.stockFilterText(prFilter)) + '</span></p>' : "";
       if (q) {
         var byBc = H.findProductByBarcode(D(), q);
         list = list.filter(function (p) {
@@ -210,13 +231,14 @@
       var extra = H.prodNames(D()).filter(function (n) { return !prodKeySet[H.nk(n)]; });
       var shown = list.slice(0, prLimit);
       $("#prList", el).innerHTML =
-        (list.length ? '<p class="small muted">মোট ' + fmt(list.length) + "টি পণ্য" + (list.length > shown.length ? " — দেখাচ্ছে " + fmt(shown.length) + "টি" : "") + "</p>" : "") +
+        (list.length || totalProducts ? '<p class="small muted">মোট ' + fmt(totalProducts) + "টি" + (H.stockFilterActive(prFilter) || q ? " — ফিল্টারে " + fmt(list.length) + "টি" : " পণ্য") + (list.length > shown.length ? " — দেখাচ্ছে " + fmt(shown.length) + "টি" : "") + "</p>" : "") +
         (shown.length ? shown.map(function (p) {
           var r = byName[p.n] || byName["nk:" + H.nk(p.n)] || { left: 0, avg: 0, val: 0 };
           var exp = exMap[p.id] || null;
           return '<div class="card" data-prod="' + p.id + '" style="cursor:pointer"><div style="display:flex;gap:10px;align-items:center">' +
             (feat("productImage") && p.image ? '<img class="thumb" src="' + esc(p.image) + '" alt="">' : '<div class="thumb" style="display:flex;align-items:center;justify-content:center;font-size:24px">📦</div>') +
             '<div style="flex:1;min-width:0"><b>' + esc(p.n) + "</b>" + stockBadgeHTML(r.left, p.min) + (p.archived ? ' <span class="badge warn">লুকানো</span>' : "") +
+            ((p.category || p.brand) ? '<div class="small muted">' + esc([p.category, p.brand].filter(Boolean).join(" • ")) + "</div>" : "") +
             '<div class="small muted">স্টক ' + fmt(r.left) + " " + esc(p.unit || "") + " • বিক্রয় মূল্য " + money(p.sp) +
             ((flag("cost") || isOwner()) ? " • গড় ক্রয় " + money(r.avg) : "") + (p.barcode ? " • ▦ " + esc(p.barcode) : "") + "</div>" +
             (exp ? '<span class="badge ' + (exp.expired ? "bad" : "warn") + '">' + (exp.expired ? "মেয়াদ শেষ" : "মেয়াদ " + fmt(exp.daysLeft) + " দিন") + ": " + esc(exp.expiryDate) + "</span>" : "") +
@@ -229,6 +251,40 @@
         }).join("") + "</div>" : "");
       var more = $("#prMore", el);
       if (more) more.onclick = function () { prLimit += PAGE_SIZE; draw(); };
+      /* v1.0.27: ফিল্টার করা পণ্যের PDF/Excel */
+      var expBox = $("#prExport", el);
+      if (expBox) {
+        expBox.innerHTML = '<div class="card"><h3>পণ্যের তালিকা নামান</h3>' +
+          (H.stockFilterActive(prFilter) ? '<p class="small"><span class="badge warn">' + esc(H.stockFilterText(prFilter)) + "</span></p>" : '<p class="small muted">সব পণ্য যাবে। ফিল্টার বাছলে শুধু ফিল্টারের পণ্য যাবে।</p>') +
+          U.reportActions("পণ্যের তালিকা", null, null, null, true) + "</div>";
+        var exportRows = list.map(function (p) {
+          var r0 = byName[p.n] || byName["nk:" + H.nk(p.n)] || { left: 0 };
+          return { name: p.n, category: p.category || "", brand: p.brand || "", unit: p.unit || "", left: r0.left, sp: p.sp, barcode: p.barcode || "" };
+        });
+        U.bindReportActions(expBox, "পণ্যের তালিকা", function () {
+          var lines = [{ cols: [{ t: "পণ্য", w: 0.30 }, { t: "ক্যাটাগরি", w: 0.16 }, { t: "ব্র্যান্ড", w: 0.14 }, { t: "স্টক", w: 0.14, align: "right" }, { t: "বিক্রয় মূল্য", w: 0.14, align: "right" }, { t: "বারকোড", w: 0.12 }], bold: true }];
+          if (H.stockFilterActive(prFilter)) lines.push({ l: H.stockFilterText(prFilter), r: "" });
+          exportRows.forEach(function (r) {
+            lines.push({ cols: [{ t: r.name, w: 0.30 }, { t: r.category, w: 0.16 }, { t: r.brand, w: 0.14 }, { t: fmt(r.left) + (r.unit ? " " + r.unit : ""), w: 0.14, align: "right" }, { t: money(r.sp), w: 0.14, align: "right" }, { t: r.barcode, w: 0.12 }] });
+          });
+          lines.push({ sep: true });
+          lines.push({ l: "মোট " + fmt(exportRows.length) + "টি পণ্য", r: "", bold: true });
+          return lines;
+        }, function () {
+          var head = [{ t: "পণ্য" }, { t: "ক্যাটাগরি" }, { t: "ব্র্যান্ড" }, { t: "একক" }, { t: "স্টক", num: true }, { t: "বিক্রয় মূল্য", num: true }, { t: "বারকোড" }];
+          var rows = exportRows.map(function (r) {
+            return "<tr><td>" + esc(r.name) + "</td><td>" + esc(r.category) + "</td><td>" + esc(r.brand) + "</td><td>" + esc(r.unit) + '</td><td class="num">' + fmt(r.left) + '</td><td class="num">' + money(r.sp) + "</td><td>" + esc(r.barcode) + "</td></tr>";
+          });
+          return U.paperWrap("পণ্যের তালিকা", H.stockFilterActive(prFilter) ? H.stockFilterText(prFilter) : "", tableHTML(head, rows, '<tr class="total"><td colspan="7">মোট ' + fmt(exportRows.length) + "টি পণ্য</td></tr>"));
+        }, "products.pdf", function () {
+          var out = [[{ v: "পণ্যের তালিকা", bold: true }]];
+          if (H.stockFilterActive(prFilter)) out.push([{ v: H.stockFilterText(prFilter) }]);
+          out.push([], [{ v: "পণ্য", bold: true }, { v: "ক্যাটাগরি", bold: true }, { v: "ব্র্যান্ড", bold: true }, { v: "একক", bold: true }, { v: "স্টক", bold: true }, { v: "বিক্রয় মূল্য", bold: true }, { v: "বারকোড", bold: true }]);
+          exportRows.forEach(function (r) { out.push([r.name, r.category, r.brand, r.unit, num(r.left), num(r.sp), r.barcode]); });
+          out.push([{ v: "মোট " + exportRows.length + "টি পণ্য", bold: true }]);
+          return { filename: "products.xlsx", sheets: [{ name: "পণ্যের তালিকা", rows: out, widths: [34, 16, 16, 10, 12, 14, 18] }] };
+        });
+      }
       $all("[data-prod]", el).forEach(function (n) {
         n.onclick = function () { productForm(n.getAttribute("data-prod")); };
       });
@@ -237,7 +293,11 @@
       });
     }
     draw();
-    $("#prQ", el).addEventListener("input", function () { prLimit = PAGE_SIZE; draw(); });
+    $("#prQ", el).addEventListener("input", function () { prLimit = PAGE_SIZE; params.q = val(el, "#prQ"); draw(); });
+    [["#prFSt", "fSt"], ["#prFCat", "fCat"], ["#prFBrand", "fBrand"]].forEach(function (pair) {
+      var n = $(pair[0], el);
+      if (n) n.addEventListener("change", function () { params[pair[1]] = n.value; prLimit = PAGE_SIZE; draw(); });
+    });
     var nw = $("#prNew", el); if (nw) nw.onclick = function () { productForm(null); };
     var sc = $("#prScan", el); if (sc) sc.onclick = function () { U.scanBarcode(function (c) { U.openProductByBarcode(c, false); }); };
     /* v1.0.8: সব পণ্যের লেবেল একসাথে ছাপা। বারকোড-ছাড়া পণ্যে আগে
@@ -290,6 +350,7 @@
     var bl = $("#prLabels", el); if (bl) bl.onclick = bulkLabels;
     /* v1.0.12: রিনাম্বার হ্যান্ডলার সরানো হয়েছে — বোতাম নেই, কোড/আলিয়াস আগের মতোই। */
     var im = $("#prImport", el); if (im) im.onclick = function () { go("importProducts", {}); };
+    var pk = $("#prPacket", el); if (pk) pk.onclick = function () { if (U.startPacketScan) U.startPacketScan(); };
     function productForm(id, presetName) {
       var p = id ? (D().k || []).find(function (x) { return x.id === id; }) : null;
       var canW2 = can("stock", 2), canD = canW2 && (flag("del") || isOwner());
@@ -297,6 +358,12 @@
       U.openModal("<h3>" + (p ? "পণ্য এডিট" : "নতুন পণ্য") + "</h3>" +
         (p && rep ? kv("বর্তমান স্টক", fmt(rep.left) + " " + esc(p.unit || "")) + kv("স্টকের মূল্য", money(rep.val)) : "") +
         '<label>পণ্যের নাম<input id="pfN" value="' + esc(p ? p.n : (presetName || "")) + '"></label>' +
+        /* v1.0.27: ক্যাটাগরি/ব্র্যান্ড (আগের মান থেকে পরামর্শ) + ক্রয়মূল্য-রেফারেন্স */
+        '<div class="row"><label>ক্যাটাগরি<input id="pfCat" list="pfCatList" value="' + esc(p ? (p.category || "") : "") + '" placeholder="যেমন: ক্যাট ফুড" autocomplete="off"></label>' +
+        '<label>ব্র্যান্ড<input id="pfBrand" list="pfBrandList" value="' + esc(p ? (p.brand || "") : "") + '" placeholder="যেমন: Wanpy" autocomplete="off"></label>' +
+        '<label>ক্রয় মূল্য (৳, তথ্যের জন্য)<input id="pfCp" type="number" min="0" step="any" value="' + esc(p ? (p.cp || "") : "") + '"></label></div>' +
+        '<datalist id="pfCatList">' + H.productCategories(D()).map(function (c) { return '<option value="' + esc(c) + '">'; }).join("") + "</datalist>" +
+        '<datalist id="pfBrandList">' + H.productBrands(D()).map(function (b) { return '<option value="' + esc(b) + '">'; }).join("") + "</datalist>" +
         '<div class="row"><label>একক<input id="pfU" value="' + esc(p ? (p.unit || "") : "") + '" placeholder="কেজি / পিস" autocomplete="off"></label>' +
         '<label>সাধারণ বিক্রয় মূল্য (৳)<input id="pfSp" type="number" min="0" step="any" value="' + esc(p ? p.sp : "") + '"></label>' +
         '<label>কম স্টকের সীমা<input id="pfMin" type="number" min="0" step="any" value="' + esc(p ? p.min : "") + '"></label></div>' +
@@ -439,6 +506,7 @@
             var input = {
               id: p ? p.id : undefined,
               n: val(m, "#pfN"), unit: val(m, "#pfU"), sp: numVal(m, "#pfSp"), min: numVal(m, "#pfMin"), branchPrices: bpObj,
+              category: val(m, "#pfCat"), brand: val(m, "#pfBrand"), cp: numVal(m, "#pfCp"),
               barcode: val(m, "#pfBc"), image: image,
               expiryDate: val(m, "#pfExp"), batch: val(m, "#pfBatch"),
               altUnit: val(m, "#pfAlt"), conversion: numVal(m, "#pfConv")
@@ -459,12 +527,27 @@
   });
 
   /* ================= স্টক রিপোর্ট ================= */
-  screen("stock", "stockReport", function (el) {
+  screen("stock", "stockReport", function (el, params) {
+    params = params || {};
     var canCost = flag("cost") || isOwner();
     var rep = null;
+    /* v1.0.27: ফিল্টার — অবস্থা params-এ (Back-এ ফিরে আসে); মোট শুধু
+     * দেখানো সারির যোগফল, ফিল্টার চালু থাকলে তা স্পষ্ট লেখা থাকে। */
+    function stkFilter() { return { status: params.fSt || "", category: params.fCat || "", brand: params.fBrand || "" }; }
+    function shownRows() { return H.filterStockRows(rep ? rep.rows : [], stkFilter()); }
+    function shownTotals() {
+      if (!H.stockFilterActive(stkFilter())) return rep;
+      return H.stockRowsTotals(shownRows());
+    }
     function totalOpening() {
-      if (rep.totalOpening != null) return rep.totalOpening;
-      return (rep.rows || []).reduce(function (a, r) { return a + num(r.opening); }, 0);
+      var t = shownTotals();
+      if (t && t.totalOpening != null) return t.totalOpening;
+      return shownRows().reduce(function (a, r) { return a + num(r.opening); }, 0);
+    }
+    function filterLineHTML() {
+      var f = stkFilter();
+      if (!H.stockFilterActive(f)) return "";
+      return '<p class="small"><span class="badge warn">' + esc(H.stockFilterText(f)) + "</span> — মোট শুধু দেখানো " + fmt(shownRows().length) + "টি পণ্যের (সব " + fmt((rep.rows || []).length) + "টির মধ্যে)</p>";
     }
     function stockTableHTML(forPaper) {
       var ranged = rangeActive(getRange("stk"));
@@ -472,20 +555,22 @@
       if (ranged) head.push({ t: "আগের জের", num: true });
       head.push({ t: "এসেছে", num: true }, { t: "গেছে", num: true }, { t: "আছে", num: true });
       if (canCost) head.push({ t: "গড় দাম", num: true }, { t: "মূল্য", num: true });
-      var rows = (rep.rows || []).map(function (r) {
+      var rows = shownRows().map(function (r) {
         var st = stockStateOf(r.left, r.min);
         return '<tr class="' + (st !== "ok" ? "low" : "") + '"' + (forPaper ? "" : ' data-stock="' + esc(r.name) + '" style="cursor:pointer"') + '><td><span class="cell-flex">' + U.thumbHTML(r.image, "thumb-sm") +
           '<span><b>' + esc(r.name) + "</b>" + stockBadgeHTML(r.left, r.min) + (forPaper ? "" : ' <span class="small muted">চলাচল ›</span>') + (r.inTransit ? ' <span class="badge">পথে ' + fmt(r.inTransit) + "</span>" : "") +
+          ((r.category || r.brand) ? '<div class="small muted">' + esc([r.category, r.brand].filter(Boolean).join(" • ")) + "</div>" : "") +
           U.batchLinesHTML(r.batches, r.unit) + "</span></span></td>" +
           (ranged ? '<td class="num">' + fmt(num(r.opening)) + "</td>" : "") +
           '<td class="num">' + fmt(r.inQ) + '</td><td class="num">' + fmt(r.outQ) +
           '</td><td class="num"><b>' + fmt(r.left) + "</b> " + esc(r.unit || "") + "</td>" +
           (canCost ? '<td class="num">' + money(r.avg) + '</td><td class="num">' + money(r.val) + "</td>" : "") + "</tr>";
       });
-      var foot = '<tr class="total"><td>মোট</td>' + (ranged ? '<td class="num">' + fmt(totalOpening()) + "</td>" : "") +
-        '<td class="num">' + fmt(rep.totalIn) + '</td><td class="num">' + fmt(rep.totalOut) + '</td><td class="num">' + fmt(rep.totalLeft) + "</td>" +
-        (canCost ? '<td class="num"></td><td class="num">' + money(rep.totalVal) + "</td>" : "") + "</tr>";
-      return tableHTML(head, rows, foot);
+      var tt = shownTotals();
+      var foot = '<tr class="total"><td>মোট' + (H.stockFilterActive(stkFilter()) ? " (ফিল্টারে)" : "") + "</td>" + (ranged ? '<td class="num">' + fmt(totalOpening()) + "</td>" : "") +
+        '<td class="num">' + fmt(tt.totalIn) + '</td><td class="num">' + fmt(tt.totalOut) + '</td><td class="num">' + fmt(tt.totalLeft) + "</td>" +
+        (canCost ? '<td class="num"></td><td class="num">' + money(tt.totalVal) + "</td>" : "") + "</tr>";
+      return filterLineHTML() + tableHTML(head, rows, foot);
     }
     function draw() {
       var rng = getRange("stk");
@@ -524,27 +609,43 @@
       if (cs.branches.length < 2) return "";
       var head = [{ t: t("productsHead") }, { t: "মোট", num: true }].concat(cs.branches.map(function (b) { return { t: b.name, num: true }; }));
       if (canCost) head.push({ t: "মূল্য", num: true });
-      var rows = cs.rows.map(function (r) {
+      var f2 = stkFilter();
+      var csRows = H.stockFilterActive(f2) ? cs.rows.filter(function (r) {
+        return H.stockFilterMatch({ state: stockStateOf(r.total, r.min), category: r.category || "", brand: r.brand || "" }, f2);
+      }) : cs.rows;
+      var rows = csRows.map(function (r) {
         return "<tr><td>" + esc(r.name) + stockBadgeHTML(r.total, r.min) + '</td><td class="num"><b>' + fmt(r.total) + "</b></td>" +
           cs.branches.map(function (b) { return '<td class="num">' + fmt(r.branches[b.id] || 0) + "</td>"; }).join("") +
           (canCost ? '<td class="num">' + money(r.val) + "</td>" : "") + "</tr>";
       });
-      var foot = '<tr class="total"><td>মোট</td><td class="num">' + fmt(cs.rows.reduce(function (a, r) { return a + r.total; }, 0)) + "</td>" +
-        cs.branches.map(function (b) { return '<td class="num">' + fmt(cs.rows.reduce(function (a, r) { return a + (r.branches[b.id] || 0); }, 0)) + "</td>"; }).join("") +
-        (canCost ? '<td class="num">' + money(cs.totalVal) + "</td>" : "") + "</tr>";
+      var foot = '<tr class="total"><td>মোট' + (H.stockFilterActive(f2) ? " (ফিল্টারে)" : "") + '</td><td class="num">' + fmt(csRows.reduce(function (a, r) { return a + r.total; }, 0)) + "</td>" +
+        cs.branches.map(function (b) { return '<td class="num">' + fmt(csRows.reduce(function (a, r) { return a + (r.branches[b.id] || 0); }, 0)) + "</td>"; }).join("") +
+        (canCost ? '<td class="num">' + money(H.stockFilterActive(f2) ? csRows.reduce(function (a, r) { return a + num(r.val); }, 0) : cs.totalVal) + "</td>" : "") + "</tr>";
       return (forPaper ? "<h3>সব শাখা একসাথে</h3>" : '<div class="card"><h3>সব শাখা একসাথে</h3>') + tableHTML(head, rows, foot) + (forPaper ? "" : "</div>");
     }
     el.innerHTML = U.rangeBar("stk") +
+      /* v1.0.27: স্টক ফিল্টার */
+      '<div class="row"><label>স্টক অবস্থা<select id="stkFSt">' +
+      [["", "সব"], ["ok", "স্টকে আছে"], ["out", "স্টক আউট"], ["low", "স্টক কম"]].map(function (o) { return '<option value="' + o[0] + '"' + ((params.fSt || "") === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select></label>" +
+      '<label>ক্যাটাগরি<select id="stkFCat"><option value="">সব</option>' +
+      H.productCategories(D()).map(function (c) { return '<option value="' + esc(c) + '"' + ((params.fCat || "") === c ? " selected" : "") + ">" + esc(c) + "</option>"; }).join("") + "</select></label>" +
+      '<label>ব্র্যান্ড<select id="stkFBrand"><option value="">সব</option>' +
+      H.productBrands(D()).map(function (b) { return '<option value="' + esc(b) + '"' + ((params.fBrand || "") === b ? " selected" : "") + ">" + esc(b) + "</option>"; }).join("") + "</select></label></div>" +
       '<p class="small muted" id="stkHint"></p>' +
       '<div id="stkBody"></div>' + U.reportActions(t("stockReport"), null, null, null, true);
     draw();
     U.bindRange(el, "stk", draw);
+    [["#stkFSt", "fSt"], ["#stkFCat", "fCat"], ["#stkFBrand", "fBrand"]].forEach(function (pair) {
+      var n = $(pair[0], el);
+      if (n) n.addEventListener("change", function () { params[pair[1]] = n.value; draw(); });
+    });
     U.bindReportActions(el, t("stockReport"), function () {
       var ranged = rangeActive(getRange("stk"));
       var lines = ranged
         ? [{ cols: [{ t: "পণ্য", w: 0.26 }, { t: "আগের জের", w: 0.12, align: "right" }, { t: "এসেছে", w: 0.12, align: "right" }, { t: "গেছে", w: 0.12, align: "right" }, { t: "আছে", w: 0.14, align: "right" }, { t: "মূল্য", w: 0.24, align: "right" }], bold: true }]
         : [{ cols: [{ t: "পণ্য", w: 0.34 }, { t: "এসেছে", w: 0.14, align: "right" }, { t: "গেছে", w: 0.14, align: "right" }, { t: "আছে", w: 0.16, align: "right" }, { t: "মূল্য", w: 0.22, align: "right" }], bold: true }];
-      (rep.rows || []).forEach(function (r) {
+      if (H.stockFilterActive(stkFilter())) lines.push({ l: H.stockFilterText(stkFilter()) + " — শুধু ফিল্টারের পণ্য", r: "" });
+      shownRows().forEach(function (r) {
         lines.push(ranged
           ? { cols: [{ t: r.name, w: 0.26 }, { t: fmt(num(r.opening)), w: 0.12, align: "right" }, { t: fmt(r.inQ), w: 0.12, align: "right" }, { t: fmt(r.outQ), w: 0.12, align: "right" }, { t: fmt(r.left) + (r.unit ? " " + r.unit : ""), w: 0.14, align: "right" }, { t: canCost ? money(r.val) : "", w: 0.24, align: "right" }] }
           : { cols: [{ t: r.name, w: 0.34 }, { t: fmt(r.inQ), w: 0.14, align: "right" }, { t: fmt(r.outQ), w: 0.14, align: "right" }, { t: fmt(r.left) + (r.unit ? " " + r.unit : ""), w: 0.16, align: "right" }, { t: canCost ? money(r.val) : "", w: 0.22, align: "right" }] });
@@ -553,42 +654,46 @@
         });
       });
       lines.push({ sep: true });
-      lines.push({ l: "মোট — " + (ranged ? "আগের জের " + fmt(totalOpening()) + " • " : "") + "এসেছে " + fmt(rep.totalIn) + " • গেছে " + fmt(rep.totalOut) + " • আছে " + fmt(rep.totalLeft), r: canCost ? money(rep.totalVal) : "", bold: true });
+      var tt2 = shownTotals();
+      lines.push({ l: "মোট" + (H.stockFilterActive(stkFilter()) ? " (ফিল্টারে)" : "") + " — " + (ranged ? "আগের জের " + fmt(totalOpening()) + " • " : "") + "এসেছে " + fmt(tt2.totalIn) + " • গেছে " + fmt(tt2.totalOut) + " • আছে " + fmt(tt2.totalLeft), r: canCost ? money(tt2.totalVal) : "", bold: true });
       if (H.hasBranches(D())) {
         var cs = H.combinedStock(D(), { branchScope: S.allowedBranchIds() });
         if (cs.branches.length < 2) cs = null;
         lines.push({ sep: true });
         if (cs) lines.push({ l: "সব শাখা একসাথে", r: "", bold: true });
-        (cs ? cs.rows : []).forEach(function (r) {
+        var csRows2 = cs ? (H.stockFilterActive(stkFilter()) ? cs.rows.filter(function (r) { return H.stockFilterMatch({ state: stockStateOf(r.total, r.min), category: r.category || "", brand: r.brand || "" }, stkFilter()); }) : cs.rows) : [];
+        csRows2.forEach(function (r) {
           lines.push({ l: r.name + " (মোট " + fmt(r.total) + ")", r: cs.branches.map(function (b) { return b.name + ": " + fmt(r.branches[b.id] || 0); }).join(" • ") });
         });
       }
       return lines;
     }, function () {
-      return U.paperWrap(t("stockReport"), rangeSubText("stk"), stockTableHTML(true) + combinedHTML(true));
+      return U.paperWrap(t("stockReport"), rangeSubText("stk") + (H.stockFilterActive(stkFilter()) ? " • " + H.stockFilterText(stkFilter()) : ""), stockTableHTML(true) + combinedHTML(true));
     }, "stock-report.pdf", function () {
       var ranged = rangeActive(getRange("stk"));
       var head = [{ v: "পণ্য", bold: true }];
       if (ranged) head.push({ v: "আগের জের", bold: true });
       head.push({ v: "এসেছে", bold: true }, { v: "গেছে", bold: true }, { v: "আছে", bold: true }, { v: "একক", bold: true }, { v: "গড় দাম", bold: true }, { v: "মূল্য", bold: true }, { v: "ব্যাচ (মেয়াদ: পরিমাণ)", bold: true });
-      var out = [[{ v: t("stockReport"), bold: true }], [{ v: rangeSubText("stk") }], [], head];
-      (rep.rows || []).forEach(function (r) {
+      var out = [[{ v: t("stockReport"), bold: true }], [{ v: rangeSubText("stk") + (H.stockFilterActive(stkFilter()) ? " • " + H.stockFilterText(stkFilter()) : "") }], [], head];
+      shownRows().forEach(function (r) {
         var row = [r.name];
         if (ranged) row.push(num(r.opening));
         row.push(num(r.inQ), num(r.outQ), num(r.left), r.unit || "", canCost ? num(r.avg) : "", canCost ? num(r.val) : "",
           (r.batches || []).map(function (b) { return (b.expiryDate || "তারিখ ছাড়া") + ": " + b.qty; }).join("; "));
         out.push(row);
       });
-      var tot = [{ v: "মোট", bold: true }];
+      var tt3 = shownTotals();
+      var tot = [{ v: "মোট" + (H.stockFilterActive(stkFilter()) ? " (ফিল্টারে)" : ""), bold: true }];
       if (ranged) tot.push({ v: num(totalOpening()), bold: true });
-      tot.push({ v: num(rep.totalIn), bold: true }, { v: num(rep.totalOut), bold: true }, { v: num(rep.totalLeft), bold: true }, "", "", canCost ? { v: num(rep.totalVal), bold: true } : "", "");
+      tot.push({ v: num(tt3.totalIn), bold: true }, { v: num(tt3.totalOut), bold: true }, { v: num(tt3.totalLeft), bold: true }, "", "", canCost ? { v: num(tt3.totalVal), bold: true } : "", "");
       out.push(tot);
       var sheets = [{ name: "স্টক রিপোর্ট", rows: out, widths: ranged ? [34, 12, 12, 12, 12, 10, 14, 16, 36] : [34, 12, 12, 12, 10, 14, 16, 36] }];
       if (H.hasBranches(D()) && (S.allowedBranchIds() === null || S.allowedBranchIds().length > 1)) {
         var cs2 = H.combinedStock(D(), { branchScope: S.allowedBranchIds() });
         var out2 = [[{ v: "সব শাখা একসাথে", bold: true }], [], [{ v: "পণ্য", bold: true }, { v: "মোট", bold: true }].concat(cs2.branches.map(function (b) { return { v: b.name, bold: true }; })).concat([{ v: "মূল্য", bold: true }])];
-        cs2.rows.forEach(function (r) { out2.push([r.name, num(r.total)].concat(cs2.branches.map(function (b) { return num(r.branches[b.id] || 0); })).concat([canCost ? num(r.val) : ""])); });
-        out2.push([{ v: "মোট", bold: true }, { v: cs2.rows.reduce(function (a, r) { return a + r.total; }, 0), bold: true }].concat(cs2.branches.map(function (b) { return { v: cs2.rows.reduce(function (a, r) { return a + (r.branches[b.id] || 0); }, 0), bold: true }; })).concat([canCost ? { v: num(cs2.totalVal), bold: true } : ""]));
+        var cs2Rows = H.stockFilterActive(stkFilter()) ? cs2.rows.filter(function (r) { return H.stockFilterMatch({ state: stockStateOf(r.total, r.min), category: r.category || "", brand: r.brand || "" }, stkFilter()); }) : cs2.rows;
+        cs2Rows.forEach(function (r) { out2.push([r.name, num(r.total)].concat(cs2.branches.map(function (b) { return num(r.branches[b.id] || 0); })).concat([canCost ? num(r.val) : ""])); });
+        out2.push([{ v: "মোট" + (H.stockFilterActive(stkFilter()) ? " (ফিল্টারে)" : ""), bold: true }, { v: cs2Rows.reduce(function (a, r) { return a + r.total; }, 0), bold: true }].concat(cs2.branches.map(function (b) { return { v: cs2Rows.reduce(function (a, r) { return a + (r.branches[b.id] || 0); }, 0), bold: true }; })).concat([canCost ? { v: num(H.stockFilterActive(stkFilter()) ? cs2Rows.reduce(function (a, r) { return a + num(r.val); }, 0) : cs2.totalVal), bold: true } : ""]));
         sheets.push({ name: "মিলিত স্টক", rows: out2, widths: [34, 12].concat(cs2.branches.map(function () { return 14; })).concat([16]) });
       }
       return { filename: "stock-report.xlsx", sheets: sheets };
@@ -597,7 +702,7 @@
   screen("stockDetail", function (p) { return p.name || t("stockReport"); }, function (el, params) {
     var det = H.stockDetail(D(), params.name, U.branchId());
     if (!det) { el.innerHTML = '<div class="alert bad">পণ্য পাওয়া যায়নি</div>'; return; }
-    var kindLb = { purchase: "ক্রয়", sale: "বিক্রয়", saleReturn: "বিক্রয় রিটার্ন", purchaseReturn: "ক্রয় রিটার্ন", adjustment: "সমন্বয়", transferIn: "শাখা থেকে এসেছে", transferOut: "শাখায় গেছে" };
+    var kindLb = { purchase: "ক্রয়", opening: "প্রাথমিক স্টক", sale: "বিক্রয়", saleReturn: "বিক্রয় রিটার্ন", purchaseReturn: "ক্রয় রিটার্ন", adjustment: "সমন্বয়", transferIn: "শাখা থেকে এসেছে", transferOut: "শাখায় গেছে" };
     var unit = det.unit ? " " + esc(det.unit) : "";
     var rows = (det.rows || []).map(function (r, i) {
       var clickable = ((r.kind === "purchase" || r.kind === "sale") && r.id) || ((r.kind === "saleReturn" || r.kind === "purchaseReturn") && r.ref);
@@ -619,10 +724,41 @@
         : '<p class="empty">স্টক নেই।</p>') +
       (prodRec && can("stock", 2) ? '<button class="btn ghost block" id="sdSplit" type="button">✂ স্টক তারিখ অনুযায়ী ভাগ করুন</button><p class="small muted">আগের স্টকে মেয়াদের তারিখ বসাতে এখানে ভাগ করুন — যেমন ১০০ পিসের মধ্যে ৪০ পিসের মেয়াদ এক তারিখ, বাকির অন্য তারিখ।</p>' : "") +
       "</div>" : "";
+    /* v1.0.27 (O): ক্রয়দামের ইতিহাস — তালিকা + রেখাচিত্র */
+    var ph = H.purchasePriceHistory(D(), det.name, { scope: U.branchId() });
+    var phChart = "";
+    if (ph.chartPoints.length >= 2) {
+      var pts = ph.chartPoints;
+      var mn = Math.min.apply(null, pts.map(function (p) { return p.rate; }));
+      var mx = Math.max.apply(null, pts.map(function (p) { return p.rate; }));
+      if (mx === mn) { mx = mn + 1; }
+      var W = 320, Hh = 90, pad = 8;
+      var coords = pts.map(function (p, i) {
+        var x = pad + (W - pad * 2) * (pts.length === 1 ? 0.5 : i / (pts.length - 1));
+        var y = Hh - pad - (Hh - pad * 2) * ((p.rate - mn) / (mx - mn));
+        return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, p: p };
+      });
+      phChart = '<svg viewBox="0 0 ' + W + " " + Hh + '" style="width:100%;height:auto;display:block" role="img" aria-label="ক্রয়দামের রেখাচিত্র">' +
+        '<polyline fill="none" stroke="#1d4ed8" stroke-width="2" points="' + coords.map(function (c) { return c.x + "," + c.y; }).join(" ") + '"/>' +
+        coords.map(function (c) { return '<circle cx="' + c.x + '" cy="' + c.y + '" r="3" fill="#f97316"><title>' + esc(c.p.d) + ": " + esc(money(c.p.rate)) + "</title></circle>"; }).join("") +
+        '<text x="' + pad + '" y="12" font-size="9" fill="currentColor">সর্বোচ্চ ' + esc(money(mx === mn + 1 ? mn : mx)) + "</text>" +
+        '<text x="' + pad + '" y="' + (Hh - 2) + '" font-size="9" fill="currentColor">সর্বনিম্ন ' + esc(money(mn)) + "</text></svg>";
+    }
+    var phCard = '<div class="card"><h3>ক্রয়দামের ইতিহাস</h3>' +
+      (ph.entries.length
+        ? '<div class="grid3"><div class="stat"><div class="lb">শেষ ক্রয়দাম</div><div class="vl">' + money(ph.summary.lastRate) + '</div><div class="sub">' + esc(ph.summary.lastDate) + '</div></div>' +
+          '<div class="stat"><div class="lb">সর্বনিম্ন – সর্বোচ্চ</div><div class="vl">' + money(ph.summary.minRate) + " – " + money(ph.summary.maxRate) + '</div></div>' +
+          '<div class="stat"><div class="lb">গড় ক্রয়দাম</div><div class="vl">' + money(ph.summary.avgRate) + '</div><div class="sub">' + fmt(ph.summary.count) + "টি ক্রয়</div></div></div>" +
+          (ph.chartPoints.length >= 2 ? phChart : '<p class="small muted">রেখাচিত্রের জন্য অন্তত ২টি ক্রয় লাগবে — এখন শুধু তালিকা দেখানো হচ্ছে।</p>') +
+          tableHTML([{ t: t("date") }, { t: "সরবরাহকারী" }, { t: "পরিমাণ", num: true }, { t: "দাম", num: true }],
+            ph.entries.map(function (e) {
+              return "<tr><td>" + esc(e.d) + "</td><td>" + esc(e.supplier || "—") + (e.no ? ' <span class="small muted">(' + esc(e.no) + ")</span>" : "") + '</td><td class="num">' + fmt(e.qty) + (e.receivedQty !== e.qty ? ' <span class="small muted">(পেয়েছি ' + fmt(e.receivedQty) + ")</span>" : "") + '</td><td class="num">' + money(e.rate) + "</td></tr>";
+            }))
+        : '<p class="empty">এই পণ্যের কোনো ক্রয় পাওয়া যায়নি।</p>') + "</div>";
     el.innerHTML =
       '<div class="grid3"><div class="stat"><div class="lb">মোট এসেছে</div><div class="vl">' + fmt(det.totalIn) + unit + '</div></div>' +
       '<div class="stat"><div class="lb">মোট গেছে</div><div class="vl">' + fmt(det.totalOut) + unit + '</div></div>' +
-      '<div class="stat accent"><div class="lb">বর্তমান স্টক</div><div class="vl">' + fmt(det.left) + unit + "</div></div></div>" + batchCard +
+      '<div class="stat accent"><div class="lb">বর্তমান স্টক</div><div class="vl">' + fmt(det.left) + unit + "</div></div></div>" + phCard + batchCard +
       '<div class="card"><h3><span class="cell-flex">' + U.prodThumbHTML(det.name, "thumb-sm") + "<span>স্টক বিবরণ: " + esc(det.name) + stockBadgeHTML(det.left, prodRec ? prodRec.min : 0) + '</span></span></h3><p class="small muted">প্রতিটা সারিতে তারিখ, ইনভয়েজ নম্বর ও পক্ষসহ পণ্য কিভাবে এসেছে-গেছে। ক্রয়/বিক্রয়ের সারিতে চাপ দিলে ইনভয়েজ খুলবে।</p>' +
       (rows.length ? tableHTML(
         [{ t: t("date") }, { t: "ধরন" }, { t: "ইনভয়েজ / পক্ষ" }, { t: "এসেছে", num: true }, { t: "গেছে", num: true }, { t: "একক দাম", num: true }, { t: "স্টক (জের)", num: true }],
@@ -718,7 +854,7 @@
       /* v1.0.26: সীমাবদ্ধ সদস্য শুধু নিজের শাখার সমন্বয় দেখবেন */
       var list = (D().a || []).filter(function (a) { return S.canBranch(H.branchOf(a)); }).slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); });
       $("#aList", el).innerHTML = list.length ? list.map(function (a) {
-        return '<div class="list-item"><div class="grow"><div class="t1">' + esc(a.i) + " — " + fmt(a.q) + '</div><div class="t2">' + esc(a.d) + " • " + esc(a.n || "") + (H.hasBranches(D()) ? ' <span class="badge">' + esc(H.branchName(D(), H.branchOf(a))) + "</span>" : "") + "</div></div>" +
+        return '<div class="list-item"><div class="grow"><div class="t1">' + esc(a.i) + " — " + (a.open ? "+" : "") + fmt(a.q) + (a.open ? ' <span class="badge ok">প্রাথমিক স্টক</span>' : "") + '</div><div class="t2">' + esc(a.d) + " • " + esc(a.n || "") + (a.open && num(a.u) ? " • ক্রয়মূল্য " + money(a.u) : "") + (H.hasBranches(D()) ? ' <span class="badge">' + esc(H.branchName(D(), H.branchOf(a))) + "</span>" : "") + "</div></div>" +
           (canW && (flag("edit") || isOwner()) ? '<button type="button" class="btn ghost sm" data-aedit="' + a.id + '">' + t("edit") + "</button>" : "") +
           (canW && (flag("del") || isOwner()) ? delBtn("a", a.id) : "") + "</div>";
       }).join("") : '<p class="empty">' + t("noData") + "</p>";
@@ -732,7 +868,7 @@
           var aBr = $("#aBr", el);
           if (aBr) { aBr.value = H.branchOf(a); $("#aI", el).innerHTML = prodOptions(aBr.value); }
           $("#aI", el).value = a.i;
-          $("#aSave", el).textContent = "সমন্বয় হালনাগাদ";
+          $("#aSave", el).textContent = a.open ? "প্রাথমিক স্টক হালনাগাদ" : "সমন্বয় হালনাগাদ";
           $("#aSave", el).onclick = function () {
             var input = { d: val(el, "#aD"), i: val(el, "#aI"), q: numVal(el, "#aQ"), n: val(el, "#aN"), branchId: U.branchVal(el, "#aBr", H.branchOf(a)) };
             confirmFuture(input.d).then(function (fok) {
@@ -1480,7 +1616,42 @@
         '<button class="btn ghost sm" id="lPdf" type="button">⬇ ' + t("pdf") + "</button>" +
         '<button class="btn ghost sm" id="lXlsx" type="button">⬇ Excel</button>' +
         (led.ph ? '<button class="btn ghost sm" id="lCall" type="button">📞 কল</button>' : "") + "</div></div>";
+      /* v1.0.27 (Phase 2, G/I): সরবরাহকারীর পাতায় বিলের ছবি ও বাকি ঘাটতি-দাবি */
+      if (kind === "p") {
+        var claims = H.pendingShortageClaims(D(), led.name);
+        if (claims.length) {
+          html += '<div class="card"><h3>ঘাটতির দাবি বাকি</h3>' + claims.map(function (c) {
+            return '<div class="line"><span><b>' + esc(c.no) + "</b> • " + esc(c.d) + " — " + esc(c.claimNote) + '</span>' +
+              (can("purchase", 2) ? '<button type="button" class="btn ghost sm" data-claim="' + esc(c.id) + '">দাবি মিটেছে</button>' : "") + "</div>";
+          }).join("") + "</div>";
+        }
+        var bills = H.supplierBillPhotos(D(), led.name);
+        if (bills.length) {
+          html += '<div class="card"><h3>বিলের ছবি</h3>' + bills.map(function (b, bi) {
+            var isData = String(b.billPhoto).indexOf("data:") === 0;
+            return '<div class="line"><span>' + (isData ? '<img class="thumb" style="width:56px;height:56px;vertical-align:middle" src="' + esc(b.billPhoto) + '" alt=""> ' : "") +
+              "<b>" + esc(b.no) + "</b> • " + esc(b.d) + " • " + money(b.total) + '</span>' +
+              (isData ? '<button type="button" class="btn ghost sm" data-billphoto="' + bi + '">ছবি দেখুন</button>' : '<span class="small muted">ছবি আসেনি</span>') + "</div>";
+          }).join("") + "</div>";
+        }
+      }
       $("#lBody", el).innerHTML = html;
+      if (kind === "p") {
+        $all("[data-claim]", el).forEach(function (b) {
+          b.onclick = function () {
+            S.setClaimSettled(b.getAttribute("data-claim"), true).then(function (res) {
+              if (showResult(res, "দাবি মিটেছে ✔")) showLedger(led.name);
+            });
+          };
+        });
+        $all("[data-billphoto]", el).forEach(function (b) {
+          b.onclick = function () {
+            var bills2 = H.supplierBillPhotos(D(), led.name);
+            var bb = bills2[num(b.getAttribute("data-billphoto"))];
+            if (bb) U.openPhotoViewer(bb.billPhoto, "বিলের ছবি — " + bb.no);
+          };
+        });
+      }
       $all("[data-ledrow]", el).forEach(function (tr) {
         tr.onclick = function () {
           var r = (led.rows || [])[num(tr.getAttribute("data-ledrow"))];
@@ -1849,6 +2020,14 @@
   /* ================= দোকানের তথ্য ================= */
   screen("shopInfo", "shopInfo", function (el) {
     var shop = H.shopInfo(D());
+    /* v1.0.27 (F-13): দোকানের তথ্য বদলানো মালিকের কাজ — কর্মী শুধু
+     * দেখবেন, NID ঘর কর্মীর পর্দায় আসবে না। */
+    if (!isOwner()) {
+      el.innerHTML = '<div class="card"><h3>' + t("shopInfo") + "</h3>" +
+        kv("ব্যবসার নাম", esc(shop.name || "")) + kv(t("mobile"), esc(shop.ph || "")) + kv(t("address"), esc(shop.addr || "")) +
+        '<p class="small muted">দোকানের তথ্য বদলাতে মালিকের অনুমতি লাগবে।</p></div>';
+      return;
+    }
     var devUser = "";
     try { devUser = localStorage.getItem("hisab-user") || ""; } catch (e) {}
     el.innerHTML = '<div class="card"><h3>' + t("shopInfo") + "</h3>" +
@@ -1907,9 +2086,11 @@
       "<p>একটি বাটনেই সব ডাটা (ক্রয়, বিক্রয়, খরচ, টাকার লেনদেন) একসাথে ব্যাকআপ হয়।</p>" +
       (lastBk ? "<p>শেষ ব্যাকআপ: " + esc(lastBk) + "</p>" : "") +
       '<p id="bkStatus" class="small">' + (S.MULTI ? "☁ ক্লাউড সিঙ্ক চালু আছে" : "⚠ শুধু এই ফোনে সেভ হচ্ছে — নিয়মিত ব্যাকআপ নিন") + "</p>" +
-      '<div class="acts"><button class="btn" id="bkDown" type="button">ব্যাকআপ ফাইল নামান</button>' +
-      '<button class="btn ghost" id="bkShare" type="button">ব্যাকআপ শেয়ার</button>' +
-      '<button class="btn ghost" id="bkUp" type="button">ব্যাকআপ থেকে ফেরত আনুন</button></div>' +
+      (isOwner()
+        ? '<div class="acts"><button class="btn" id="bkDown" type="button">ব্যাকআপ ফাইল নামান</button>' +
+          '<button class="btn ghost" id="bkShare" type="button">ব্যাকআপ শেয়ার</button>' +
+          '<button class="btn ghost" id="bkUp" type="button">ব্যাকআপ থেকে ফেরত আনুন</button></div>'
+        : '<p class="small muted">ব্যাকআপ নামানো/শেয়ার/ফেরত আনা শুধু মালিক করতে পারেন।</p>') +
       '<input type="file" id="bkFile" accept=".json,application/json" class="hide"></div>' +
       '<div class="card"><h3>☁ ক্লাউড সিঙ্ক (একাধিক ফোন/কম্পিউটার)</h3>' +
       (S.MULTI
@@ -1928,17 +2109,22 @@
       '<div id="snapList">' + snapListHtml() + "</div>" +
       '<div class="acts"><button class="btn ghost sm" id="snapNow" type="button">এখন স্ন্যাপশট নিন</button></div></div>' +
       '<div class="card"><h3>অফলাইন মোড</h3><p class="small">ইন্টারনেট না থাকলেও অ্যাপ চলবে — ডাটা ফোনে সেভ হবে, সংযোগ ফিরলে ক্লাউডে উঠবে (ক্লাউড চালু থাকলে)।</p></div>';
-    $("#bkDown", el).onclick = function () {
+    var bkDownBtn = $("#bkDown", el);
+    if (bkDownBtn) bkDownBtn.onclick = function () {
       var name = "hisab-backup-" + U.today() + ".json";
       N.saveFile(name, S.exportBackup(), "application/json").then(function (r) {
         toast(r.ok ? "ব্যাকআপ সেভ হয়েছে: " + r.name : "ব্যাকআপ সেভ হয়নি", !r.ok);
         if (U.markBackupDone) U.markBackupDone(); else { try { localStorage.setItem("hisab-lastbk", new Date().toLocaleString("bn-BD")); } catch (e) {} }
       });
     };
-    $("#bkShare", el).onclick = function () {
-      N.shareFile("hisab-backup-" + U.today() + ".json", S.exportBackup(), "application/json", "Confidence Hisab ব্যাকআপ", "");
+    var bkShareBtn = $("#bkShare", el);
+    if (bkShareBtn) bkShareBtn.onclick = function () {
+      var data = S.exportBackup();
+      if (data == null) { toast("ব্যাকআপ শুধু মালিক নিতে পারেন", true); return; }
+      N.shareFile("hisab-backup-" + U.today() + ".json", data, "application/json", "Confidence Hisab ব্যাকআপ", "");
     };
-    $("#bkUp", el).onclick = function () { $("#bkFile", el).click(); };
+    var bkUpBtn = $("#bkUp", el);
+    if (bkUpBtn) bkUpBtn.onclick = function () { $("#bkFile", el).click(); };
     var snapNow = $("#snapNow", el);
     if (snapNow) snapNow.onclick = function () {
       var id = S.takeSnapshot ? S.takeSnapshot("manual") : null;
@@ -1995,9 +2181,16 @@
     var rules = $("#bkRules", el);
     if (rules) rules.onclick = function () {
       var uid = (S.ME && S.ME.uid) || "";
+      var meProf = S.myProfile ? S.myProfile() : null;
       var txt = "";
       try { txt = S.rulesText(uid); } catch (e) {}
-      U.openModal("<h3>Firestore নিরাপত্তা নিয়ম</h3>" + '<code class="rules">' + esc(txt) + "</code>" +
+      /* v1.0.27 (F-10): এই নিয়মে কে মালিক হচ্ছেন তা বড় করে দেখানো —
+       * অন্যের অ্যাকাউন্ট থেকে কপি করা নিয়ম প্রকাশ করলে দখল বদলে যাবে। */
+      U.openModal("<h3>Firestore নিরাপত্তা নিয়ম</h3>" +
+        '<div class="alert"><b>⚠ এই নিয়মে মালিক হবেন: ' + esc(meProf ? (meProf.name || "") : "") + (meProf && meProf.email ? " (" + esc(meProf.email) + ")" : "") + "</b><br>uid: " + esc(uid) +
+        "<br>শুধু মালিকের নিজের লগইন করা অ্যাকাউন্ট থেকে কপি করে Firebase Console-এ বসান। অন্য কারো পাঠানো বা অন্য অ্যাকাউন্টের কপি বসাবেন না — তাহলে ওই ব্যক্তি মালিক হয়ে যাবেন।</div>" +
+        ((S.ME && S.ME.code) ? '<div class="alert bad">⚠ এই অ্যাকাউন্টটি কর্মী-তৈরি (কোড আছে) — এই কপি প্রকাশ করবেন না। মালিকের নিজের অ্যাকাউন্ট থেকে কপি নিন।</div>' : "") +
+        '<code class="rules">' + esc(txt) + "</code>" +
         '<div class="acts"><button class="btn ghost" id="rlCopy" type="button">কপি</button><button class="btn" id="rlClose" type="button">' + t("close") + "</button></div>",
         function (m) {
           $("#rlClose", m).onclick = U.closeModal;
@@ -2187,7 +2380,7 @@
       var dev = side === "l" ? c.ldev : c.cdev;
       var ts = side === "l" ? c.lt : c.ct;
       var isProv = c.prov === side;
-      var photo = v.photo ? '<img src="' + v.photo + '" alt="" style="max-width:120px;max-height:120px;border-radius:8px;display:block;margin:6px 0">' : "";
+      var photo = v.photo ? '<img src="' + esc(v.photo) + '" alt="" style="max-width:120px;max-height:120px;border-radius:8px;display:block;margin:6px 0">' : "";
       return '<button type="button" class="btn block" data-choice="' + esc(c.cid) + '" data-side="' + side + '" style="text-align:left;margin-top:8px">' +
         '<div class="t1">' + esc(v.text) + (isProv ? ' <span class="muted">(আপাতত এটা আছে)</span>' : "") + "</div>" + photo +
         '<div class="t2 muted">' + esc(dev) + (ts ? " • " + esc(when(ts)) : "") + "</div>" +

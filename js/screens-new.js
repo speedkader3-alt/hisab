@@ -590,7 +590,9 @@
         '<label>' + t("note") + '<input id="scN"></label></div>' +
         '<div id="scLines"></div>' +
         '<div class="acts"><button class="btn ghost sm" id="scAll" type="button">সব পণ্য আনুন</button>' +
-        '<button class="btn ghost sm" id="scAdd" type="button">＋ পণ্য যোগ</button></div>' +
+        '<button class="btn ghost sm" id="scAdd" type="button">＋ পণ্য যোগ</button>' +
+        '<button class="btn ghost sm" id="scScanCount" type="button">📷 স্ক্যান করে গণনা</button></div>' +
+        '<div id="scUnknown"></div>' +
         '<div class="sumbox" id="scSum"></div>' +
         '<button class="btn block" id="scSave" type="button">গণনা সংরক্ষণ (খসড়া)</button></div>' : "") +
       '<div class="card"><h3>আগের গণনা</h3><div id="scList">' +
@@ -641,6 +643,73 @@
       };
       var scBrSel = $("#scBr", el);
       if (scBrSel) scBrSel.addEventListener("change", drawLines);
+      /* v1.0.27 (M): স্ক্যান করে গণনা — ক্যামেরা খোলা থাকে, প্রতি স্ক্যানে +১;
+       * শেষ করলে গণনা আগের খসড়া/প্রয়োগের পথেই যায় (পার্থক্য দেখে প্রয়োগ)। */
+      var sccBtn = $("#scScanCount", el);
+      if (sccBtn) sccBtn.onclick = function () {
+        var state = H.scanCountInit();
+        var stopScan = null;
+        U.openModal("<h3>📷 স্ক্যান করে গণনা</h3>" +
+          '<div class="cam-wrap"><video id="sccVideo" playsinline muted></video><div class="scan-frame" aria-hidden="true"></div></div>' +
+          '<p class="small scan-guide">বারকোড ফ্রেমের ভেতরে সোজা করে ধরুন — প্রতি স্ক্যানে ১ করে যোগ হবে</p>' +
+          '<p class="small muted" id="sccHint">ক্যামেরা চালু হচ্ছে…</p>' +
+          '<div class="switch-row"><div class="grow">একই কোড বারবার গুনুন <span class="small muted">(বন্ধ থাকলে একই কোড ১.৫ সেকেন্ডের মধ্যে আবার গোনা হবে না)</span></div><label class="switch"><input type="checkbox" id="sccRepeat"><span class="tr"></span></label></div>' +
+          '<div class="row"><label style="flex:2 1 160px">বারকোড লিখে গুনুন (ক্যামেরা না থাকলে)<input id="sccManual" inputmode="numeric" autocomplete="off"></label>' +
+          '<label>&nbsp;<button type="button" class="btn ghost sm" id="sccManualGo">গুনুন</button></label></div>' +
+          '<div id="sccList"></div><div id="sccUnknown"></div>' +
+          '<div class="acts"><button class="btn ghost" id="sccCancel" type="button">বাতিল</button><button class="btn accent" id="sccFinish" type="button">শেষ করুন — গণনায় বসান</button></div>',
+          function (m) {
+            var hint = $("#sccHint", m);
+            function feed(code) {
+              var p = H.findProductByBarcode(D(), code);
+              var res = H.scanCountReduce(state, { type: "scan", code: code, productName: p ? p.n : null, at: Date.now() });
+              state = res.state;
+              if (res.action === "added") { U.scanFeedback(true); if (hint) hint.textContent = "✔ " + res.name + " — গোনা হয়েছে " + fmt(res.qty) + "টি"; }
+              else if (res.action === "ignored-duplicate") { if (hint) hint.textContent = "একই কোড — ১.৫ সেকেন্ডের মধ্যে আবার গোনা হয়নি (বারবার গুনতে উপরের সুইচ চালু করুন)"; }
+              else if (res.action === "unknown") { U.scanFeedback(false); if (hint) hint.textContent = "⚠ এই বারকোডের পণ্য নেই: " + code + " — তালিকায় রাখা হলো, পরে পণ্য যোগ করা যাবে"; }
+              drawScc();
+            }
+            function drawScc() {
+              var box = $("#sccList", m);
+              var ls = H.scanCountLines(state);
+              box.innerHTML = ls.length ? '<div class="card"><h3>গোনা হচ্ছে (' + fmt(ls.length) + "টি পণ্য)</h3>" + ls.map(function (l) {
+                return '<div class="list-item"><div class="grow"><div class="t1">' + esc(l.i) + '</div><div class="t2">গোনা: <b>' + fmt(l.actual) + "</b></div></div>" +
+                  '<button type="button" class="btn ghost sm" data-scc-minus="' + esc(l.i) + '">−</button>' +
+                  '<button type="button" class="btn ghost sm" data-scc-plus="' + esc(l.i) + '">＋</button>' +
+                  '<button type="button" class="btn ghost sm" data-scc-rm="' + esc(l.i) + '">✕</button></div>';
+              }).join("") + "</div>" : '<p class="small muted">এখনো কিছু গোনা হয়নি।</p>';
+              $all("[data-scc-plus]", box).forEach(function (b) { b.onclick = function () { state = H.scanCountReduce(state, { type: "adjust", name: b.getAttribute("data-scc-plus"), delta: 1 }).state; drawScc(); }; });
+              $all("[data-scc-minus]", box).forEach(function (b) { b.onclick = function () { state = H.scanCountReduce(state, { type: "adjust", name: b.getAttribute("data-scc-minus"), delta: -1 }).state; drawScc(); }; });
+              $all("[data-scc-rm]", box).forEach(function (b) { b.onclick = function () { state = H.scanCountReduce(state, { type: "remove", name: b.getAttribute("data-scc-rm") }).state; drawScc(); }; });
+              var ub = $("#sccUnknown", m);
+              ub.innerHTML = state.unknown.length ? '<div class="alert">⚠ চেনা যায়নি এমন বারকোড (' + fmt(state.unknown.length) + "টি): " + state.unknown.map(esc).join(", ") + " — গণনা শেষে এগুলো দেখানো হবে, পরে পণ্য যোগ করে আবার গুনতে পারবেন।</div>" : "";
+            }
+            drawScc();
+            var rep = $("#sccRepeat", m);
+            rep.onchange = function () { state = H.scanCountReduce(state, { type: "guard", on: !rep.checked }).state; };
+            var manGo = $("#sccManualGo", m);
+            function manualFeed() { var v = val(m, "#sccManual").trim(); if (v) { feed(v); $("#sccManual", m).value = ""; } }
+            manGo.onclick = manualFeed;
+            $("#sccManual", m).addEventListener("keydown", function (e) { if (e.key === "Enter") manualFeed(); });
+            stopScan = U.startContinuousScan($("#sccVideo", m), hint, feed);
+            if (!stopScan && hint) hint.textContent = "এই ডিভাইসে ক্যামেরা স্ক্যান চালু নেই (PC-তে ক্যামেরা স্ক্যান হয় না) — বারকোড নম্বর লিখে গুনুন, বা ফোনের অ্যাপে স্ক্যান করুন। হাতে গণনাও আগের মতোই আছে।";
+            function closeScc() { if (stopScan) stopScan(); U.closeModal(); }
+            $("#sccCancel", m).onclick = closeScc;
+            $("#sccFinish", m).onclick = function () {
+              var ls = H.scanCountLines(state);
+              var unknown = state.unknown.slice();
+              closeScc();
+              if (!ls.length) { toast("কিছু গোনা হয়নি — গণনা বসানো হয়নি", true); return; }
+              lines = ls.map(function (l) { return { i: l.i, actual: l.actual }; });
+              drawLines();
+              var ub2 = $("#scUnknown", el);
+              if (ub2) ub2.innerHTML = unknown.length ? '<div class="alert">⚠ স্ক্যানে চেনা যায়নি (' + fmt(unknown.length) + "টি বারকোড): " + unknown.map(esc).join(", ") + ' — এই পণ্যগুলো গণনায় আসেনি। <button type="button" class="btn ghost sm" id="scAddProd">পণ্য যোগ করতে যান</button></div>' : "";
+              var ap = $("#scAddProd", el);
+              if (ap) ap.onclick = function () { go("products", {}); };
+              toast("স্ক্যানের গণনা বসেছে ✔ — পার্থক্য দেখে খসড়া সংরক্ষণ করুন");
+            };
+          });
+      };
       $("#scSave", el).onclick = function () {
         confirmFuture(val(el, "#scD")).then(function (fok) {
           if (!fok) return;
@@ -1527,7 +1596,8 @@
         return '<div class="switch-row"><div class="grow">' + esc(a[1]) + '</div><select data-perm="' + a[0] + '" style="width:auto;min-height:40px">' +
           '<option value="0"' + (lv === 0 ? " selected" : "") + '>দেখবে না</option><option value="1"' + (lv === 1 ? " selected" : "") + '>শুধু দেখবে</option><option value="2"' + (lv === 2 ? " selected" : "") + ">দেখবে + লিখবে</option></select></div>";
       }).join("") + H.FLAGS.map(function (fl) {
-        return '<div class="switch-row"><div class="grow">' + esc(fl[1]) + '</div><label class="switch"><input type="checkbox" data-flag="' + fl[0] + '"' + (f && f[fl[0]] ? " checked" : "") + '><span class="tr"></span></label></div>';
+        var warn = fl[0] === "cfg" ? '<div class="small warn-t">⚠ cfg মানে সেটিংসের প্রায় মালিক-ক্ষমতা: ফিচার, মাস-লক, সংস্করণ-গেট ও ওয়েবসাইট সেটিংস বদলাতে পারবেন। বিশ্বস্ত ব্যক্তিকেই দিন।</div>' : "";
+        return '<div class="switch-row"><div class="grow">' + esc(fl[1]) + warn + '</div><label class="switch"><input type="checkbox" data-flag="' + fl[0] + '"' + (f && f[fl[0]] ? " checked" : "") + '><span class="tr"></span></label></div>';
       }).join("");
     }
     function readPerms(box) {
@@ -1600,6 +1670,8 @@
         brLine = '<div class="t2">শাখা: ' + (mBr.length ? esc(mBr.map(function (id) { return H.branchName(D(), id); }).join(", ")) : "সব শাখা") + "</div>";
       }
       var desigLine = '<div class="t2">' + t("designation") + ": " + esc(S.designationOf ? S.designationOf(m) : H.roleLabel(D(), m.role)) + "</div>";
+      if (m.role === "owner" && m.uid !== S.ME_UID) desigLine += '<div class="t2"><span class="badge warn">⚠ মালিকের সমান ক্ষমতা</span></div>';
+      if (m.mustChangePw) desigLine += '<div class="t2"><span class="badge warn">প্রথম লগইনে পাসওয়ার্ড বদল বাকি</span></div>';
       return '<div class="list-item" data-member="' + esc(m.uid) + '"><div class="grow"><div class="t1">' + esc(m.name) + " — " + esc(H.roleLabel(D(), m.role)) + '</div><div class="t2">' + esc(m.email || "") + (m.code ? " • কোড " + esc(m.code) : "") + (m.discountLimit != null ? " • ছাড়ের সীমা " + fmt(m.discountLimit) + "%" : "") + "</div>" + desigLine + brLine + linkLine + actions + '</div><span class="badge ' + (m.enabled ? "ok" : "bad") + '">' + (m.enabled ? "চালু" : "বন্ধ") + "</span></div>";
     }
     function drawUsers() {
@@ -1629,7 +1701,7 @@
       box.innerHTML =
         '<label>কর্মচারী বাছুন (বেতন তালিকা থেকে)<select id="uEmp">' + empOptions(free[0].id) + "</select></label>" +
         '<label>নাম<input id="uN"></label><label>' + t("email") + ' (লগইন)<input id="uE" type="email"></label>' +
-        '<label>' + t("password") + ' (কমপক্ষে ৬ অক্ষর)<input id="uP" type="password"></label>' +
+        '<label>' + t("password") + ' (কমপক্ষে ৮ অক্ষর; কর্মী প্রথম লগইনেই বদলাবেন)<input id="uP" type="password"></label>' +
         '<label>রোল<select id="uPreset">' + H.allRoles(D()).filter(function (r) { return r.id !== "owner"; }).map(function (r) { return '<option value="' + esc(r.id) + '">' + esc(r.name) + "</option>"; }).join("") + "</select></label>" +
         '<label>' + t("designation") + ' (প্রোফাইলে দেখাবে)<input id="uDesig" placeholder="যেমন: ম্যানেজার / বিক্রয়কর্মী"></label>' +
         '<div id="uPerms"></div>' +
@@ -1658,18 +1730,25 @@
         var allBox = brBox.querySelector("[data-brall]");
         var brSel = readBranchPicker(brBox);
         if (allBox && !allBox.checked && !brSel.length) { toast("কমপক্ষে একটি শাখা বাছুন, অথবা সব শাখা চালু করুন", true); return; }
-        S.createStaffUser({
-          employeeId: val(el, "#uEmp"),
-          name: val(el, "#uN"), email: val(el, "#uE"), pw: val(el, "#uP"),
-          role: val(el, "#uPreset") || "staff", p: pf.p, f: pf.f, branches: brSel, designation: val(el, "#uDesig"),
-          discountLimit: val(el, "#uDisc") === "" ? null : numVal(el, "#uDisc")
-        }).then(function (res) {
-          if (res.ok) {
-            toast("ব্যবহারকারী তৈরি হয়েছে ✔");
-            var pw = $("#uP", el); if (pw) pw.value = "";
-            drawUsers(); drawCreateBox();
-          } else toast(res.error || t("failed"), true);
-        });
+        var doCreate = function (confirmWeak) {
+          S.createStaffUser({
+            employeeId: val(el, "#uEmp"),
+            name: val(el, "#uN"), email: val(el, "#uE"), pw: val(el, "#uP"), confirmWeak: !!confirmWeak,
+            role: val(el, "#uPreset") || "staff", p: pf.p, f: pf.f, branches: brSel, designation: val(el, "#uDesig"),
+            discountLimit: val(el, "#uDisc") === "" ? null : numVal(el, "#uDisc")
+          }).then(function (res) {
+            if (res.ok) {
+              toast("ব্যবহারকারী তৈরি হয়েছে ✔ প্রথম লগইনে পাসওয়ার্ড বদলাতে হবে।");
+              var pw = $("#uP", el); if (pw) pw.value = "";
+              drawUsers(); drawCreateBox();
+            } else if (res.needsConfirm) {
+              U.confirmDlg(res.error + "\nতবুও এই পাসওয়ার্ড দেবেন?").then(function (ok2) { if (ok2) doCreate(true); });
+            } else toast(res.error || t("failed"), true);
+          });
+        };
+        if (pf.f && pf.f.cfg) {
+          U.confirmDlg("⚠ এই ব্যবহারকারীকে cfg (সেটিংসের প্রায় মালিক-ক্ষমতা) দেওয়া হচ্ছে। তিনি ফিচার, মাস-লক ও সংস্করণ-গেট বদলাতে পারবেন। নিশ্চিত?").then(function (ok3) { if (ok3) doCreate(false); });
+        } else doCreate(false);
       };
     }
     function openMember(m) {
@@ -1691,8 +1770,10 @@
           }).join("") + '</select></label><div id="mPerms">' + permEditor(m.p || {}, m.f || {}, "m") + "</div>" +
           '<label>ছাড়ের সীমা (%) — খালি রাখলে সীমা নেই<input type="number" id="mDisc" min="0" max="100" step="any" value="' + esc(m.discountLimit != null ? m.discountLimit : "") + '"></label>' +
           '<div id="mBranches">' + branchPickerHTML(m.branches || []) + "</div>") +
+        (isOwnerMember && !isSelf ? '<div class="alert">⚠ এই ব্যক্তি মালিকের সমান ক্ষমতা পেয়েছেন — ব্যবহারকারী বানানো/বন্ধ করা, সব সেটিংস ও সব হিসাব বদলাতে পারেন।</div>' : "") +
         '<div class="acts">' +
         '<button class="btn" id="mSave" type="button">' + (isOwnerMember ? t("save") : "অধিকার সংরক্ষণ") + "</button>" +
+        (!isOwnerMember ? '<button class="btn ghost" id="mMustPw" type="button">পরের লগইনে পাসওয়ার্ড বদলাতে বলুন</button>' : "") +
         (isSelf ? '<span class="small muted">নিজের অ্যাক্সেস বন্ধ করা যাবে না।</span>' : '<button class="btn ' + (m.enabled ? "danger" : "") + '" id="mToggle" type="button">' + (m.enabled ? "বন্ধ করুন" : "চালু করুন") + "</button>") +
         '<button class="btn ghost" id="mClose" type="button">' + t("close") + "</button></div>",
         function (mm) {
@@ -1703,6 +1784,16 @@
             var preset = H.rolePresetOf(D(), mRole.value) || { p: {}, f: {} };
             $("#mPerms", mm).innerHTML = permEditor(preset.p, preset.f, "m");
           });
+          var mpw = $("#mMustPw", mm);
+          if (mpw) mpw.onclick = function () {
+            U.confirmDlg(m.name + " পরের লগইনে পাসওয়ার্ড বদলাতে বাধ্য থাকবেন। চলবে?").then(function (ok) {
+              if (!ok) return;
+              S.setMustChangePw(m.uid, true).then(function (r) {
+                if (r.ok) { toast("নির্দেশ দেওয়া হয়েছে ✔"); U.closeModal(); drawUsers(); }
+                else toast(r.error || t("failed"), true);
+              });
+            });
+          };
           $("#mSave", mm).onclick = function () {
             var patch = { name: val(mm, "#mName"), designation: val(mm, "#mDesig") };
             if (!isOwnerMember) {
@@ -1716,9 +1807,14 @@
                 patch.branches = brSel2;
               }
             }
-            S.updateMember(m.uid, patch).then(function (res) {
-              if (res.ok) { U.closeModal(); toast(t("saved")); drawUsers(); } else toast(res.error || t("failed"), true);
-            });
+            var doSave = function () {
+              S.updateMember(m.uid, patch).then(function (res) {
+                if (res.ok) { U.closeModal(); toast(t("saved")); drawUsers(); } else toast(res.error || t("failed"), true);
+              });
+            };
+            if (patch.f && patch.f.cfg && !(m.f && m.f.cfg)) {
+              U.confirmDlg("⚠ এই ব্যবহারকারীকে cfg (সেটিংসের প্রায় মালিক-ক্ষমতা) দেওয়া হচ্ছে। তিনি ফিচার, মাস-লক ও সংস্করণ-গেট বদলাতে পারবেন। নিশ্চিত?").then(function (ok) { if (ok) doSave(); });
+            } else doSave();
           };
           var tg = $("#mToggle", mm);
           if (tg) tg.onclick = function () {
@@ -1817,9 +1913,15 @@
             var name = val(mm, "#rName").trim();
             if (!name) { toast("রোলের নাম দিন", true); return; }
             var pf = readPerms(mm);
-            S.saveCustomRole({ id: cur ? cur.id : undefined, name: name, p: pf.p, f: pf.f }).then(function (res) {
+            var doRole = function () { return S.saveCustomRole({ id: cur ? cur.id : undefined, name: name, p: pf.p, f: pf.f }); };
+            (pf.f && pf.f.cfg && !(base.f && base.f.cfg)
+              ? U.confirmDlg("⚠ এই রোলে cfg (সেটিংসের প্রায় মালিক-ক্ষমতা) আছে — এই রোলের সবাই ফিচার, মাস-লক ও সংস্করণ-গেট বদলাতে পারবেন। নিশ্চিত?")
+              : Promise.resolve(true)).then(function (ok) {
+              if (!ok) return;
+              doRole().then(function (res) {
               if (res.ok) { U.closeModal(); toast("রোল সংরক্ষিত হয়েছে ✔"); drawRoles(); drawCreateBox(); }
               else toast((res.errors || []).map(function (x) { return x.msg; }).join(" ") || t("failed"), true);
+              });
             });
           };
         });

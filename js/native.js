@@ -255,6 +255,71 @@
   function pickImage(useCamera) {
     return pickImage2(useCamera).then(function (r) { return r && r.ok ? r.dataUrl : null; });
   }
+  /* v1.0.27 (Phase 2, E/J): স্ক্যানের জন্য বড় ছবি (≤1600px) — OCR-এ
+   * ছোট ছবিতে লেখা পড়া যায় না; এই ছবিটাই বিলের ছবি হিসেবে থাকে। */
+  function pickImageForScan(useCamera) {
+    return new Promise(function (resolve) {
+      try {
+        var inp = document.createElement("input");
+        inp.type = "file"; inp.accept = "image/*";
+        if (useCamera) inp.setAttribute("capture", "environment");
+        inp.onchange = function () {
+          var f = inp.files && inp.files[0];
+          if (!f) { resolve({ ok: false, cancelled: true }); return; }
+          var r = new FileReader();
+          r.onload = function () {
+            downscaleImage(String(r.result || ""), 1600, 0.85).then(function (big) {
+              resolve({ ok: true, dataUrl: big });
+            }).catch(function () { resolve({ ok: false, error: "ছবি পড়া যায়নি — অন্য ছবি বাছুন।" }); });
+          };
+          r.onerror = function () { resolve({ ok: false, error: "ছবি পড়া যায়নি — অন্য ছবি বাছুন।" }); };
+          r.readAsDataURL(f);
+        };
+        inp.click();
+      } catch (e) { resolve({ ok: false, error: "ছবি বাছা যায়নি।" }); }
+    });
+  }
+  /* ---------- OCR (ML Kit, অফলাইন) ---------- */
+  function ocrAvailable() {
+    if (!isNative()) return Promise.resolve(false);
+    var O = plugin("HisabOcr");
+    if (!O || typeof O.isAvailable !== "function") return Promise.resolve(false);
+    return O.isAvailable().then(function (r) { return !!(r && r.available); }).catch(function () { return false; });
+  }
+  function recognizeText(dataUrl) {
+    var O = plugin("HisabOcr");
+    if (!O || typeof O.recognizeText !== "function") return Promise.reject(new Error("OCR_NOT_AVAILABLE"));
+    return O.recognizeText({ image: String(dataUrl || "") }).then(function (r) {
+      return { text: (r && r.text) || "", blocks: (r && r.blocks) || [] };
+    });
+  }
+  /* ---------- ভয়েস এন্ট্রি (SpeechRecognizer, bn-BD) ---------- */
+  function speechAvailable() {
+    if (!isNative()) return Promise.resolve(false);
+    var SP = plugin("HisabSpeech");
+    if (!SP || typeof SP.isAvailable !== "function") return Promise.resolve(false);
+    return SP.isAvailable().then(function (r) { return !!(r && r.available); }).catch(function () { return false; });
+  }
+  /* onPartial(text) — মাঝপথের পাঠ্য; ফেরত Promise<{text}> বা কোডসহ reject */
+  function speechListen(lang, onPartial) {
+    var SP = plugin("HisabSpeech");
+    if (!SP || typeof SP.start !== "function") return Promise.reject(new Error("NOT_AVAILABLE"));
+    var handle = null;
+    if (onPartial && typeof SP.addListener === "function") {
+      try { handle = SP.addListener("partial", function (ev) { if (ev && ev.text) onPartial(ev.text); }); } catch (e) {}
+    }
+    return SP.start({ lang: lang || "bn-BD" }).then(function (r) {
+      if (handle && handle.remove) handle.remove();
+      return { text: (r && r.text) || "" };
+    }).catch(function (e) {
+      if (handle && handle.remove) handle.remove();
+      throw e;
+    });
+  }
+  function speechStop() {
+    var SP = plugin("HisabSpeech");
+    if (SP && typeof SP.stop === "function") { try { SP.stop(); } catch (e) {} }
+  }
   function pickFile(accept) {
     return new Promise(function (resolve) {
       try {
@@ -272,6 +337,8 @@
     requestNotifPermission: requestNotifPermission, scheduleNotifications: scheduleNotifications, notifyNow: notifyNow,
     onBackButton: onBackButton, exitApp: exitApp,
     pickImage: pickImage, pickImage2: pickImage2, downscaleImage: downscaleImage, pickFile: pickFile,
+    pickImageForScan: pickImageForScan, ocrAvailable: ocrAvailable, recognizeText: recognizeText,
+    speechAvailable: speechAvailable, speechListen: speechListen, speechStop: speechStop,
     biometricAvailable: biometricAvailable, biometricAuth: biometricAuth,
     printHTML: printHTML
   };

@@ -1,13 +1,18 @@
 /* Confidence Hisab — PC ওয়েব সার্ভিস ওয়ার্কার
  * অ্যাপ শেল ক্যাশ করে অফলাইনেও খোলে; নতুন সংস্করণ এলে পুরনো ক্যাশ মুছে যায়।
  * ডাটা (Firebase/localStorage) এই ক্যাশে থাকে না — সিঙ্ক আগের মতোই। */
-const V = "hisab-pc-v1.0.26-1";
+const V = "hisab-pc-v1.0.27-1";
 const FILES = [
   "./",
   "index.html",
   "manifest.json",
   "css/app.css",
   "js/engine.js",
+  "js/billscan.js",
+  "js/voice.js",
+  "js/vendor/firebase-app-compat.min.js",
+  "js/vendor/firebase-auth-compat.min.js",
+  "js/vendor/firebase-firestore-compat.min.js",
   "js/store.js",
   "js/native.js",
   "js/qr.js",
