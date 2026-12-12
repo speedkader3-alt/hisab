@@ -23,7 +23,7 @@
   var H = root.H || (typeof require !== "undefined" ? require("./engine.js") : null);
   if (!H) throw new Error("engine.js আগে লোড করুন (H পাওয়া যায়নি)");
   /* v1.0.24: সংস্করণ-গেটের জন্য নিজের সংস্করণ (gradle versionCode-এর সঙ্গে মিলিয়ে) */
-  var APP_VC = 28, APP_VN = "1.0.27";
+  var APP_VC = 30, APP_VN = "1.0.29";
 
   /* ---------------- storage (localStorage বা মেমরি fallback) ---------------- */
   var memStore = {};
@@ -723,7 +723,8 @@
    * মোছা-ছড়ানো বাধা দুর্বল হয়ে যেত (ব্যবসার রেকর্ড মুছলেও ইতিহাসের
    * সংখ্যায় ২০%-এর কম কমা দেখাত, বাধা ট্রিগার হতো না)। */
   function businessCount(data) {
-    var skip = { g: 1, h: 1, users: 1, c: 1, branches: 1, l: 1, history: 1 };
+    /* v1.0.29: categories/brands ডিরাইভড রেজিস্ট্রি — মোছা-বাধার গোনায় নয় */
+    var skip = { g: 1, h: 1, users: 1, c: 1, branches: 1, l: 1, history: 1, categories: 1, brands: 1 };
     var n = 0;
     Object.keys(data || {}).forEach(function (k) { if (!skip[k] && Array.isArray(data[k])) n += data[k].length; });
     return n;
@@ -990,6 +991,8 @@
       var added = H.seedHeads(D);
       var created = H.runAuto(D);
       if (added.length || created.length) lsave();
+      /* v1.0.29 (গ১): একক-ডিভাইসে মালিকই — রেজিস্ট্রি মাইগ্রেশন এখানেই */
+      migrateMasterLists().catch(function () {});
     }
     emit("load");
     return D;
@@ -2072,6 +2075,8 @@
     var res = H.importProducts(D, rows, { updateExisting: !!opts.updateExisting, branchId: branchId, date: H.todayStr() });
     var jobs = res.added.concat(res.updated).map(function (p) { return put("k", p); });
     (res.openings || []).forEach(function (o) { jobs.push(put("a", o.record)); });
+    /* v1.0.29 (গ১): নতুন ক্যাটাগরি/ব্র্যান্ডের রেজিস্ট্রি রেকর্ডও সিঙ্ক হয় */
+    (res.addedMasters || []).forEach(function (m) { jobs.push(put(m.kind, m.record)); });
     return Promise.all(jobs).then(function () {
       save();
       var histJobs = (res.openings || []).map(function (o) {
@@ -2694,6 +2699,170 @@
     if (settled) o.claimSettled = 1; else delete o.claimSettled;
     return put("p", o).then(function () { return logEdit("p", before, o); })
       .then(function () { emit("change", { op: "setClaimSettled" }); return { ok: true, invoice: o }; });
+  }
+  /* v1.0.29 (খ৮): দাবি-নোট শুধু বদলানো — টাকার হিসাব ছোঁয়া হয় না।
+   * খালি নোট দিলে claimNote মুছে যায়; ঘাটতি থাকলে পর্দায় হিসাব থেকে
+   * তৈরি নোট আবার দেখাতে পারে (shortageClaimNote) — পর্দায় জানাতে হবে।
+   * ক্লোনে put হয় বলে _fs ছাপ শুধু claimNote ঘরেই পড়ে। */
+  function updateClaimNote(purchaseId, note) {
+    var o = (D.p || []).find(function (x) { return x.id === purchaseId; });
+    if (!o) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ইনভয়েজ পাওয়া যায়নি।" }], warnings: [] });
+    var bd = branchDeny(o); if (bd) return Promise.resolve(bd);
+    if (!can("purchase", 2)) return Promise.resolve({ ok: false, errors: [{ code: "no-perm", msg: "ক্রয় বদলের অনুমতি নেই।" }], warnings: [] });
+    var before = H.clone(o);
+    var rec = Object.assign({}, o);
+    var v = H.nm(note || "");
+    if (v) rec.claimNote = v; else delete rec.claimNote;
+    return put("p", rec).then(function () { return logEdit("p", before, rec); })
+      .then(function () { emit("change", { op: "updateClaimNote" }); return { ok: true, invoice: rec }; });
+  }
+  /* v1.0.29 (গ৩): বিলের ছবি যোগ/বদল/মোছা — ক্রয় সেভের একই পথ
+   * (রেকর্ডে data URL; লোকালে ph:bp_<id> রেফারেন্স + IndexedDB,
+   * ক্লাউডে আসল ছবি)। dataUrlOrNull খালি/null হলে ছবি মোছে।
+   * টাকার হিসাব বদলায় না; _fs ছাপ শুধু billPhoto ঘরে। */
+  function setBillPhoto(purchaseId, dataUrlOrNull) {
+    var o = (D.p || []).find(function (x) { return x.id === purchaseId; });
+    if (!o) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "ইনভয়েজ পাওয়া যায়নি।" }], warnings: [] });
+    var bd = branchDeny(o); if (bd) return Promise.resolve(bd);
+    if (!can("purchase", 2)) return Promise.resolve({ ok: false, errors: [{ code: "no-perm", msg: "ক্রয় বদলের অনুমতি নেই।" }], warnings: [] });
+    var apply = function (dataUrl) {
+      var before = H.clone(o);
+      var rec = Object.assign({}, o);
+      if (dataUrl) rec.billPhoto = dataUrl; else delete rec.billPhoto;
+      return put("p", rec).then(function () { return logEdit("p", before, rec); })
+        .then(function () { emit("change", { op: "setBillPhoto" }); return storageFail() || { ok: true, invoice: rec }; });
+    };
+    if (!dataUrlOrNull) return apply("");
+    if (!safePhotoVal(dataUrlOrNull)) return Promise.resolve({ ok: false, errors: [{ code: "image-unreadable", msg: "ছবি পড়া যায়নি — অন্য ছবি বাছুন।" }], warnings: [] });
+    if (photoTooBig(dataUrlOrNull)) {
+      return maybeDownscale(dataUrlOrNull).then(function (r) {
+        if (!r.ok) return { ok: false, errors: [{ code: "image-unreadable", msg: r.error }], warnings: [] };
+        return apply(r.dataUrl);
+      });
+    }
+    return apply(dataUrlOrNull);
+  }
+  /* v1.0.29 (খ৯): পণ্যের ছবি মোছা (ফর্মে মোছার বাটন ছিল না)।
+   * ছবি না থাকলে changed:false সহ ok। _fs ছাপ শুধু image ঘরে। */
+  function deleteProductPhoto(productId) {
+    var p = (D.k || []).find(function (x) { return x.id === productId; });
+    if (!p) return Promise.resolve({ ok: false, errors: [{ code: "not-found", msg: "পণ্য পাওয়া যায়নি।" }], warnings: [] });
+    if (!can("stock", 2)) return Promise.resolve({ ok: false, errors: [{ code: "no-perm", msg: "পণ্য বদলের অনুমতি নেই।" }], warnings: [] });
+    if (!p.image) return Promise.resolve({ ok: true, product: p, changed: false });
+    var rec = Object.assign({}, p, { image: "" });
+    return put("k", rec)
+      .then(function () { return logRaw("পণ্য", p.n, "এডিট", [["ছবি", "আছে", "মুছে ফেলা হয়েছে"]]); })
+      .then(function () { emit("change", { op: "deleteProductPhoto" }); return storageFail() || { ok: true, product: rec, changed: true }; });
+  }
+
+  /* ===== v1.0.29 (গ১): ক্যাটাগরি/ব্র্যান্ড মাস্টার তালিকা (স্টোর স্তর) =====
+   * kind: "categories" | "brands"। পণ্যের category/brand নাম-স্ট্রিংই
+   * থাকে; রেজিস্ট্রি রেকর্ড {id, name} zz_ ডকে সিঙ্ক হয়। স্টক-লেখার
+   * অধিকার থাকলেই যোগ/নাম-বদল; মোছায় মালিক বা del অধিকার (সার্ভারের
+   * delete নিয়মও canDel চায় — নাহলে লেখা unsent-এ আটকে থাকত)। */
+  function masterPermFail() {
+    return { ok: false, errors: [{ code: "no-perm", msg: "ক্যাটাগরি/ব্র্যান্ড বদলের অনুমতি নেই (স্টক লেখার অধিকার লাগবে)।" }], warnings: [] };
+  }
+  function addMaster(kind, name) {
+    var info = H.MASTER_KINDS[kind];
+    if (!info) return Promise.resolve({ ok: false, errors: [{ code: "bad-kind", msg: "অজানা তালিকা।" }], warnings: [] });
+    if (!can("stock", 2)) return Promise.resolve(masterPermFail());
+    var v = H.nm(name || "");
+    if (!v) return Promise.resolve({ ok: false, errors: [{ code: "no-name", msg: info.label + "র নাম দিন।" }], warnings: [] });
+    var canon = H.masterList(D, kind).find(function (x) { return H.nk(x) === H.nk(v); });
+    if (canon) {
+      var ex = (D[kind] || []).find(function (r) { return H.nk(r.name || "") === H.nk(canon); });
+      if (ex) return Promise.resolve({ ok: true, created: false, record: ex, name: canon });
+      /* নাম পণ্যে আছে কিন্তু রেজিস্ট্রিতে নেই — রেকর্ড তৈরি হয় */
+      v = canon;
+    }
+    var rec = { id: H.masterIdFor(D, kind, v), name: v };
+    return put(kind, rec)
+      .then(function () { return logRaw(info.label, v, "তৈরি", [["নাম", "", v]]); })
+      .then(function () { emit("change", { op: "addMaster" }); return { ok: true, created: true, record: rec, name: v }; });
+  }
+  /* নাম বদল: সব আক্রান্ত পণ্যে নতুন নাম (প্রতিটা ক্লোনে put — _fs ছাপ
+   * শুধু category/brand ঘরে, অন্য ডিভাইসের দাম-বদল হারায় না),
+   * রেজিস্ট্রি হালনাগাদ/মোছা/তৈরি, ইতিহাসে এক লাইন। অন্য বিদ্যমান
+   * নামে বদল = merge (planRenameMaster দেখুন)। */
+  function renameMaster(kind, oldName, newName) {
+    var plan = H.planRenameMaster(D, kind, oldName, newName);
+    if (!plan.ok) return Promise.resolve({ ok: false, errors: [{ code: "rename", msg: plan.error }], warnings: [] });
+    if (!can("stock", 2)) return Promise.resolve(masterPermFail());
+    var jobs = [];
+    plan.affected.forEach(function (a) {
+      var p = (D.k || []).find(function (x) { return x.id === a.id; });
+      if (!p) return;
+      var rec = Object.assign({}, p);
+      rec[plan.field] = plan.newName;
+      jobs.push(put("k", rec));
+    });
+    plan.registryUpdate.forEach(function (id) {
+      var r = (D[kind] || []).find(function (x) { return x.id === id; });
+      if (r) jobs.push(put(kind, Object.assign({}, r, { name: plan.newName })));
+    });
+    plan.registryRemove.forEach(function (id) {
+      H.deleteRecord(D, kind, id);
+      jobs.push(cdel(kind, id));
+    });
+    if (plan.registryCreate) {
+      jobs.push(put(kind, { id: H.masterIdFor(D, kind, plan.newName), name: plan.newName }));
+    }
+    lsave();
+    return Promise.all(jobs)
+      .then(function () {
+        return logRaw(plan.label, plan.oldName, "নাম বদল", [
+          ["নাম", plan.oldName, plan.newName],
+          ["পণ্য", "", plan.affectedCount + "টি পণ্যে বদলেছে" + (plan.merge ? " (মিলিয়ে দেওয়া হয়েছে)" : "")]
+        ]);
+      })
+      .then(function () {
+        emit("change", { op: "renameMaster" });
+        return storageFail() || { ok: true, kind: kind, oldName: plan.oldName, newName: plan.newName, merge: plan.merge, affectedCount: plan.affectedCount, affected: plan.affected };
+      });
+  }
+  function deleteMaster(kind, name) {
+    var plan = H.planDeleteMaster(D, kind, name);
+    if (!plan.ok) {
+      return Promise.resolve({
+        ok: false, blocked: !!plan.blocked, count: plan.count || 0, products: plan.products || [],
+        errors: [{ code: plan.blocked ? "in-use" : "not-found", msg: plan.error }], warnings: []
+      });
+    }
+    if (!isOwner() && !flag("del")) {
+      return Promise.resolve({ ok: false, errors: [{ code: "no-perm", msg: plan.label + " মোছার অনুমতি নেই।" }], warnings: [] });
+    }
+    var jobs = plan.registryRemove.map(function (id) {
+      H.deleteRecord(D, kind, id);
+      return cdel(kind, id);
+    });
+    lsave();
+    return Promise.all(jobs)
+      .then(function () { return logRaw(plan.label, plan.name, "মোছা", [["নাম", plan.name, "মুছে ফেলা হয়েছে"]]); })
+      .then(function () { emit("change", { op: "deleteMaster" }); return { ok: true, kind: kind, name: plan.name }; });
+  }
+  /* মাইগ্রেশন: পণ্যের category/brand মান থেকে অনুপস্থিত রেজিস্ট্রি
+   * রেকর্ড তৈরি (নির্ণেয় id — একাধিক ডিভাইসে হলেও ডুপ্লিকেট নয়)।
+   * শুধু মালিকের ডিভাইসে চলে: নিয়ম Publish-এর আগে কর্মীর রেজিস্ট্রি-
+   * লেখা সার্ভারে আটকে unsent সারি জমাত; কর্মীর পর্দায় তালিকা পণ্য
+   * থেকেই ডিরাইভ হয় (H.masterList), তাই কিছু হারায় না। */
+  var masterMigRunning = false;
+  function migrateMasterLists() {
+    if (masterMigRunning || VERSION_BLOCKED) return Promise.resolve({ ok: true, skipped: true, count: 0 });
+    if (MULTI && !isOwner()) return Promise.resolve({ ok: true, skipped: true, count: 0 });
+    var missing = H.ensureMasterLists(D);
+    if (!missing.length) return Promise.resolve({ ok: true, skipped: false, count: 0 });
+    masterMigRunning = true;
+    return Promise.all(missing.map(function (m) { return put(m.kind, m.record); }))
+      .then(function () {
+        masterMigRunning = false;
+        emit("change", { op: "migrateMasterLists" });
+        return { ok: true, skipped: false, count: missing.length };
+      })
+      .catch(function (err) {
+        masterMigRunning = false;
+        return { ok: false, count: 0, error: String(err && err.message || err) };
+      });
   }
   function addSale(input) {
     if (!input.branchId) input = Object.assign({}, input, { branchId: activeBranch() });
@@ -4012,6 +4181,9 @@
    * - ডকে m (মাস) থাকলে লক-করা মাসে লেখা বন্ধ (মালিক/cfg ছাড়া);
    *   br (শাখা) থাকলে শাখা-সীমার বাইরে লেখা বন্ধ (মালিক ছাড়া)।
    *   m/br না থাকা পুরনো ডক আগের মতোই চলে (মিশ্র-সংস্করণ নিরাপদ)।
+   * v1.0.29 (গ১): zz_categories_/zz_brands_ ডকের লেখা স্টক-অধিকারে
+   * (me().w.get('stock')) — মালিককে এই নিয়ম একবার Publish করতে হবে;
+   * তার আগে মালিকের রেজিস্ট্রি-লেখা চলবে, কর্মীরটা আটকাবে।
    * - F-02 (পড়া এলাকা/শাখা অনুযায়ী ভাগ করা) এই ধাপে করা হয়নি:
    *   সিঙ্কের কাঠামো সব ডক নামায় — ভাগ করতে হলে সিঙ্ক নতুন করে
    *   সাজাতে হবে (আলাদা বড় কাজ)। তার বদলে সেটিংস ডক থেকে গোপন
@@ -4027,10 +4199,18 @@
     var zzSkip = { lockedMonths: 1, users: 1, history: 1 };
     var newKinds = H.NEW_KEYS.filter(function (k) { return !zzSkip[k]; });
     var okOld = oldKinds.map(function (pair) { return "(id.matches('" + pair[0] + "_.*') && me().w.get('" + pair[1] + "', false))"; });
-    var okNew = newKinds.map(function (k) { return "(id.matches('zz_" + k + "_.*') && me().w.get('" + k + "', false))"; });
+    /* v1.0.29 (গ১): categories/brands-এর লেখার অধিকার স্টক-লেখা থেকে
+     * (w-তে "stock" চাবি থাকে, AREA_W দেখুন) — স্টক লিখতে পারা কর্মী
+     * পণ্য যোগের সময় নতুন ক্যাটাগরি/ব্র্যান্ডও যোগ করতে পারবেন।
+     * মালিক/owner-রোল আগের মতোই সব পারে। এই নিয়ম Publish না করা
+     * পর্যন্ত কর্মীর রেজিস্ট্রি-লেখা সার্ভারে আটকাবে (মালিকের চলবে)। */
+    var okNew = newKinds.map(function (k) {
+      var wkey = (k === "categories" || k === "brands") ? "stock" : k;
+      return "(id.matches('zz_" + k + "_.*') && me().w.get('" + wkey + "', false))";
+    });
     var ok = okOld.concat(okNew).join(" ||\n          ");
     return "rules_version = '2';\n" +
-      "// Confidence Hisab নিরাপত্তা নিয়ম v1.0.27\n" +
+      "// Confidence Hisab নিরাপত্তা নিয়ম v1.0.29\n" +
       "// নোট: পড়া সব সদস্যের জন্য খোলা (সিঙ্কের কাঠামো সব ডক নামায় —\n" +
       "// এলাকা/শাখা অনুযায়ী পড়া ভাগ করা আলাদা বড় কাজ, পরে হবে)।\n" +
       "// সেটিংস ডকে আর PIN হ্যাশ থাকে না (PIN ডিভাইস-স্থানীয়)।\n" +
@@ -4530,6 +4710,9 @@
         var added = H.seedHeads(D);
         added.forEach(function (h) { cput("h", h); });
         if (added.length) { cput("g", D.g[0]); lsave(); }
+        /* v1.0.29 (গ১): সিঙ্ক মেলার পর রেজিস্ট্রি মাইগ্রেশন (শুধু মালিক;
+         * নির্ণেয় id বলে বারবার চললেও ডুপ্লিকেট/জট হয় না) */
+        migrateMasterLists().catch(function () {});
       }
       if (can("expense", 2)) runAutoNow();
       raiseVersionMarker(); /* v1.0.24: পরিষ্কার চক্রের পর গেটের চিহ্ন ওঠে */
@@ -5317,6 +5500,8 @@
     put: put, del: del, cput: cput, cdel: cdel, syncRecords: syncRecords, syncRemoved: syncRemoved,
     addPurchase: addPurchase, editPurchase: editPurchase, addSale: addSale, editSale: editSale,
     learnAliases: learnAliases, setClaimSettled: setClaimSettled,
+    updateClaimNote: updateClaimNote, setBillPhoto: setBillPhoto, deleteProductPhoto: deleteProductPhoto,
+    addMaster: addMaster, renameMaster: renameMaster, deleteMaster: deleteMaster, migrateMasterLists: migrateMasterLists,
     addReturn: addReturn, editReturn: editReturn, addPayment: addPayment,
     addExpense: addExpense, editExpense: editExpenseOp, editTx: editTxOp, addManualTx: addManualTx, editAdjustment: editAdjustment,
     addAdjustment: addAdjustment, saveProduct: saveProduct, archiveProduct: archiveProduct,

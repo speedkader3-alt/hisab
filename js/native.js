@@ -290,7 +290,32 @@
     var O = plugin("HisabOcr");
     if (!O || typeof O.recognizeText !== "function") return Promise.reject(new Error("OCR_NOT_AVAILABLE"));
     return O.recognizeText({ image: String(dataUrl || "") }).then(function (r) {
-      return { text: (r && r.text) || "", blocks: (r && r.blocks) || [] };
+      return { text: (r && r.text) || "", blocks: (r && r.blocks) || [], width: (r && r.width) || 0, height: (r && r.height) || 0 };
+    });
+  }
+  /* v1.0.28: বিলের ছবি ঘোরানো (ল্যান্ডস্কেপ/উল্টো ছবিতে OCR রিট্রাই) */
+  function rotateImage(dataUrl, deg) {
+    return new Promise(function (resolve, reject) {
+      try {
+        var img = new Image();
+        img.onload = function () {
+          try {
+            var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+            if (!w || !h) { reject(new Error("ছবি পড়া যায়নি")); return; }
+            var swap = Math.abs(deg % 180) === 90;
+            var cv = document.createElement("canvas");
+            cv.width = swap ? h : w; cv.height = swap ? w : h;
+            var ctx = cv.getContext("2d");
+            ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, cv.width, cv.height);
+            ctx.translate(cv.width / 2, cv.height / 2);
+            ctx.rotate(deg * Math.PI / 180);
+            ctx.drawImage(img, -w / 2, -h / 2, w, h);
+            resolve(cv.toDataURL("image/jpeg", 0.9));
+          } catch (e) { reject(e); }
+        };
+        img.onerror = function () { reject(new Error("ছবি পড়া যায়নি")); };
+        img.src = dataUrl;
+      } catch (e) { reject(e); }
     });
   }
   /* ---------- ভয়েস এন্ট্রি (SpeechRecognizer, bn-BD) ---------- */
@@ -337,7 +362,7 @@
     requestNotifPermission: requestNotifPermission, scheduleNotifications: scheduleNotifications, notifyNow: notifyNow,
     onBackButton: onBackButton, exitApp: exitApp,
     pickImage: pickImage, pickImage2: pickImage2, downscaleImage: downscaleImage, pickFile: pickFile,
-    pickImageForScan: pickImageForScan, ocrAvailable: ocrAvailable, recognizeText: recognizeText,
+    pickImageForScan: pickImageForScan, ocrAvailable: ocrAvailable, recognizeText: recognizeText, rotateImage: rotateImage,
     speechAvailable: speechAvailable, speechListen: speechListen, speechStop: speechStop,
     biometricAvailable: biometricAvailable, biometricAuth: biometricAuth,
     printHTML: printHTML

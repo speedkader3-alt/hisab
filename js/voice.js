@@ -228,7 +228,60 @@
     return out;
   }
 
-  var api = { parseVoiceUtterance: parseVoiceUtterance, extractQty: extractQty, BN_WORDS: BN_WORDS, enDigits: enDigits };
+  /* ---- v1.0.29 (ক৬): শোনা শুরু/বন্ধ ----
+   * ওয়েব পথে SpeechRecognition ধরে রাখা হয়, stop() চাপলে rec.stop()
+   * — তখন পর্যন্ত শোনা পাঠ্য থাকলে সেটাই ফেরত আসে। ফোনে (native)
+   * HisabSpeech প্লাগইনের stop থাকলে Native.speechStop() ডাকা হয়;
+   * প্লাগইনে stop না থাকলে শোনা নিজে শেষ হওয়া পর্যন্ত অপেক্ষা করতে
+   * হবে (সৎ সীমা — ফোনে পরীক্ষায় প্রমাণ হবে)। */
+  var activeRec = null, activePartial = "", stopRequested = false;
+  function listen(onPartial) {
+    stopRequested = false; activePartial = "";
+    if (root.Native && root.Native.isNative && root.Native.isNative()) {
+      return root.Native.speechListen("bn-BD", function (p) {
+        activePartial = p || activePartial;
+        if (onPartial) onPartial(p);
+      }).then(function (r) {
+        var txt = (r && r.text) || (stopRequested ? activePartial : "");
+        return { text: String(txt || "").trim() };
+      });
+    }
+    var SR = root.SpeechRecognition || root.webkitSpeechRecognition;
+    if (!SR) return Promise.reject(new Error("NOT_AVAILABLE"));
+    return new Promise(function (resolve, reject) {
+      var rec = new SR();
+      activeRec = rec;
+      rec.lang = "bn-BD"; rec.interimResults = true; rec.maxAlternatives = 1;
+      var done = false;
+      function finish(fn, v) { if (!done) { done = true; if (activeRec === rec) activeRec = null; fn(v); } }
+      rec.onresult = function (ev) {
+        var txt = "", fin = false;
+        for (var i = 0; i < ev.results.length; i++) { txt += ev.results[i][0].transcript; if (ev.results[i].isFinal) fin = true; }
+        if (txt) activePartial = txt;
+        if (onPartial && txt) onPartial(txt);
+        if (fin) finish(resolve, { text: txt.trim() });
+      };
+      rec.onerror = function (ev) {
+        var code = String((ev && ev.error) || "FAILED").toUpperCase();
+        if (stopRequested && activePartial) finish(resolve, { text: activePartial.trim() });
+        else finish(reject, new Error(code));
+      };
+      rec.onend = function () {
+        if (activePartial) finish(resolve, { text: activePartial.trim() });
+        else finish(reject, new Error(stopRequested ? "STOPPED" : "NO_MATCH"));
+      };
+      try { rec.start(); } catch (e) { finish(reject, new Error("FAILED")); }
+    });
+  }
+  function stop() {
+    stopRequested = true;
+    if (activeRec) { try { activeRec.stop(); } catch (e) { /* ইতিমধ্যে থেমেছে */ } return true; }
+    if (root.Native && root.Native.speechStop) { root.Native.speechStop(); return true; }
+    return false;
+  }
+  function isListening() { return !!activeRec; }
+
+  var api = { parseVoiceUtterance: parseVoiceUtterance, extractQty: extractQty, BN_WORDS: BN_WORDS, enDigits: enDigits, listen: listen, stop: stop, isListening: isListening };
   root.Voice = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof self !== "undefined" ? self : this);

@@ -97,7 +97,9 @@
       '<div class="fab-row">' + (canW ? '<button class="btn" id="prNew" type="button">＋ নতুন পণ্য</button>' : "") +
       (feat("barcode") ? '<button class="btn ghost" id="prScan" type="button">▦ ' + t("barcode") + "</button>" : "") +
       (canW ? '<button class="btn ghost" id="prPacket" type="button">📷 ছবি থেকে পণ্য</button>' : "") +
-      (canW ? '<button class="btn ghost" id="prImport" type="button">⬆ Excel/CSV</button>' : "") + "</div>" +
+      (canW ? '<button class="btn ghost" id="prImport" type="button">⬆ Excel/CSV</button>' : "") +
+      /* v1.0.29 (গ১): ক্যাটাগরি/ব্র্যান্ড মাস্টার তালিকা */
+      '<button class="btn ghost" id="prCatBrand" type="button">✎ ক্যাটাগরি/ব্র্যান্ড</button>' + "</div>" +
       /* v1.0.9: সব পণ্যের কোড একসাথে ছাপার বোতাম — তালিকার উপরেই বড় করে,
        * স্ক্রল না করেই চোখে পড়ে (মালিকের অনুরোধ)। */
       (feat("barcode") ? '<button class="btn accent block" id="prLabels" type="button" style="margin:8px 0;font-size:16px;padding:12px">🏷 সব প্রোডাক্টের কোড একসাথে ছাপুন</button>' : "") +
@@ -216,7 +218,12 @@
         });
       }
       var flBox = $("#prFilterLine", el);
-      if (flBox) flBox.innerHTML = H.stockFilterActive(prFilter) ? '<p class="small"><span class="badge warn">' + esc(H.stockFilterText(prFilter)) + '</span></p>' : "";
+      /* v1.0.29 (ক৩): ফিল্টার চালু থাকলে সারাংশ + এক চাপে মোছার বাটন */
+      var prFilterOn = H.stockFilterActive(prFilter) || !!q;
+      if (flBox) flBox.innerHTML = prFilterOn
+        ? '<p class="small"><span class="badge warn">' + esc([H.stockFilterActive(prFilter) ? H.stockFilterText(prFilter) : "", q ? "খোঁজা: " + q : ""].filter(Boolean).join(" • ")) + '</span> ' +
+          '<button type="button" class="btn ghost sm" id="prFClear">ফিল্টার মুছুন</button></p>'
+        : "";
       if (q) {
         var byBc = H.findProductByBarcode(D(), q);
         list = list.filter(function (p) {
@@ -244,13 +251,28 @@
             (exp ? '<span class="badge ' + (exp.expired ? "bad" : "warn") + '">' + (exp.expired ? "মেয়াদ শেষ" : "মেয়াদ " + fmt(exp.daysLeft) + " দিন") + ": " + esc(exp.expiryDate) + "</span>" : "") +
             U.batchLinesHTML(r.batches, p.unit) +
             "</div></div></div>";
-        }).join("") : '<p class="empty">' + t("noData") + "</p>") +
+        }).join("") : '<p class="empty">' + (prFilterOn
+          ? "এই ফিল্টারে কোনো পণ্য মেলেনি — ফিল্টার বদলে দেখুন, বা ফিল্টার মুছে সব পণ্য দেখুন।"
+          : totalProducts ? t("noData") : "এখনো কোনো পণ্য নেই — উপরে “＋ নতুন পণ্য” চাপুন।") + "</p>" +
+          (prFilterOn ? '<div class="acts"><button type="button" class="btn ghost sm" id="prFClear2">ফিল্টার মুছুন</button></div>' : "")) +
         (list.length > prLimit ? '<button type="button" class="btn ghost block" id="prMore">আরো দেখুন (' + fmt(prLimit) + " / " + fmt(list.length) + ")</button>" : "") +
         (extra.length ? '<div class="card"><h3>ইনভয়েজে আছে কিন্তু পণ্য তালিকায় নেই</h3>' + extra.map(function (n) {
           return '<div class="list-item"><div class="grow">' + esc(n) + '</div>' + (canW ? '<button type="button" class="btn ghost sm" data-addprod="' + esc(n) + '">তালিকায় যোগ</button>' : "") + "</div>";
         }).join("") + "</div>" : "");
       var more = $("#prMore", el);
       if (more) more.onclick = function () { prLimit += PAGE_SIZE; draw(); };
+      /* v1.0.29 (ক৩): ফিল্টার + খোঁজা এক চাপে মোছা (params-ও পরিষ্কার,
+       * তাই Back-এ ফিরলেও পুরনো ফিল্টার ফিরে আসে না) */
+      function clearPrFilter() {
+        params.fSt = ""; params.fCat = ""; params.fBrand = ""; params.q = "";
+        ["#prFSt", "#prFCat", "#prFBrand", "#prQ"].forEach(function (sel) { var n = $(sel, el); if (n) n.value = ""; });
+        prLimit = PAGE_SIZE;
+        draw();
+      }
+      var prClear = $("#prFClear", el);
+      if (prClear) prClear.onclick = clearPrFilter;
+      var prClear2 = $("#prFClear2", el);
+      if (prClear2) prClear2.onclick = clearPrFilter;
       /* v1.0.27: ফিল্টার করা পণ্যের PDF/Excel */
       var expBox = $("#prExport", el);
       if (expBox) {
@@ -350,6 +372,7 @@
     var bl = $("#prLabels", el); if (bl) bl.onclick = bulkLabels;
     /* v1.0.12: রিনাম্বার হ্যান্ডলার সরানো হয়েছে — বোতাম নেই, কোড/আলিয়াস আগের মতোই। */
     var im = $("#prImport", el); if (im) im.onclick = function () { go("importProducts", {}); };
+    var cb = $("#prCatBrand", el); if (cb) cb.onclick = function () { go("catBrand", {}); };
     var pk = $("#prPacket", el); if (pk) pk.onclick = function () { if (U.startPacketScan) U.startPacketScan(); };
     function productForm(id, presetName) {
       var p = id ? (D().k || []).find(function (x) { return x.id === id; }) : null;
@@ -358,12 +381,15 @@
       U.openModal("<h3>" + (p ? "পণ্য এডিট" : "নতুন পণ্য") + "</h3>" +
         (p && rep ? kv("বর্তমান স্টক", fmt(rep.left) + " " + esc(p.unit || "")) + kv("স্টকের মূল্য", money(rep.val)) : "") +
         '<label>পণ্যের নাম<input id="pfN" value="' + esc(p ? p.n : (presetName || "")) + '"></label>' +
-        /* v1.0.27: ক্যাটাগরি/ব্র্যান্ড (আগের মান থেকে পরামর্শ) + ক্রয়মূল্য-রেফারেন্স */
-        '<div class="row"><label>ক্যাটাগরি<input id="pfCat" list="pfCatList" value="' + esc(p ? (p.category || "") : "") + '" placeholder="যেমন: ক্যাট ফুড" autocomplete="off"></label>' +
-        '<label>ব্র্যান্ড<input id="pfBrand" list="pfBrandList" value="' + esc(p ? (p.brand || "") : "") + '" placeholder="যেমন: Wanpy" autocomplete="off"></label>' +
+        /* v1.0.27: ক্যাটাগরি/ব্র্যান্ড (আগের মান থেকে পরামর্শ) + ক্রয়মূল্য-রেফারেন্স
+         * v1.0.29 (গ১): পরামর্শ মাস্টার তালিকা থেকে + প্রতি ঘরে “＋ নতুন” */
+        '<div class="row"><label>ক্যাটাগরি<input id="pfCat" list="pfCatList" value="' + esc(p ? (p.category || "") : "") + '" placeholder="তালিকা থেকে বাছুন বা লিখুন" autocomplete="off">' +
+        (canW2 ? '<button type="button" class="btn ghost sm" id="pfCatAdd">＋ নতুন ক্যাটাগরি</button>' : "") + "</label>" +
+        '<label>ব্র্যান্ড<input id="pfBrand" list="pfBrandList" value="' + esc(p ? (p.brand || "") : "") + '" placeholder="তালিকা থেকে বাছুন বা লিখুন" autocomplete="off">' +
+        (canW2 ? '<button type="button" class="btn ghost sm" id="pfBrandAdd">＋ নতুন ব্র্যান্ড</button>' : "") + "</label>" +
         '<label>ক্রয় মূল্য (৳, তথ্যের জন্য)<input id="pfCp" type="number" min="0" step="any" value="' + esc(p ? (p.cp || "") : "") + '"></label></div>' +
-        '<datalist id="pfCatList">' + H.productCategories(D()).map(function (c) { return '<option value="' + esc(c) + '">'; }).join("") + "</datalist>" +
-        '<datalist id="pfBrandList">' + H.productBrands(D()).map(function (b) { return '<option value="' + esc(b) + '">'; }).join("") + "</datalist>" +
+        '<datalist id="pfCatList">' + (H.masterList ? H.masterList(D(), "categories") : H.productCategories(D())).map(function (c) { return '<option value="' + esc(c) + '">'; }).join("") + "</datalist>" +
+        '<datalist id="pfBrandList">' + (H.masterList ? H.masterList(D(), "brands") : H.productBrands(D())).map(function (b) { return '<option value="' + esc(b) + '">'; }).join("") + "</datalist>" +
         '<div class="row"><label>একক<input id="pfU" value="' + esc(p ? (p.unit || "") : "") + '" placeholder="কেজি / পিস" autocomplete="off"></label>' +
         '<label>সাধারণ বিক্রয় মূল্য (৳)<input id="pfSp" type="number" min="0" step="any" value="' + esc(p ? p.sp : "") + '"></label>' +
         '<label>কম স্টকের সীমা<input id="pfMin" type="number" min="0" step="any" value="' + esc(p ? p.min : "") + '"></label></div>' +
@@ -378,7 +404,10 @@
           '<label>ব্যাচ<input id="pfBatch" value="' + esc(p ? (p.batch || "") : "") + '"></label></div>' : "") +
         (feat("unitConversion") ? '<div class="row"><label>বিকল্প একক<input id="pfAlt" value="' + esc(p ? (p.altUnit || "") : "") + '" placeholder="যেমন: গ্রাম"></label>' +
           '<label>রূপান্তর (১ মূল একক = কত বিকল্প)<input id="pfConv" type="number" min="0" step="any" value="' + esc(p ? (p.conversion || "") : "") + '"></label></div>' : "") +
-        (feat("productImage") ? '<div class="acts"><button type="button" class="btn ghost sm" id="pfImg">🖼 ছবি বাছুন</button><button type="button" class="btn ghost sm" id="pfCam">📷 ছবি তুলুন</button></div><div id="pfImgBox">' +
+        (feat("productImage") ? '<div class="acts"><button type="button" class="btn ghost sm" id="pfImg">🖼 ছবি বাছুন</button><button type="button" class="btn ghost sm" id="pfCam">📷 ছবি তুলুন</button>' +
+          /* v1.0.29 (খ৯): ছবি মোছা (ছবি থাকলেই দেখা যায়) */
+          (canW2 ? '<button type="button" class="btn danger sm" id="pfImgDel"' + (p && p.image ? "" : ' style="display:none"') + ">✕ ছবি মুছুন</button>" : "") +
+          '</div><div id="pfImgBox">' +
           (p && p.image ? '<img class="thumb" style="width:90px;height:90px" src="' + esc(p.image) + '">' : "") + "</div>" : "") +
         '<div class="acts">' +
         (canW2 ? '<button class="btn" id="pfSave" type="button">' + t("save") + "</button>" : "") +
@@ -389,24 +418,85 @@
         function (m) {
           var image = p ? (p.image || "") : "";
           var imgBtn = $("#pfImg", m), camBtn = $("#pfCam", m);
+          /* v1.0.29 (খ৯): ছবির বাক্স + মোছার বাটন একসাথে হালনাগাদ —
+           * ফর্মের বাকি বসানো মান অক্ষত থাকে */
+          function drawImg() {
+            var box = $("#pfImgBox", m);
+            if (box) box.innerHTML = image ? '<img class="thumb" style="width:90px;height:90px" src="' + esc(image) + '">' : "";
+            var delB = $("#pfImgDel", m);
+            if (delB) delB.style.display = image ? "" : "none";
+          }
           function pick(cam) {
             if (N.pickImage2) {
               N.pickImage2(cam).then(function (r) {
                 if (r && r.ok) {
                   image = r.dataUrl;
-                  $("#pfImgBox", m).innerHTML = '<img class="thumb" style="width:90px;height:90px" src="' + esc(r.dataUrl) + '">';
+                  drawImg();
                 } else if (r && r.error) toast(r.error, true);
               });
             } else {
               N.pickImage(cam).then(function (dataUrl) {
                 if (!dataUrl) return;
                 image = dataUrl;
-                $("#pfImgBox", m).innerHTML = '<img class="thumb" style="width:90px;height:90px" src="' + esc(dataUrl) + '">';
+                drawImg();
               });
             }
           }
           if (imgBtn) imgBtn.onclick = function () { pick(false); };
           if (camBtn) camBtn.onclick = function () { pick(true); };
+          var imgDel = $("#pfImgDel", m);
+          if (imgDel) imgDel.onclick = function () {
+            if (!image) return;
+            U.confirmDlg("পণ্যের ছবিটা মুছবেন? মুছলে ফেরত আসবে না।").then(function (ok) {
+              if (!ok) return;
+              /* সেভ করা ছবি হলে স্টোর দিয়ে মোছা (সব ডিভাইসে যাবে);
+               * সদ্য বাছা, এখনো সেভ হয়নি এমন ছবি শুধু ফর্ম থেকে সরে */
+              if (p && p.image && image === p.image && S.deleteProductPhoto) {
+                S.deleteProductPhoto(p.id).then(function (res) {
+                  if (res && res.ok) { image = ""; if (p) p.image = ""; drawImg(); toast("ছবি মুছে ফেলা হয়েছে ✔"); }
+                  else showResult(res);
+                }).catch(function (err) { toast(String(err && err.message || err), true); });
+              } else {
+                image = "";
+                drawImg();
+                toast("ছবি সরানো হয়েছে — সেভ করলে ছবি ছাড়াই সেভ হবে");
+              }
+            });
+          };
+          /* v1.0.29 (গ১): ক্যাটাগরি/ব্র্যান্ডে “＋ নতুন” — মাস্টার তালিকায়
+           * যোগ করে ঘরে তালিকার বানানটাই বসে; ফর্মের বাকি মান অক্ষত */
+          function inlineAddMaster(kind, fieldSel, listSel, label) {
+            var cur = val(m, fieldSel).trim();
+            U.openModal("<h3>নতুন " + label + "</h3>" +
+              '<label>' + label + 'র নাম<input id="pfMasterInp" value="' + esc(cur) + '" autocomplete="off"></label>' +
+              '<div id="pfMasterMsg" class="bad small"></div>' +
+              '<div class="acts"><button class="btn ghost" id="pfMasterC" type="button">' + t("cancel") + '</button><button class="btn" id="pfMasterGo" type="button">তালিকায় যোগ করুন</button></div>',
+              function (mm) {
+                $("#pfMasterC", mm).onclick = U.closeModal;
+                function goAdd() {
+                  var name = val(mm, "#pfMasterInp").trim();
+                  if (!name) { $("#pfMasterMsg", mm).textContent = label + "র নাম লিখুন।"; return; }
+                  S.addMaster(kind, name).then(function (res) {
+                    if (res && res.ok) {
+                      var fld = $(fieldSel, m);
+                      if (fld) fld.value = res.name;
+                      var dl = $(listSel, m);
+                      if (dl && H.masterList) dl.innerHTML = H.masterList(D(), kind).map(function (x) { return '<option value="' + esc(x) + '">'; }).join("");
+                      U.closeModal();
+                      toast(res.created ? "«" + res.name + "» তালিকায় যোগ হয়েছে ✔" : "এই নাম আগেই আছে — তালিকার বানান বসানো হয়েছে: «" + res.name + "»");
+                    } else {
+                      $("#pfMasterMsg", mm).textContent = ((res && res.errors) || []).map(function (x) { return x.msg; }).join(" ") || "যোগ করা যায়নি।";
+                    }
+                  }).catch(function (err) { $("#pfMasterMsg", mm).textContent = String(err && err.message || err); });
+                }
+                $("#pfMasterGo", mm).onclick = goAdd;
+                $("#pfMasterInp", mm).addEventListener("keydown", function (e) { if (e.key === "Enter") goAdd(); });
+              });
+          }
+          var pfCatAdd = $("#pfCatAdd", m);
+          if (pfCatAdd) pfCatAdd.onclick = function (e) { e.preventDefault(); inlineAddMaster("categories", "#pfCat", "#pfCatList", "ক্যাটাগরি"); };
+          var pfBrandAdd = $("#pfBrandAdd", m);
+          if (pfBrandAdd) pfBrandAdd.onclick = function (e) { e.preventDefault(); inlineAddMaster("brands", "#pfBrand", "#pfBrandList", "ব্র্যান্ড"); };
           U.bindSuggest($("#pfU", m), {
             getItems: function (q) {
               var units = ["কেজি", "গ্রাম", "পিস", "ডজন", "লিটার", "মিলি", "প্যাকেট", "বক্স", "বস্তা", "মিটার"];
@@ -503,21 +593,40 @@
             if (numVal(m, "#pfMin") < 0) { toast("কম স্টকের সীমা ঋণাত্মক হতে পারে না", true); return; }
             var bpObj = {};
             $all("[data-bp]", m).forEach(function (inp) { var v = num(inp.value); if (v > 0) bpObj[inp.getAttribute("data-bp")] = v; });
+            /* v1.0.29 (গ১): হাতে লেখা নাম তালিকার বানানের সঙ্গে মিললে
+             * (স্পেস/কেস উপেক্ষা করে) তালিকার বানানটাই বসে; একেবারে
+             * নতুন নাম হলে সেভের পর মাস্টার তালিকায় নিজে থেকে যোগ হয় */
+            function canonMaster(kind, v) {
+              var nmv = H.nm(v || "");
+              if (!nmv || !H.masterList) return nmv;
+              return H.masterList(D(), kind).find(function (x) { return H.nk(x) === H.nk(nmv); }) || nmv;
+            }
             var input = {
               id: p ? p.id : undefined,
               n: val(m, "#pfN"), unit: val(m, "#pfU"), sp: numVal(m, "#pfSp"), min: numVal(m, "#pfMin"), branchPrices: bpObj,
-              category: val(m, "#pfCat"), brand: val(m, "#pfBrand"), cp: numVal(m, "#pfCp"),
+              category: canonMaster("categories", val(m, "#pfCat")), brand: canonMaster("brands", val(m, "#pfBrand")), cp: numVal(m, "#pfCp"),
               barcode: val(m, "#pfBc"), image: image,
               expiryDate: val(m, "#pfExp"), batch: val(m, "#pfBatch"),
               altUnit: val(m, "#pfAlt"), conversion: numVal(m, "#pfConv")
             };
+            function finishSave(res) {
+              var jobs = [];
+              [["categories", input.category], ["brands", input.brand]].forEach(function (pair) {
+                if (pair[1] && S.addMaster) jobs.push(S.addMaster(pair[0], pair[1]).catch(function () { return null; }));
+              });
+              return Promise.all(jobs).then(function () {
+                U.closeModal();
+                toast(res.autoBarcode ? "সেভ হয়েছে — বারকোড: " + res.autoBarcode : t("saved"));
+                draw();
+              });
+            }
             S.saveProduct(input).then(function (res) {
-              if (res.ok) { U.closeModal(); toast(res.autoBarcode ? "সেভ হয়েছে — বারকোড: " + res.autoBarcode : t("saved")); draw(); return; }
+              if (res.ok) { finishSave(res); return; }
               if (res.needsConfirm) {
                 U.confirmDlg((res.errors || []).map(function (x) { return x.msg; }).join("\n") + "\nএকত্র (merge) করবেন?").then(function (ok) {
                   if (!ok) return;
                   input.confirmMerge = true;
-                  S.saveProduct(input).then(function (r2) { if (showResult(r2)) { U.closeModal(); draw(); } });
+                  S.saveProduct(input).then(function (r2) { if (r2 && r2.ok) finishSave(r2); else showResult(r2); });
                 });
               } else showResult(res);
             });
@@ -544,10 +653,12 @@
       if (t && t.totalOpening != null) return t.totalOpening;
       return shownRows().reduce(function (a, r) { return a + num(r.opening); }, 0);
     }
-    function filterLineHTML() {
+    function filterLineHTML(forPaper) {
       var f = stkFilter();
       if (!H.stockFilterActive(f)) return "";
-      return '<p class="small"><span class="badge warn">' + esc(H.stockFilterText(f)) + "</span> — মোট শুধু দেখানো " + fmt(shownRows().length) + "টি পণ্যের (সব " + fmt((rep.rows || []).length) + "টির মধ্যে)</p>";
+      return '<p class="small"><span class="badge warn">' + esc(H.stockFilterText(f)) + "</span> — মোট শুধু দেখানো " + fmt(shownRows().length) + "টি পণ্যের (সব " + fmt((rep.rows || []).length) + "টির মধ্যে)" +
+        /* v1.0.29 (ক৩): এক চাপে ফিল্টার মোছা (ছাপার কাগজে নয়) */
+        (forPaper ? "" : ' <button type="button" class="btn ghost sm" data-stk-fclear="1">ফিল্টার মুছুন</button>') + "</p>";
     }
     function stockTableHTML(forPaper) {
       var ranged = rangeActive(getRange("stk"));
@@ -570,7 +681,14 @@
       var foot = '<tr class="total"><td>মোট' + (H.stockFilterActive(stkFilter()) ? " (ফিল্টারে)" : "") + "</td>" + (ranged ? '<td class="num">' + fmt(totalOpening()) + "</td>" : "") +
         '<td class="num">' + fmt(tt.totalIn) + '</td><td class="num">' + fmt(tt.totalOut) + '</td><td class="num">' + fmt(tt.totalLeft) + "</td>" +
         (canCost ? '<td class="num"></td><td class="num">' + money(tt.totalVal) + "</td>" : "") + "</tr>";
-      return filterLineHTML() + tableHTML(head, rows, foot);
+      /* v1.0.29 (ক৩): ফিল্টারে কিছু না মিললে কারণ + মোছার বাটন */
+      if (!rows.length) {
+        return filterLineHTML(forPaper) + '<p class="empty">' + (H.stockFilterActive(stkFilter())
+          ? "এই ফিল্টারে কোনো পণ্য মেলেনি — ফিল্টার বদলে দেখুন, বা ফিল্টার মুছে সব পণ্য দেখুন।"
+          : "কোনো পণ্য নেই।") + "</p>" +
+          (!forPaper && H.stockFilterActive(stkFilter()) ? '<div class="acts"><button type="button" class="btn ghost sm" data-stk-fclear="1">ফিল্টার মুছুন</button></div>' : "");
+      }
+      return filterLineHTML(forPaper) + tableHTML(head, rows, foot);
     }
     function draw() {
       var rng = getRange("stk");
@@ -583,6 +701,15 @@
         suggestionsHTML() + combinedHTML();
       $all("[data-stock]", el).forEach(function (n) {
         n.onclick = function () { go("stockDetail", { name: n.getAttribute("data-stock") }); };
+      });
+      /* v1.0.29 (ক৩): ফিল্টার মোছা — params-ও পরিষ্কার (Back-এ পুরনো
+       * ফিল্টার ফিরে আসে না) */
+      $all("[data-stk-fclear]", el).forEach(function (b) {
+        b.onclick = function () {
+          params.fSt = ""; params.fCat = ""; params.fBrand = "";
+          ["#stkFSt", "#stkFCat", "#stkFBrand"].forEach(function (sel) { var n = $(sel, el); if (n) n.value = ""; });
+          draw();
+        };
       });
       $all("[data-suggest]", el).forEach(function (b) {
         b.onclick = function () {
@@ -713,6 +840,18 @@
     });
     var bs = H.batchStock(D(), det.name, U.branchId());
     var prodRec = (D().k || []).find(function (x) { return H.nk(x.n) === H.nk(det.name); }) || null;
+    /* v1.0.29 (খ৯): নিজের বসানো ব্যাচ-ভাগের সারি মোছা যায় — ভাগ শুধু
+     * তারিখ-ছাড়া স্টককে তারিখের ব্যাচে সরায়, তাই সারি মুছলে পরিমাণ
+     * তারিখ-ছাড়া স্টকে ফিরে যায়; মোট স্টক/টাকার হিসাব বদলায় না।
+     * ক্রয়ের বিল থেকে আসা ব্যাচ এখানে মোছা যায় না (সেটা বিলের তথ্য)। */
+    var splitEntries = (prodRec && Array.isArray(prodRec.batchSplits)) ? prodRec.batchSplits : [];
+    var splitListHTML = splitEntries.length
+      ? '<h3>আপনার বসানো ব্যাচ-ভাগ</h3>' + splitEntries.map(function (sp, si) {
+          return '<div class="list-item"><div class="grow"><div class="t1">মেয়াদ ' + esc(sp.exp || "—") + (sp.bt ? " • ব্যাচ " + esc(sp.bt) : "") + " — " + fmt(sp.q) + unit + '</div>' +
+            (sp.d ? '<div class="t2">বসানো: ' + esc(sp.d) + "</div>" : "") + "</div>" +
+            ((can("stock", 2) && (flag("edit") || isOwner())) ? '<button type="button" class="btn danger sm" data-sd-splitdel="' + si + '">✕ মুছুন</button>' : "") + "</div>";
+        }).join("") + '<p class="small muted">ভাগের সারি মুছলে ওই পরিমাণ তারিখ-ছাড়া স্টকে ফিরে যাবে — মোট স্টক বদলাবে না।</p>'
+      : "";
     var batchCard = feat("expiry") ? '<div class="card"><h3>ব্যাচ অনুযায়ী স্টক (মেয়াদের তারিখ)</h3>' +
       (bs.batches.length ? tableHTML([{ t: "মেয়াদ শেষের তারিখ" }, { t: "ব্যাচ" }, { t: "আছে", num: true }],
         bs.batches.map(function (b) {
@@ -721,7 +860,7 @@
             "</td><td>" + esc(b.batch || "—") + '</td><td class="num">' + fmt(b.qty) + unit + "</td></tr>";
         }),
         '<tr class="total"><td colspan="2">মোট</td><td class="num">' + fmt(bs.total) + unit + "</td></tr>")
-        : '<p class="empty">স্টক নেই।</p>') +
+        : '<p class="empty">স্টক নেই।</p>') + splitListHTML +
       (prodRec && can("stock", 2) ? '<button class="btn ghost block" id="sdSplit" type="button">✂ স্টক তারিখ অনুযায়ী ভাগ করুন</button><p class="small muted">আগের স্টকে মেয়াদের তারিখ বসাতে এখানে ভাগ করুন — যেমন ১০০ পিসের মধ্যে ৪০ পিসের মেয়াদ এক তারিখ, বাকির অন্য তারিখ।</p>' : "") +
       "</div>" : "";
     /* v1.0.27 (O): ক্রয়দামের ইতিহাস — তালিকা + রেখাচিত্র */
@@ -751,9 +890,10 @@
           '<div class="stat"><div class="lb">গড় ক্রয়দাম</div><div class="vl">' + money(ph.summary.avgRate) + '</div><div class="sub">' + fmt(ph.summary.count) + "টি ক্রয়</div></div></div>" +
           (ph.chartPoints.length >= 2 ? phChart : '<p class="small muted">রেখাচিত্রের জন্য অন্তত ২টি ক্রয় লাগবে — এখন শুধু তালিকা দেখানো হচ্ছে।</p>') +
           tableHTML([{ t: t("date") }, { t: "সরবরাহকারী" }, { t: "পরিমাণ", num: true }, { t: "দাম", num: true }],
-            ph.entries.map(function (e) {
-              return "<tr><td>" + esc(e.d) + "</td><td>" + esc(e.supplier || "—") + (e.no ? ' <span class="small muted">(' + esc(e.no) + ")</span>" : "") + '</td><td class="num">' + fmt(e.qty) + (e.receivedQty !== e.qty ? ' <span class="small muted">(পেয়েছি ' + fmt(e.receivedQty) + ")</span>" : "") + '</td><td class="num">' + money(e.rate) + "</td></tr>";
-            }))
+            ph.entries.map(function (e, ei) {
+              return "<tr" + (e.id ? ' data-ph="' + ei + '" style="cursor:pointer"' : "") + "><td>" + esc(e.d) + "</td><td>" + esc(e.supplier || "—") + (e.no ? ' <span class="small muted">(' + esc(e.no) + ")</span>" : "") + (e.id ? ' <span class="small muted">ইনভয়েজ ›</span>' : "") + '</td><td class="num">' + fmt(e.qty) + (e.receivedQty !== e.qty ? ' <span class="small muted">(পেয়েছি ' + fmt(e.receivedQty) + ")</span>" : "") + '</td><td class="num">' + money(e.rate) + "</td></tr>";
+            })) +
+          '<p class="small muted">সারিতে চাপ দিলে ওই ক্রয়ের ইনভয়েজ খুলবে।</p>'
         : '<p class="empty">এই পণ্যের কোনো ক্রয় পাওয়া যায়নি।</p>') + "</div>";
     el.innerHTML =
       '<div class="grid3"><div class="stat"><div class="lb">মোট এসেছে</div><div class="vl">' + fmt(det.totalIn) + unit + '</div></div>' +
@@ -773,6 +913,34 @@
         if (!r) return;
         if ((r.kind === "purchase" || r.kind === "sale") && r.id) U.invoiceDetail(r.refKind, r.id);
         else if ((r.kind === "saleReturn" || r.kind === "purchaseReturn") && r.ref) U.invoiceDetail(r.refKind, r.ref);
+      };
+    });
+    /* v1.0.29 (খ৬): দামের ইতিহাসের সারিতে চাপ দিলে ওই ক্রয়ের ইনভয়েজ */
+    $all("[data-ph]", el).forEach(function (n) {
+      n.onclick = function () {
+        var e = (ph.entries || [])[num(n.getAttribute("data-ph"))];
+        if (e && e.id) U.invoiceDetail("p", e.id);
+      };
+    });
+    /* v1.0.29 (খ৯): ব্যাচ-ভাগের সারি মোছা (নিশ্চিতকরণসহ) */
+    $all("[data-sd-splitdel]", el).forEach(function (b) {
+      b.onclick = function () {
+        var si = num(b.getAttribute("data-sd-splitdel"));
+        var sp = splitEntries[si];
+        if (!sp || !prodRec) return;
+        U.confirmDlg("এই ব্যাচ-ভাগটা মুছবেন? (মেয়াদ " + (sp.exp || "—") + ", " + fmt(sp.q) + unit + ") মোট স্টক বদলাবে না — পরিমাণটা তারিখ-ছাড়া স্টকে ফিরে যাবে।").then(function (ok) {
+          if (!ok) return;
+          var before = H.clone(prodRec);
+          var rec = Object.assign({}, prodRec, {
+            batchSplits: splitEntries.filter(function (x, xi) { return xi !== si; })
+          });
+          S.put("k", rec).then(function () {
+            return S.logEdit ? S.logEdit("k", before, rec) : null;
+          }).then(function () {
+            toast("ব্যাচ-ভাগ মুছে ফেলা হয়েছে ✔ — মোট স্টক আগের মতোই আছে");
+            U.rerender();
+          }).catch(function (err) { toast(String(err && err.message || err), true); });
+        });
       };
     });
     function sdLines() {
@@ -806,7 +974,7 @@
     });
     var splitBtn = $("#sdSplit", el);
     if (splitBtn) splitBtn.onclick = function () {
-      var rowsHtml = '<div class="row split-row"><label>মেয়াদ শেষের তারিখ<input type="date" data-sp="exp"></label><label>ব্যাচ (ঐচ্ছিক)<input data-sp="bt"></label><label>পরিমাণ<input type="number" min="0" step="any" data-sp="q"></label></div>';
+      var rowsHtml = '<div class="row split-row"><label>মেয়াদ শেষের তারিখ<input type="date" data-sp="exp"></label><label>ব্যাচ (ঐচ্ছিক)<input data-sp="bt"></label><label>পরিমাণ<input type="number" min="0" step="any" data-sp="q"></label><label>&nbsp;<button type="button" class="btn ghost sm" data-sp-del="1">✕ সারি বাদ</button></label></div>';
       U.openModal("<h3>স্টক তারিখ অনুযায়ী ভাগ করুন — " + esc(det.name) + "</h3>" +
         '<p class="small muted">বর্তমান স্টক ' + fmt(bs.total) + unit + " (তারিখ ছাড়া " + fmt(bs.undated) + unit + ")। প্রতিটা সারিতে একটা মেয়াদের তারিখ ও সেই তারিখের পরিমাণ দিন। মোট ভাগ বর্তমান স্টকের বেশি হতে পারবে না।</p>" +
         '<div id="spRows">' + rowsHtml + "</div>" +
@@ -814,8 +982,19 @@
         '<div id="spMsg" class="bad small"></div>' +
         '<div class="acts"><button class="btn ghost" id="spC" type="button">' + t("cancel") + '</button><button class="btn" id="spGo" type="button">' + t("save") + "</button></div>",
         function (m) {
+          function bindSplitRow(row) {
+            var delB = row.querySelector("[data-sp-del]");
+            if (delB) delB.onclick = function () {
+              if ($all(".split-row", m).length <= 1) { toast("কমপক্ষে একটা সারি থাকতে হবে", true); return; }
+              row.remove();
+            };
+          }
+          $all(".split-row", m).forEach(bindSplitRow);
           $("#spAdd", m).onclick = function () {
-            var d = document.createElement("div"); d.innerHTML = rowsHtml; $("#spRows", m).appendChild(d.firstChild);
+            var d = document.createElement("div"); d.innerHTML = rowsHtml;
+            var row = d.firstChild;
+            $("#spRows", m).appendChild(row);
+            bindSplitRow(row);
           };
           $("#spC", m).onclick = U.closeModal;
           $("#spGo", m).onclick = function () {
@@ -1631,7 +1810,9 @@
             var isData = String(b.billPhoto).indexOf("data:") === 0;
             return '<div class="line"><span>' + (isData ? '<img class="thumb" style="width:56px;height:56px;vertical-align:middle" src="' + esc(b.billPhoto) + '" alt=""> ' : "") +
               "<b>" + esc(b.no) + "</b> • " + esc(b.d) + " • " + money(b.total) + '</span>' +
-              (isData ? '<button type="button" class="btn ghost sm" data-billphoto="' + bi + '">ছবি দেখুন</button>' : '<span class="small muted">ছবি আসেনি</span>') + "</div>";
+              (isData ? '<button type="button" class="btn ghost sm" data-billphoto="' + bi + '">ছবি দেখুন</button>' : '<span class="small muted">ছবি আসেনি</span>') +
+              /* v1.0.29 (খ৭): আর্কাইভ থেকে সরাসরি ক্রয়ের ইনভয়েজ */
+              '<button type="button" class="btn ghost sm" data-billinv="' + bi + '">ইনভয়েজ খুলুন</button>' + "</div>";
           }).join("") + "</div>";
         }
       }
@@ -1649,6 +1830,13 @@
             var bills2 = H.supplierBillPhotos(D(), led.name);
             var bb = bills2[num(b.getAttribute("data-billphoto"))];
             if (bb) U.openPhotoViewer(bb.billPhoto, "বিলের ছবি — " + bb.no);
+          };
+        });
+        $all("[data-billinv]", el).forEach(function (b) {
+          b.onclick = function () {
+            var bills3 = H.supplierBillPhotos(D(), led.name);
+            var bb = bills3[num(b.getAttribute("data-billinv"))];
+            if (bb && bb.id) U.invoiceDetail("p", bb.id);
           };
         });
       }

@@ -31,7 +31,7 @@
   var EH = ["দোকান ভাড়া", "কর্মচারীর বেতন", "বিদ্যুৎ/পানি/গ্যাস", "মোবাইল/ইন্টারনেট", "বিপণন/বিজ্ঞাপন", "অন্যান্য ব্যয়", "ডেলিভারি চার্জ", "কমিশন", "প্যাকেজিং", "গাড়িভাড়া", "লোডিং/আনলোডিং", "ঋণের সুদ / অতিরিক্ত"];
   var DEPHEAD = "অবচয় (স্থায়ী সম্পদ)", INTHEAD = "ঋণের সুদ / অতিরিক্ত";
   var TYN = { inv: "বিনিয়োগ নিলাম", loan: "ঋণ নিলাম", invr: "বিনিয়োগ ফেরত দিলাম", loanr: "ঋণ ফেরত দিলাম" };
-  var ENT = { p: "ক্রয় ইনভয়েজ", s: "বিক্রয় ইনভয়েজ", r: "রিটার্ন", e: "খরচ", t: "টাকার লেনদেন", a: "স্টক সমন্বয়", f: "স্থায়ী খরচ", k: "পণ্য", n: "ঋণ-বিনিয়োগ", u: "পক্ষ", x: "স্থায়ী সম্পদ", h: "খরচের খাত", khata: "খাতা এন্ট্রি", notes: "ব্যবসার নোট", dsettle: "ডেলিভারি প্রাপ্তি" };
+  var ENT = { p: "ক্রয় ইনভয়েজ", s: "বিক্রয় ইনভয়েজ", r: "রিটার্ন", e: "খরচ", t: "টাকার লেনদেন", a: "স্টক সমন্বয়", f: "স্থায়ী খরচ", k: "পণ্য", n: "ঋণ-বিনিয়োগ", u: "পক্ষ", x: "স্থায়ী সম্পদ", h: "খরচের খাত", khata: "খাতা এন্ট্রি", notes: "ব্যবসার নোট", dsettle: "ডেলিভারি প্রাপ্তি", categories: "ক্যাটাগরি", brands: "ব্র্যান্ড" };
   var OLD_KEYS = ["p", "s", "e", "t", "r", "a", "h", "k", "f", "g", "n", "u", "x", "l"];
   var EPS = { due: 0.004, money: 0.005, stock: 1e-9 }; // পুরনো থ্রেশহোল্ড হুবহু
   var MAIN_BRANCH = "main";
@@ -40,7 +40,10 @@
   var NEW_KEYS = ["branches", "transfers", "users", "history", "employees", "payroll",
     "cheques", "quotations", "challans", "purchaseOrders", "stockCounts",
     "webOrders", "lockedMonths", "yearClosings", "parties", "bankRecons",
-    "khata", "notes", "dsettle", "cashClosings", "aliases"];
+    "khata", "notes", "dsettle", "cashClosings", "aliases",
+    /* v1.0.29 (গ১): ক্যাটাগরি/ব্র্যান্ড মাস্টার তালিকা — রেকর্ড {id, name};
+     * পণ্যের category/brand আগের মতোই নাম-স্ট্রিং (টাকা/ফিল্টার অপরিবর্তিত) */
+    "categories", "brands"];
 
   /* মাধ্যমের সম্প্রসারিত তালিকা: পুরনো তিনটির স্ট্রিং-কোড অপরিবর্তিত।
    * Nagad-এর বাংলা বানানও "নগদ" — ক্যাশের সঙ্গে গুলিয়ে যাওয়া ঠেকাতে
@@ -4016,7 +4019,22 @@
         openings.push({ record: rec, isNew: true, name: prod.n, q: q, u: u, value: round2(q * u) });
       }
     }
+    /* v1.0.29 (গ১): আমদানি করা category/brand তালিকার বানানে মেলে
+     * (nk এক হলে বিদ্যমান বানানই বসে — "wanpy" আর "Wanpy" দুটো হয় না);
+     * নতুন নামের রেজিস্ট্রি রেকর্ড তৈরি হয় (নিচে addedMasters)। */
+    var masterCanon = { categories: {}, brands: {} };
+    Object.keys(MASTER_KINDS).forEach(function (kind) {
+      masterList(D, kind).forEach(function (name) { masterCanon[kind][nk(name)] = name; });
+    });
+    function canonMaster(kind, value) {
+      var v = nm(value || "");
+      if (!v) return "";
+      if (!masterCanon[kind][nk(v)]) masterCanon[kind][nk(v)] = v;
+      return masterCanon[kind][nk(v)];
+    }
     parsed.products.forEach(function (p) {
+      p.category = canonMaster("categories", p.category);
+      p.brand = canonMaster("brands", p.brand);
       var ex = arr(D, "k").find(function (x) { return nk(x.n) === nk(p.n); });
       if (ex) {
         if (opts.updateExisting) {
@@ -4049,13 +4067,49 @@
       }
     });
     if (D.settings) D.settings.barcodeSerialNext = Math.max(Math.floor(num(D.settings.barcodeSerialNext)) || 0, serial);
+    /* v1.0.29 (গ১): যোগ/হালনাগাদ হওয়া পণ্যের নতুন category/brand নামের
+     * রেজিস্ট্রি রেকর্ড D-তে বসে; addedMasters [{kind, record}] কলার
+     * সিঙ্ক করবে (store.importProductsStore নিজেই put করে; সরাসরি
+     * H.importProducts ডাকলে প্রতিটা S.put(kind, record) করতে হবে)।
+     * বাদ-যাওয়া (skipped) সারির নাম রেজিস্ট্রিতে ঢোকে না। */
+    var addedMasters = [];
+    Object.keys(MASTER_KINDS).forEach(function (kind) {
+      if (!Array.isArray(D[kind])) D[kind] = [];
+      var field = MASTER_KINDS[kind].field, seen = {};
+      added.concat(updated).forEach(function (prod) {
+        var v = nm(prod[field] || "");
+        if (!v || seen[nk(v)]) return;
+        seen[nk(v)] = 1;
+        if (masterRecordsOf(D, kind, v).length) return;
+        var rec = { id: masterIdFor(D, kind, v), name: v };
+        D[kind].push(rec);
+        addedMasters.push({ kind: kind, record: rec });
+      });
+    });
     var openQty = openings.reduce(function (a, x) { return a + x.q; }, 0);
     var openVal = round2(openings.reduce(function (a, x) { return a + x.value; }, 0));
     return {
       added: added, updated: updated, skipped: skipped, errors: parsed.errors,
-      openings: openings, openingBranchId: branchId,
+      openings: openings, openingBranchId: branchId, addedMasters: addedMasters,
       openingTotals: { count: openings.length, qty: round2(openQty), value: openVal }
     };
+  }
+  /* v1.0.29 (ক১): ইমপোর্টের পূর্বরূপ — D-র ক্লোনে importProducts চালিয়ে
+   * ফল দেখায়; আসল D একদম বদলায় না (প্রাথমিক স্টক/বারকোড ক্রমিক/
+   * রেজিস্ট্রিসহ সব পার্শ্ব-প্রভাব ক্লোনেই থাকে)। ফেরতের added/updated/
+   * skipped/openings ক্লোনের রেকর্ড — শুধু দেখানোর জন্য, সেভ করা যাবে না।
+   * counts: {added, updated, skipped, errors, openings, addedMasters} */
+  function previewImport(D, rows, opts) {
+    var copy = clone(D || {});
+    OLD_KEYS.concat(NEW_KEYS).forEach(function (k) { if (!Array.isArray(copy[k])) copy[k] = []; });
+    if (!copy.settings || typeof copy.settings !== "object") copy.settings = {};
+    var res = importProducts(copy, rows, opts || {});
+    res.counts = {
+      added: res.added.length, updated: res.updated.length,
+      skipped: res.skipped.length, errors: res.errors.length,
+      openings: res.openings.length, addedMasters: (res.addedMasters || []).length
+    };
+    return res;
   }
 
   /* ===== v1.0.27: পণ্য ফিল্টার (ক্যাটাগরি/ব্র্যান্ড/স্টক-অবস্থা) ===== */
@@ -4099,6 +4153,181 @@
     if (f.category) bits.push("ক্যাটাগরি: " + f.category);
     if (f.brand) bits.push("ব্র্যান্ড: " + f.brand);
     return "ফিল্টার চালু: " + bits.join(" • ");
+  }
+
+  /* ===== v1.0.29 (গ১): ক্যাটাগরি/ব্র্যান্ড মাস্টার তালিকা =====
+   * রেজিস্ট্রি রেকর্ড {id, name} D.categories / D.brands-এ থাকে (zz_ ডক,
+   * ঘরভিত্তিক মিল)। পণ্যের category/brand নাম-স্ট্রিংই থাকে — রেজিস্ট্রি
+   * শুধু নামের তালিকা/বানান এক রাখার জন্য; টাকা, স্টক, ফিল্টার সব
+   * আগের মতো পণ্যের স্ট্রিং দিয়েই চলে। রেজিস্ট্রি না থাকলেও (মাইগ্রেশনের
+   * আগে/কর্মীর ডিভাইসে) তালিকা পণ্য থেকেই ডিরাইভ হয় (masterList union)।
+   * id নির্ণেয়: nk(name)-এর দ্বৈত হ্যাশ — সব ডিভাইসে একই নামে একই id,
+   * তাই একাধিক ডিভাইসে মাইগ্রেশন হলেও ডুপ্লিকেট জমে না। নাম বদলালে
+   * রেকর্ডের id বদলায় না (শুধু name ঘর বদলায়, _fs ছাপসহ)। */
+  var MASTER_KINDS = {
+    categories: { field: "category", prefix: "cat_", label: "ক্যাটাগরি" },
+    brands: { field: "brand", prefix: "br_", label: "ব্র্যান্ড" }
+  };
+  function masterInfo(kind) { return MASTER_KINDS[kind] || null; }
+  /* FNV-1a + djb2 (দুটোই ৩২-বিট) — সংঘর্ষের সম্ভাবনা কার্যত শূন্য */
+  function masterHash(s) {
+    var h1 = 2166136261, h2 = 5381;
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 16777619);
+      h2 = ((h2 << 5) + h2 + c) | 0;
+    }
+    return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36);
+  }
+  /* নির্ণেয় id; হ্যাশ-সংঘর্ষে (একই id, অন্য নাম) _2/_3 প্রত্যয় —
+   * ensureMasterLists নাম সাজিয়ে প্রসেস করে বলে মাইগ্রেশনে নির্ণেয়ই থাকে */
+  function masterIdFor(D, kind, name) {
+    var info = masterInfo(kind);
+    if (!info) return "";
+    var base = info.prefix + masterHash(nk(name)), id = base, n = 1;
+    var taken = {};
+    arr(D, kind).forEach(function (r) { if (r && r.id) taken[r.id] = nk(r.name || ""); });
+    while (taken[id] !== undefined && taken[id] !== nk(name)) { n++; id = base + "_" + n; }
+    return id;
+  }
+  function masterRecordsOf(D, kind, name) {
+    var key = nk(name);
+    return arr(D, kind).filter(function (r) { return r && nk(r.name || "") === key; });
+  }
+  /* তালিকার নাম: রেজিস্ট্রি ∪ পণ্যের মান (nk দিয়ে ডিডুপ, রেজিস্ট্রির
+   * বানান প্রাধান্য পায়), বাংলা সাজানো */
+  function masterList(D, kind) {
+    var info = masterInfo(kind);
+    if (!info) return [];
+    var seen = {}, out = [];
+    arr(D, kind).forEach(function (r) {
+      var v = nm(r && r.name || "");
+      if (v && !seen[nk(v)]) { seen[nk(v)] = 1; out.push(v); }
+    });
+    arr(D, "k").forEach(function (p) {
+      var v = nm(p[info.field] || "");
+      if (v && !seen[nk(v)]) { seen[nk(v)] = 1; out.push(v); }
+    });
+    return out.sort(function (a, b) { return String(a).localeCompare(String(b), "bn"); });
+  }
+  /* নাম + পণ্যের সংখ্যা (গ১ পর্দার জন্য) */
+  function masterUsage(D, kind) {
+    var info = masterInfo(kind);
+    if (!info) return [];
+    return masterList(D, kind).map(function (name) {
+      var ids = arr(D, "k").filter(function (p) { return nk(p[info.field] || "") === nk(name); })
+        .map(function (p) { return p.id; });
+      return { name: name, count: ids.length, productIds: ids };
+    });
+  }
+  /* মাইগ্রেশন: পণ্যের সব স্বতন্ত্র category/brand মানের জন্য রেজিস্ট্রি
+   * রেকর্ড না থাকলে তৈরি করে D-তে বসায়; তৈরি হওয়া [{kind, record}]
+   * ফেরত দেয় — কলার (store) প্রতিটা S.put(kind, record) করে সিঙ্ক করবে।
+   * idempotent: আবার চালালে খালি তালিকা। */
+  function ensureMasterLists(D) {
+    var created = [];
+    Object.keys(MASTER_KINDS).forEach(function (kind) {
+      if (!Array.isArray(D[kind])) D[kind] = [];
+      var info = MASTER_KINDS[kind];
+      var have = {};
+      arr(D, kind).forEach(function (r) { if (r && nm(r.name || "")) have[nk(r.name)] = 1; });
+      var values = {};
+      arr(D, "k").forEach(function (p) {
+        var v = nm(p[info.field] || "");
+        if (v && !values[nk(v)]) values[nk(v)] = v;
+      });
+      Object.keys(values).sort().forEach(function (key) {
+        if (have[key]) return;
+        var rec = { id: masterIdFor(D, kind, values[key]), name: values[key] };
+        D[kind].push(rec);
+        have[key] = 1;
+        created.push({ kind: kind, record: rec });
+      });
+    });
+    return created;
+  }
+  /* নাম বদলের পরিকল্পনা (pure — D বদলায় না; প্রয়োগ store-এর কাজ)।
+   * অন্য বিদ্যমান নামে বদল = মিলিয়ে দেওয়া (merge) অনুমোদিত: পণ্য
+   * লক্ষ্য নাম পায়, পুরনো রেজিস্ট্রি রেকর্ড মোছে। শুধু বানান/কেস
+   * বদলও (sameName) চলবে। খালি নতুন নাম চলবে না — সব পণ্য থেকে
+   * মুছতে হলে প্রতি পণ্যে আলাদা করে খালি করতে হবে (গ১ সিদ্ধান্ত)। */
+  function planRenameMaster(D, kind, oldName, newName) {
+    var info = masterInfo(kind);
+    if (!info) return { ok: false, error: "অজানা তালিকা।" };
+    var oldNm = nm(oldName || ""), newNm = nm(newName || "");
+    if (!oldNm) return { ok: false, error: info.label + "র নাম দিন।" };
+    if (!newNm) return { ok: false, error: "নতুন নাম খালি রাখা যাবে না।" };
+    var list = masterList(D, kind);
+    var oldCanon = list.find(function (x) { return nk(x) === nk(oldNm); }) || "";
+    if (!oldCanon) return { ok: false, error: "«" + oldNm + "» নামে কোনো " + info.label + " পাওয়া যায়নি।" };
+    var sameName = nk(newNm) === nk(oldCanon);
+    var mergeTarget = sameName ? "" : (list.find(function (x) { return nk(x) === nk(newNm); }) || "");
+    var target = mergeTarget || newNm;
+    var affected = arr(D, "k")
+      .filter(function (p) { return nk(p[info.field] || "") === nk(oldCanon); })
+      .map(function (p) { return { id: p.id, n: p.n }; });
+    var oldRecs = masterRecordsOf(D, kind, oldCanon);
+    return {
+      ok: true, kind: kind, field: info.field, label: info.label,
+      oldName: oldCanon, newName: target, sameName: sameName, merge: !!mergeTarget,
+      affected: affected, affectedCount: affected.length,
+      /* merge: পুরনো রেজিস্ট্রি মোছে (লক্ষ্যের রেকর্ড না থাকলে তৈরি হয়);
+       * নাহলে পুরনো রেকর্ডের name বদলায়, রেকর্ডই না থাকলে তৈরি হয় */
+      registryUpdate: mergeTarget ? [] : oldRecs.map(function (r) { return r.id; }),
+      registryRemove: mergeTarget ? oldRecs.map(function (r) { return r.id; }) : [],
+      registryCreate: mergeTarget ? masterRecordsOf(D, kind, target).length === 0 : oldRecs.length === 0
+    };
+  }
+  /* মোছার পরিকল্পনা (pure): পণ্যে ব্যবহৃত হলে আটকায় + পণ্যের তালিকা */
+  function planDeleteMaster(D, kind, name) {
+    var info = masterInfo(kind);
+    if (!info) return { ok: false, error: "অজানা তালিকা।" };
+    var nmName = nm(name || "");
+    if (!nmName) return { ok: false, error: info.label + "র নাম দিন।" };
+    var canon = masterList(D, kind).find(function (x) { return nk(x) === nk(nmName); }) || "";
+    if (!canon) return { ok: false, error: "«" + nmName + "» নামে কোনো " + info.label + " পাওয়া যায়নি।" };
+    var used = arr(D, "k")
+      .filter(function (p) { return nk(p[info.field] || "") === nk(canon); })
+      .map(function (p) { return { id: p.id, n: p.n }; });
+    if (used.length) {
+      return {
+        ok: false, blocked: true, kind: kind, label: info.label, name: canon,
+        count: used.length, products: used,
+        error: "«" + canon + "» " + used.length + "টি পণ্যে ব্যবহৃত হচ্ছে — আগে ওই পণ্যগুলোর " + info.label + " বদলান বা নাম বদলে অন্য নামে মিলিয়ে দিন।"
+      };
+    }
+    return {
+      ok: true, blocked: false, kind: kind, label: info.label, name: canon,
+      count: 0, products: [],
+      registryRemove: masterRecordsOf(D, kind, canon).map(function (r) { return r.id; })
+    };
+  }
+  /* স্ক্যান/প্যাকেট থেকে অনুমান করা নাম → তালিকার আসল বানান (বা "")।
+   * প্রথমে nk-হুবহু মিল (স্পেস/কেস উপেক্ষা), তারপর টোকেন মিল:
+   * অনুমানের সব টোকেন তালিকার নামে থাকলে (বা উল্টোটা) মিল —
+   * যেমন অনুমান "Wanpy" → তালিকার "Wanpy BD"। সবচেয়ে কম বাড়তি
+   * টোকেনের নামটি জেতে। */
+  function matchMasterName(D, kind, guess) {
+    var g = nm(guess || "");
+    if (!g || !masterInfo(kind)) return "";
+    var list = masterList(D, kind);
+    var exact = list.find(function (x) { return nk(x) === nk(g); });
+    if (exact) return exact;
+    function tokens(s) {
+      return String(s).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(function (t) { return t.length > 0; });
+    }
+    var gt = tokens(g);
+    if (!gt.length) return "";
+    var best = "", bestExtra = Infinity;
+    list.forEach(function (x) {
+      var xt = tokens(x);
+      var gInX = gt.every(function (t) { return xt.indexOf(t) >= 0; });
+      var xInG = xt.every(function (t) { return gt.indexOf(t) >= 0; });
+      if (!gInX && !xInG) return;
+      var extra = Math.abs(xt.length - gt.length);
+      if (extra < bestExtra) { bestExtra = extra; best = x; }
+    });
+    return best;
   }
 
   /* ======================================================================
@@ -4300,7 +4529,9 @@
   var AREA_W = {
     sale: ["s", "t", "dsettle"], purchase: ["p", "t", "aliases"], ret: ["r", "t"], expense: ["e", "t", "h", "f"],
     money: ["t", "cheques", "bankRecons", "dsettle", "cashClosings"], fund: ["n", "u", "t", "e"], asset: ["x", "t"],
-    stock: ["k", "a", "stockCounts"], branch: ["branches", "transfers"], hr: ["employees", "payroll", "e", "t"],
+    /* v1.0.29 (গ১): categories/brands স্টক-লেখার অধিকারে; "stock" নিজেও
+     * w-তে থাকে যাতে Firestore নিয়মে me().w.get('stock') মেলে */
+    stock: ["k", "a", "stockCounts", "categories", "brands", "stock"], branch: ["branches", "transfers"], hr: ["employees", "payroll", "e", "t"],
     orders: ["quotations", "challans", "purchaseOrders", "webOrders"], ledger: ["parties", "khata", "notes", "t", "dsettle"], report: ["yearClosings"]
   };
   function wmap(p) {
@@ -4364,7 +4595,7 @@
     D.settings.customRoles = D.settings.customRoles.filter(function (r) { return r.id !== id; });
     return D.settings.customRoles.length < before ? { ok: true } : { ok: false, error: "রোল পাওয়া যায়নি।" };
   }
-  var KIND_AREA = { p: ["purchase"], s: ["sale"], r: ["ret"], e: ["expense", "fund", "hr"], t: ["money", "sale", "purchase", "expense", "fund", "asset", "ret", "hr"], a: ["stock"], f: ["expense"], k: ["stock"], n: ["fund"], u: ["fund"], x: ["asset"], h: ["expense"], branches: ["branch"], transfers: ["branch"], employees: ["hr"], payroll: ["hr"], cheques: ["money"], bankRecons: ["money"], quotations: ["orders"], challans: ["orders"], purchaseOrders: ["orders"], webOrders: ["orders"], stockCounts: ["stock"], parties: ["ledger"], yearClosings: ["report"], khata: ["ledger"], notes: ["ledger"], dsettle: ["money", "ledger", "sale"], cashClosings: ["money"], aliases: ["purchase"], l: [], history: [] };
+  var KIND_AREA = { p: ["purchase"], s: ["sale"], r: ["ret"], e: ["expense", "fund", "hr"], t: ["money", "sale", "purchase", "expense", "fund", "asset", "ret", "hr"], a: ["stock"], f: ["expense"], k: ["stock"], n: ["fund"], u: ["fund"], x: ["asset"], h: ["expense"], branches: ["branch"], transfers: ["branch"], employees: ["hr"], payroll: ["hr"], cheques: ["money"], bankRecons: ["money"], quotations: ["orders"], challans: ["orders"], purchaseOrders: ["orders"], webOrders: ["orders"], stockCounts: ["stock"], parties: ["ledger"], yearClosings: ["report"], khata: ["ledger"], notes: ["ledger"], dsettle: ["money", "ledger", "sale"], cashClosings: ["money"], aliases: ["purchase"], categories: ["stock"], brands: ["stock"], l: [], history: [] };
   function kindCanWrite(user, kind) {
     if (!user) return false;
     if (user.role === "owner") return true;
@@ -4724,8 +4955,13 @@
     /* রসিদ/বার্তা/সারসংক্ষেপ */
     receiptData: receiptData, challanDataFromSale: challanDataFromSale, returnReceiptData: returnReceiptData, dueMessage: dueMessage, whatsappLink: whatsappLink,
     daySummary: daySummary, chartData: chartData, bankRecon: bankRecon,
-    parseProductRows: parseProductRows, importProducts: importProducts, openingEntryFor: openingEntryFor,
+    parseProductRows: parseProductRows, importProducts: importProducts, previewImport: previewImport, openingEntryFor: openingEntryFor,
     productCategories: productCategories, productBrands: productBrands,
+    /* v1.0.29 (গ১): ক্যাটাগরি/ব্র্যান্ড মাস্টার তালিকা */
+    MASTER_KINDS: MASTER_KINDS, masterIdFor: masterIdFor, masterList: masterList,
+    masterUsage: masterUsage, ensureMasterLists: ensureMasterLists,
+    planRenameMaster: planRenameMaster, planDeleteMaster: planDeleteMaster,
+    matchMasterName: matchMasterName,
     stockFilterActive: stockFilterActive, stockFilterMatch: stockFilterMatch, filterStockRows: filterStockRows,
     stockRowsTotals: stockRowsTotals, stockFilterText: stockFilterText,
     /* ডাটা কাঠামো */

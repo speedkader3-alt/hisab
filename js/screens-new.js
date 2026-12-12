@@ -577,6 +577,148 @@
     });
   });
 
+  /* ================= ক্যাটাগরি ও ব্র্যান্ড (v1.0.29 গ১) =================
+   * মাস্টার তালিকা: নামের পাশে পণ্যের সংখ্যা; নাম বদলালে সব পণ্যে
+   * বদলায় (অন্য বিদ্যমান নামে বদল = মিলিয়ে দেওয়া), পণ্যে ব্যবহৃত
+   * নাম মোছা যায় না। অনুমতি: যোগে স্টক-লেখা; নাম বদলে মালিক বা
+   * (স্টক-লেখা + এডিট অধিকার — সার্ভারে পণ্য-আপডেটে canEdit লাগে);
+   * মোছায় মালিক বা মোছার অধিকার (স্টোরও একই নিয়ম ধরে)। */
+  screen("catBrand", function () { return "ক্যাটাগরি ও ব্র্যান্ড"; }, function (el) {
+    var canW = can("stock", 2);
+    var canRename = isOwner() || (canW && flag("edit"));
+    var canDelete = isOwner() || flag("del");
+    var KINDS = [
+      { kind: "categories", label: "ক্যাটাগরি" },
+      { kind: "brands", label: "ব্র্যান্ড" }
+    ];
+    var lastUsage = { categories: [], brands: [] };
+    el.innerHTML =
+      '<div class="card"><p class="small muted" style="margin:0">নাম বদলালে ওই নামের সব পণ্যে একসাথে বদলে যাবে। অন্য বিদ্যমান নামে বদলালে দুটো নাম মিলিয়ে দেওয়া হবে। যে নাম পণ্যে ব্যবহৃত হচ্ছে তা মোছা যাবে না — আগে পণ্যগুলোর নাম বদলান বা অন্য নামে মিলিয়ে দিন।</p>' +
+      (!canW ? '<p class="small warn-t">আপনার স্টক লেখার অধিকার নেই — তালিকা শুধু দেখা যাবে, যোগ/বদল করা যাবে না।</p>' : "") +
+      (canW && !canRename ? '<p class="small warn-t">নাম বদলাতে এডিট অধিকার লাগবে — মালিকের কাছে অধিকার চান।</p>' : "") +
+      (!canDelete ? '<p class="small warn-t">নাম মুছতে মালিক বা মোছার অধিকার লাগবে।</p>' : "") +
+      "</div><div id=\"cbBody\"></div>";
+    function sectionHTML(info) {
+      var usage = H.masterUsage(D(), info.kind);
+      lastUsage[info.kind] = usage;
+      var rows = usage.length ? usage.map(function (u, i) {
+        return '<div class="list-item"><div class="grow"><div class="t1">' + esc(u.name) + '</div><div class="t2">' + fmt(u.count) + "টি পণ্য</div></div>" +
+          '<button type="button" class="btn ghost sm" data-cb-ren="' + info.kind + ":" + i + '"' + (canRename ? "" : ' disabled title="নাম বদলাতে এডিট অধিকার লাগবে"') + ">✎ বদলান</button>" +
+          '<button type="button" class="btn danger sm" data-cb-del="' + info.kind + ":" + i + '"' + (canDelete ? "" : ' disabled title="মুছতে মালিক বা মোছার অধিকার লাগবে"') + ">✕ মুছুন</button></div>";
+      }).join("") : '<p class="empty">এখনো কোনো ' + info.label + " নেই — নিচে নাম লিখে “＋ নতুন " + info.label + "” চাপুন, অথবা পণ্য এডিটে " + info.label + " বসালে এখানে নিজে থেকে আসবে।</p>";
+      return '<div class="card"><h3>' + info.label + " (" + fmt(usage.length) + "টি)</h3>" + rows +
+        '<div class="row" style="margin-top:8px"><label style="flex:2 1 160px">নতুন ' + info.label + 'র নাম<input id="cbAdd-' + info.kind + '" autocomplete="off" placeholder="নাম লিখুন"' + (canW ? "" : " disabled") + "></label>" +
+        '<label>&nbsp;<button type="button" class="btn" data-cb-add="' + info.kind + '"' + (canW ? "" : ' disabled title="স্টক লেখার অধিকার লাগবে"') + ">＋ নতুন " + info.label + "</button></label></div></div>";
+    }
+    function draw() {
+      var box = $("#cbBody", el);
+      if (!box) return;
+      box.innerHTML = KINDS.map(sectionHTML).join("");
+      $all("[data-cb-add]", box).forEach(function (b) {
+        b.onclick = function () { addMaster(b.getAttribute("data-cb-add")); };
+      });
+      KINDS.forEach(function (info) {
+        var inp = $("#cbAdd-" + info.kind, box);
+        if (inp) inp.addEventListener("keydown", function (e) { if (e.key === "Enter") addMaster(info.kind); });
+      });
+      $all("[data-cb-ren]", box).forEach(function (b) {
+        b.onclick = function () {
+          var parts = b.getAttribute("data-cb-ren").split(":");
+          var u = lastUsage[parts[0]][num(parts[1])];
+          if (u) renameDlg(parts[0], u.name);
+        };
+      });
+      $all("[data-cb-del]", box).forEach(function (b) {
+        b.onclick = function () {
+          var parts = b.getAttribute("data-cb-del").split(":");
+          var u = lastUsage[parts[0]][num(parts[1])];
+          if (u) deleteDlg(parts[0], u.name);
+        };
+      });
+    }
+    function labelOf(kind) { return kind === "categories" ? "ক্যাটাগরি" : "ব্র্যান্ড"; }
+    function addMaster(kind) {
+      var inp = $("#cbAdd-" + kind, el);
+      var name = inp ? inp.value.trim() : "";
+      if (!name) { toast(labelOf(kind) + "র নাম লিখুন", true); if (inp) inp.focus(); return; }
+      S.addMaster(kind, name).then(function (res) {
+        if (res && res.ok) {
+          toast(res.created ? "«" + res.name + "» যোগ হয়েছে ✔" : "এই নাম আগেই আছে — তালিকার বানান: «" + res.name + "»");
+          draw();
+        } else showResult(res);
+      }).catch(function (err) { toast(String(err && err.message || err), true); });
+    }
+    function renameDlg(kind, oldName) {
+      var label = labelOf(kind);
+      U.openModal("<h3>" + label + "র নাম বদলান</h3>" +
+        kv("এখনকার নাম", esc(oldName)) +
+        '<label>নতুন নাম<input id="cbRenInp" value="' + esc(oldName) + '" autocomplete="off"></label>' +
+        '<div id="cbRenPlan" class="small"></div>' +
+        '<div id="cbRenMsg" class="bad small"></div>' +
+        '<div class="acts"><button class="btn ghost" id="cbRenC" type="button">' + t("cancel") + '</button><button class="btn" id="cbRenGo" type="button">নাম বদলান</button></div>',
+        function (m) {
+          var inp = $("#cbRenInp", m);
+          function planText() {
+            var plan = H.planRenameMaster(D(), kind, oldName, inp.value);
+            var box = $("#cbRenPlan", m);
+            if (!plan.ok) { box.innerHTML = '<span class="warn-t">⚠ ' + esc(plan.error) + "</span>"; return plan; }
+            if (plan.sameName && plan.newName === plan.oldName) {
+              box.textContent = "এখন " + fmt(plan.affectedCount) + "টি পণ্যে এই নাম আছে — বদলাতে নতুন নাম লিখুন।";
+            } else if (plan.merge) {
+              box.innerHTML = '<span class="warn-t">⚠ «' + esc(plan.newName) + "» নামে ইতিমধ্যে আছে — দুটো মিলিয়ে দেওয়া হবে, " + fmt(plan.affectedCount) + "টি পণ্য বদলাবে।</span>";
+            } else {
+              box.textContent = fmt(plan.affectedCount) + "টি পণ্যে «" + plan.oldName + "» বদলে «" + plan.newName + "» হবে।";
+            }
+            return plan;
+          }
+          planText();
+          inp.addEventListener("input", planText);
+          $("#cbRenC", m).onclick = U.closeModal;
+          $("#cbRenGo", m).onclick = function () {
+            var plan = planText();
+            if (!plan.ok) { $("#cbRenMsg", m).textContent = plan.error; return; }
+            if (plan.sameName && plan.newName === plan.oldName) { $("#cbRenMsg", m).textContent = "নাম একই আছে — নতুন নাম লিখুন।"; return; }
+            var q = plan.merge
+              ? "«" + plan.newName + "» নামে ইতিমধ্যে আছে — দুটো মিলিয়ে দেওয়া হবে, " + fmt(plan.affectedCount) + "টি পণ্য বদলাবে। চলবে?"
+              : "«" + plan.oldName + "» বদলে «" + plan.newName + "» হবে — " + fmt(plan.affectedCount) + "টি পণ্য বদলাবে। চলবে?";
+            U.confirmDlg(q).then(function (ok) {
+              if (!ok) return;
+              S.renameMaster(kind, oldName, inp.value).then(function (res) {
+                if (res && res.ok) {
+                  U.closeModal();
+                  toast("নাম বদল হয়েছে ✔ — " + fmt(res.affectedCount) + "টি পণ্যে «" + res.newName + "» বসেছে" + (res.merge ? " (মিলিয়ে দেওয়া হয়েছে)" : ""));
+                  draw();
+                } else showResult(res);
+              }).catch(function (err) { toast(String(err && err.message || err), true); });
+            });
+          };
+        });
+    }
+    function deleteDlg(kind, name) {
+      var label = labelOf(kind);
+      var plan = H.planDeleteMaster(D(), kind, name);
+      if (!plan.ok) {
+        if (plan.blocked) {
+          var names = (plan.products || []).slice(0, 5).map(function (p) { return p.n; }).join(", ");
+          U.openModal("<h3>মোছা যাবে না</h3>" +
+            '<p class="small">«' + esc(plan.name) + "» " + fmt(plan.count) + "টি পণ্যে ব্যবহৃত হচ্ছে" + (names ? ": " + esc(names) + (plan.count > 5 ? " …" : "") : "") + "।</p>" +
+            '<p class="small muted">আগে ওই পণ্যগুলোর ' + label + " বদলান, অথবা “✎ বদলান” দিয়ে নামটা অন্য নামে মিলিয়ে দিন — তারপর মোছা যাবে।</p>" +
+            '<div class="acts"><button class="btn" id="cbDelBlockedOk" type="button">' + t("close") + "</button></div>",
+            function (m) { $("#cbDelBlockedOk", m).onclick = U.closeModal; });
+        } else toast(plan.error || "মোছা যায়নি", true);
+        return;
+      }
+      U.confirmDlg("«" + plan.name + "» " + label + " মুছবেন? কোনো পণ্যে এই নাম নেই।").then(function (ok) {
+        if (!ok) return;
+        S.deleteMaster(kind, name).then(function (res) {
+          if (res && res.ok) { toast("«" + plan.name + "» মুছে ফেলা হয়েছে ✔"); draw(); }
+          else showResult(res);
+        }).catch(function (err) { toast(String(err && err.message || err), true); });
+      });
+    }
+    draw();
+  });
+
   /* ================= স্টক গণনা ================= */
   screen("stockCount", "stockCount", function (el) {
     var canW = can("stock", 2);
@@ -649,17 +791,20 @@
       if (sccBtn) sccBtn.onclick = function () {
         var state = H.scanCountInit();
         var stopScan = null;
+        var sccBeforeClose = null;
         U.openModal("<h3>📷 স্ক্যান করে গণনা</h3>" +
           '<div class="cam-wrap"><video id="sccVideo" playsinline muted></video><div class="scan-frame" aria-hidden="true"></div></div>' +
           '<p class="small scan-guide">বারকোড ফ্রেমের ভেতরে সোজা করে ধরুন — প্রতি স্ক্যানে ১ করে যোগ হবে</p>' +
           '<p class="small muted" id="sccHint">ক্যামেরা চালু হচ্ছে…</p>' +
+          '<div class="acts"><button type="button" class="btn ghost sm" id="sccPause">⏸ ক্যামেরা থামান</button></div>' +
           '<div class="switch-row"><div class="grow">একই কোড বারবার গুনুন <span class="small muted">(বন্ধ থাকলে একই কোড ১.৫ সেকেন্ডের মধ্যে আবার গোনা হবে না)</span></div><label class="switch"><input type="checkbox" id="sccRepeat"><span class="tr"></span></label></div>' +
           '<div class="row"><label style="flex:2 1 160px">বারকোড লিখে গুনুন (ক্যামেরা না থাকলে)<input id="sccManual" inputmode="numeric" autocomplete="off"></label>' +
           '<label>&nbsp;<button type="button" class="btn ghost sm" id="sccManualGo">গুনুন</button></label></div>' +
           '<div id="sccList"></div><div id="sccUnknown"></div>' +
-          '<div class="acts"><button class="btn ghost" id="sccCancel" type="button">বাতিল</button><button class="btn accent" id="sccFinish" type="button">শেষ করুন — গণনায় বসান</button></div>',
+          '<div class="acts"><button class="btn ghost" id="sccCancel" type="button">বাতিল</button><button class="btn danger" id="sccClearAll" type="button">সব মুছুন</button><button class="btn accent" id="sccFinish" type="button">শেষ করুন — গণনায় বসান</button></div>',
           function (m) {
             var hint = $("#sccHint", m);
+            var paused = false;
             function feed(code) {
               var p = H.findProductByBarcode(D(), code);
               var res = H.scanCountReduce(state, { type: "scan", code: code, productName: p ? p.n : null, at: Date.now() });
@@ -669,20 +814,44 @@
               else if (res.action === "unknown") { U.scanFeedback(false); if (hint) hint.textContent = "⚠ এই বারকোডের পণ্য নেই: " + code + " — তালিকায় রাখা হলো, পরে পণ্য যোগ করা যাবে"; }
               drawScc();
             }
+            /* ক্যামেরার স্ক্যান আলাদা পথে — থামানো থাকলে গোনা হবে না;
+             * বারকোড লিখে গোনা থামানো অবস্থাতেও চলবে। */
+            function cameraFeed(code) { if (!paused) feed(code); }
             function drawScc() {
               var box = $("#sccList", m);
               var ls = H.scanCountLines(state);
               box.innerHTML = ls.length ? '<div class="card"><h3>গোনা হচ্ছে (' + fmt(ls.length) + "টি পণ্য)</h3>" + ls.map(function (l) {
-                return '<div class="list-item"><div class="grow"><div class="t1">' + esc(l.i) + '</div><div class="t2">গোনা: <b>' + fmt(l.actual) + "</b></div></div>" +
+                return '<div class="list-item"><div class="grow"><div class="t1">' + esc(l.i) + '</div><div class="t2">গোনা পরিমাণ সরাসরি লিখতেও পারবেন (০ লিখলে লাইন সরে যাবে)</div></div>' +
                   '<button type="button" class="btn ghost sm" data-scc-minus="' + esc(l.i) + '">−</button>' +
+                  '<input type="number" min="0" step="any" data-scc-qty="' + esc(l.i) + '" value="' + esc(l.actual) + '" style="width:76px;text-align:center" aria-label="গোনা পরিমাণ">' +
                   '<button type="button" class="btn ghost sm" data-scc-plus="' + esc(l.i) + '">＋</button>' +
                   '<button type="button" class="btn ghost sm" data-scc-rm="' + esc(l.i) + '">✕</button></div>';
               }).join("") + "</div>" : '<p class="small muted">এখনো কিছু গোনা হয়নি।</p>';
               $all("[data-scc-plus]", box).forEach(function (b) { b.onclick = function () { state = H.scanCountReduce(state, { type: "adjust", name: b.getAttribute("data-scc-plus"), delta: 1 }).state; drawScc(); }; });
               $all("[data-scc-minus]", box).forEach(function (b) { b.onclick = function () { state = H.scanCountReduce(state, { type: "adjust", name: b.getAttribute("data-scc-minus"), delta: -1 }).state; drawScc(); }; });
               $all("[data-scc-rm]", box).forEach(function (b) { b.onclick = function () { state = H.scanCountReduce(state, { type: "remove", name: b.getAttribute("data-scc-rm") }).state; drawScc(); }; });
+              /* খ৪: পরিমাণ সরাসরি টাইপ */
+              $all("[data-scc-qty]", box).forEach(function (inp) {
+                inp.addEventListener("change", function () {
+                  state = H.scanCountReduce(state, { type: "set", name: inp.getAttribute("data-scc-qty"), qty: num(inp.value) }).state;
+                  drawScc();
+                });
+                inp.addEventListener("keydown", function (e) { if (e.key === "Enter") inp.blur(); });
+              });
               var ub = $("#sccUnknown", m);
-              ub.innerHTML = state.unknown.length ? '<div class="alert">⚠ চেনা যায়নি এমন বারকোড (' + fmt(state.unknown.length) + "টি): " + state.unknown.map(esc).join(", ") + " — গণনা শেষে এগুলো দেখানো হবে, পরে পণ্য যোগ করে আবার গুনতে পারবেন।</div>" : "";
+              ub.innerHTML = state.unknown.length ? '<div class="alert">⚠ চেনা যায়নি এমন বারকোড (' + fmt(state.unknown.length) + "টি) — গণনা শেষে এগুলো দেখানো হবে, পরে পণ্য যোগ করে আবার গুনতে পারবেন।" +
+                state.unknown.map(function (code, ui2) {
+                  return '<div class="list-item"><div class="grow">' + esc(code) + '</div><button type="button" class="btn ghost sm" data-scc-unkdel="' + ui2 + '">✕ মুছুন</button></div>';
+                }).join("") + "</div>" : "";
+              $all("[data-scc-unkdel]", ub).forEach(function (b) {
+                b.onclick = function () {
+                  var idx = num(b.getAttribute("data-scc-unkdel"));
+                  state = Object.assign({}, state, { unknown: state.unknown.filter(function (c, ci) { return ci !== idx; }) });
+                  drawScc();
+                };
+              });
+              var ca = $("#sccClearAll", m);
+              if (ca) ca.disabled = !(ls.length || state.unknown.length);
             }
             drawScc();
             var rep = $("#sccRepeat", m);
@@ -691,24 +860,94 @@
             function manualFeed() { var v = val(m, "#sccManual").trim(); if (v) { feed(v); $("#sccManual", m).value = ""; } }
             manGo.onclick = manualFeed;
             $("#sccManual", m).addEventListener("keydown", function (e) { if (e.key === "Enter") manualFeed(); });
-            stopScan = U.startContinuousScan($("#sccVideo", m), hint, feed);
-            if (!stopScan && hint) hint.textContent = "এই ডিভাইসে ক্যামেরা স্ক্যান চালু নেই (PC-তে ক্যামেরা স্ক্যান হয় না) — বারকোড নম্বর লিখে গুনুন, বা ফোনের অ্যাপে স্ক্যান করুন। হাতে গণনাও আগের মতোই আছে।";
-            function closeScc() { if (stopScan) stopScan(); U.closeModal(); }
-            $("#sccCancel", m).onclick = closeScc;
+            stopScan = U.startContinuousScan($("#sccVideo", m), hint, cameraFeed);
+            var pauseBtn = $("#sccPause", m);
+            if (!stopScan) {
+              if (hint) hint.textContent = "এই ডিভাইসে ক্যামেরা স্ক্যান চালু নেই (PC-তে ক্যামেরা স্ক্যান হয় না) — বারকোড নম্বর লিখে গুনুন, বা ফোনের অ্যাপে স্ক্যান করুন। হাতে গণনাও আগের মতোই আছে।";
+              if (pauseBtn) { pauseBtn.disabled = true; pauseBtn.title = "এই ডিভাইসে ক্যামেরা স্ক্যান চালু নেই"; }
+            }
+            /* খ৪: ক্যামেরা থামান/চালু করুন — থামালে স্ক্যানার বন্ধ, চালু
+             * করলে নতুন করে শুরু (গোনা তালিকা অক্ষত থাকে)। */
+            if (pauseBtn) pauseBtn.onclick = function () {
+              if (!paused) {
+                paused = true;
+                if (stopScan) stopScan();
+                stopScan = null;
+                stopCameraTracks();
+                pauseBtn.textContent = "▶ ক্যামেরা চালু করুন";
+                if (hint) hint.textContent = "ক্যামেরা থামানো আছে — গোনা তালিকা ঠিক আছে। আবার স্ক্যান করতে “ক্যামেরা চালু করুন” চাপুন; বারকোড লিখে গোনা এখনো চলবে।";
+              } else {
+                paused = false;
+                stopScan = U.startContinuousScan($("#sccVideo", m), hint, cameraFeed);
+                pauseBtn.textContent = "⏸ ক্যামেরা থামান";
+                if (!stopScan) {
+                  pauseBtn.disabled = true;
+                  if (hint) hint.textContent = "ক্যামেরা আবার চালু হয়নি — বারকোড নম্বর লিখে গুনুন।";
+                } else if (hint) hint.textContent = "ক্যামেরা চালু হয়েছে — বারকোড ফ্রেমের ভেতরে ধরুন।";
+              }
+            };
+            function stopCameraTracks() {
+              var v = $("#sccVideo", m);
+              if (v && v.srcObject) {
+                try { v.srcObject.getTracks().forEach(function (tr) { tr.stop(); }); } catch (e) {}
+                v.srcObject = null;
+              }
+            }
+            function closeScc() { if (stopScan) stopScan(); stopScan = null; stopCameraTracks(); U.closeModal(true); }
+            /* v1.0.29: Escape/Back/বাইরে চাপেও ক্যামেরা বন্ধ + গোনা থাকলে প্রশ্ন */
+            sccBeforeClose = function (done) {
+              var n = H.scanCountLines(state).length, un = state.unknown.length;
+              if (!n && !un) { if (stopScan) stopScan(); stopScan = null; stopCameraTracks(); done(); return; }
+              U.confirmDlg("গোনা তথ্য সেভ হবে না (" + fmt(n) + "টি পণ্য গোনা হয়েছে" + (un ? ", " + fmt(un) + "টি অচেনা কোড" : "") + "), চলবে?").then(function (ok) {
+                if (!ok) { done(false); return; }
+                if (stopScan) stopScan(); stopScan = null; stopCameraTracks(); done();
+              });
+            };
+            /* খ৪: গোনা অবস্থায় বাতিলে নিশ্চিতকরণ */
+            $("#sccCancel", m).onclick = function () {
+              var n = H.scanCountLines(state).length, un = state.unknown.length;
+              if (!n && !un) { closeScc(); return; }
+              U.confirmDlg("গোনা তথ্য সেভ হবে না (" + fmt(n) + "টি পণ্য গোনা হয়েছে" + (un ? ", " + fmt(un) + "টি অচেনা কোড" : "") + "), চলবে?").then(function (ok) {
+                if (ok) closeScc();
+              });
+            };
+            /* খ৪: সব মুছুন (নিশ্চিতকরণসহ) — নতুন করে শুরু */
+            $("#sccClearAll", m).onclick = function () {
+              var n = H.scanCountLines(state).length, un = state.unknown.length;
+              if (!n && !un) return;
+              U.confirmDlg("গোনা সব মুছে যাবে (" + fmt(n) + "টি পণ্য" + (un ? ", " + fmt(un) + "টি অচেনা কোড" : "") + ")। চলবে?").then(function (ok) {
+                if (!ok) return;
+                var guardOn = state.guard !== false;
+                state = H.scanCountReduce(H.scanCountInit(), { type: "guard", on: guardOn }).state;
+                if (hint) hint.textContent = "সব মোছা হয়েছে — আবার গোনা শুরু করুন।";
+                drawScc();
+              });
+            };
             $("#sccFinish", m).onclick = function () {
               var ls = H.scanCountLines(state);
               var unknown = state.unknown.slice();
-              closeScc();
               if (!ls.length) { toast("কিছু গোনা হয়নি — গণনা বসানো হয়নি", true); return; }
-              lines = ls.map(function (l) { return { i: l.i, actual: l.actual }; });
+              closeScc();
+              /* ক২/গ৪: স্ক্যানের ফল হাতে বসানো লাইনের সঙ্গে যোগ হয় —
+               * একই পণ্য হলে পরিমাণ যোগ, হাতের লাইন কখনো নীরবে মোছে না। */
+              var hadManual = lines.some(function (l) { return H.nm(l.i || ""); });
+              var merged = lines.map(function (l) { return { i: l.i, actual: l.actual }; });
+              ls.forEach(function (l) {
+                var ex = merged.find(function (x) { return H.nm(x.i || "") && H.nk(x.i) === H.nk(l.i); });
+                if (ex) ex.actual = H.round2(num(ex.actual) + num(l.actual));
+                else merged.push({ i: l.i, actual: l.actual });
+              });
+              lines = merged;
               drawLines();
               var ub2 = $("#scUnknown", el);
               if (ub2) ub2.innerHTML = unknown.length ? '<div class="alert">⚠ স্ক্যানে চেনা যায়নি (' + fmt(unknown.length) + "টি বারকোড): " + unknown.map(esc).join(", ") + ' — এই পণ্যগুলো গণনায় আসেনি। <button type="button" class="btn ghost sm" id="scAddProd">পণ্য যোগ করতে যান</button></div>' : "";
               var ap = $("#scAddProd", el);
               if (ap) ap.onclick = function () { go("products", {}); };
-              toast("স্ক্যানের গণনা বসেছে ✔ — পার্থক্য দেখে খসড়া সংরক্ষণ করুন");
+              toast(hadManual
+                ? "স্ক্যানের গণনা হাতে বসানো লাইনের সঙ্গে যোগ হয়েছে ✔ — পার্থক্য দেখে খসড়া সংরক্ষণ করুন"
+                : "স্ক্যানের গণনা বসেছে ✔ — পার্থক্য দেখে খসড়া সংরক্ষণ করুন");
             };
-          });
+          }, { beforeClose: function (done) { if (sccBeforeClose) sccBeforeClose(done); else done(); } });
       };
       $("#scSave", el).onclick = function () {
         confirmFuture(val(el, "#scD")).then(function (fok) {

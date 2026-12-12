@@ -4,7 +4,7 @@
   var H = root.H, S = root.S, N = root.Native || {};
   /* v1.0.19: সংস্করণের একটাই উৎস — সব লেবেল (সেটিংস, PC সাইডবার)
    * এখান থেকে আসে; পুরনো হার্ডকোড লেবেল আর থাকে না। */
-  var APP_VERSION = "1.0.27";
+  var APP_VERSION = "1.0.29";
   if (!H || !S) { document.body.innerHTML = "<p style='padding:20px'>ইঞ্জিন লোড হয়নি। অ্যাপ আবার খুলুন।</p>"; return; }
 
   /* ================= i18n ================= */
@@ -286,13 +286,16 @@
    * (লুকানো), তাই ফর্মের লেখা মান ও বাইন্ডিং অক্ষত ফিরে আসে। closeModal
    * এক স্তর নামায়। confirmDlg "না" বললে নিচের ফর্ম হুবহু ফিরে পায়। */
   var modalStack = [];
-  function openModal(html, bind) {
+  /* v1.0.29: opts.beforeClose(done) — Escape/বাইরে চাপ/Back-এ বন্ধের আগে
+   * ডাকা হয়; done() ডাকলেই বন্ধ হবে (যেমন স্ক্যান-গণনায় ক্যামেরা বন্ধ +
+   * গোনা তথ্যের নিশ্চিতকরণ)। closeModal(true) জোর করে বন্ধ করে। */
+  function openModal(html, bind, opts) {
     var rootEl = $("#modalRoot");
     var back = document.createElement("div");
     back.className = "modal-back";
     back.innerHTML = '<div class="modal" role="dialog">' + html + "</div>";
     var modal = back.querySelector(".modal");
-    var entry = { back: back, modal: modal, scroll: 0 };
+    var entry = { back: back, modal: modal, scroll: 0, beforeClose: opts && opts.beforeClose };
     back.addEventListener("click", function (e) { if (e.target === back) closeModal(); });
     if (modalStack.length) {
       var prev = modalStack[modalStack.length - 1];
@@ -306,13 +309,22 @@
     if (bind) { try { bind(modal); } catch (e) { try { toast("কিছু একটা সমস্যা হয়েছে: " + String(e && e.message || e), true); } catch (e2) {} if (root.console) console.error(e); } }
     return modal;
   }
-  function closeModal() {
+  function closeModal(force) {
+    var top = modalStack.length ? modalStack[modalStack.length - 1] : null;
+    if (!force && top && top.beforeClose && !top._closing) {
+      top._closing = true;
+      try {
+        /* done() = বন্ধ করুন; done(false) = খোলা থাকুক */
+        top.beforeClose(function (ok) { top._closing = false; if (ok !== false) closeModal(true); });
+      } catch (e) { top._closing = false; closeModal(true); }
+      return;
+    }
     var res = modalStackPop(modalStack);
     if (!res.popped) { $("#modalRoot").innerHTML = ""; return; }
     if (res.popped.back.parentNode) res.popped.back.parentNode.removeChild(res.popped.back);
     if (res.top) { res.top.back.style.display = ""; res.top.modal.scrollTop = res.top.scroll || 0; }
   }
-  function closeAllModals() { while (modalStack.length) closeModal(); }
+  function closeAllModals() { while (modalStack.length) closeModal(true); }
   function modalOpen() { return modalStack.length > 0; }
   function modalDepth() { return modalStack.length; }
   try {
@@ -1474,25 +1486,18 @@
    * Web Speech API থাকলে সেটা; না থাকলে সৎ বার্তা। শোনা পাঠ্য শুধু
    * ফর্মের সারি ভরে — ইনভয়েজ কখনো নিজে থেকে সেভ হয় না। */
   function voiceListen(onPartial) {
+    /* v1.0.29 (ক৬): শোনা/বন্ধ voice.js-এর Voice.listen/stop দিয়ে —
+     * ওয়েবে rec.stop(), ফোনে HisabSpeech stop (প্লাগইনে থাকলে)। */
+    if (root.Voice && Voice.listen) return Voice.listen(onPartial);
     if (root.Native && Native.isNative && Native.isNative()) {
       return Native.speechListen("bn-BD", onPartial);
     }
-    var SR = root.SpeechRecognition || root.webkitSpeechRecognition;
-    if (!SR) return Promise.reject(new Error("NOT_AVAILABLE"));
-    return new Promise(function (resolve, reject) {
-      var rec = new SR();
-      rec.lang = "bn-BD"; rec.interimResults = true; rec.maxAlternatives = 1;
-      var done = false;
-      rec.onresult = function (ev) {
-        var txt = "", fin = false;
-        for (var i = 0; i < ev.results.length; i++) { txt += ev.results[i][0].transcript; if (ev.results[i].isFinal) fin = true; }
-        if (onPartial && txt) onPartial(txt);
-        if (fin && !done) { done = true; resolve({ text: txt.trim() }); }
-      };
-      rec.onerror = function (ev) { if (!done) { done = true; reject(new Error(String((ev && ev.error) || "FAILED").toUpperCase())); } };
-      rec.onend = function () { if (!done) { done = true; reject(new Error("NO_MATCH")); } };
-      try { rec.start(); } catch (e) { reject(new Error("FAILED")); }
-    });
+    return Promise.reject(new Error("NOT_AVAILABLE"));
+  }
+  function voiceStop() {
+    if (root.Voice && Voice.stop) return Voice.stop();
+    if (root.Native && Native.speechStop) { Native.speechStop(); return true; }
+    return false;
   }
   function voiceErrorText(e) {
     var c = String((e && e.message) || e || "");
@@ -1500,6 +1505,7 @@
     if (c.indexOf("LANGUAGE") >= 0) return "এই ফোনে বাংলা ভয়েস চেনার সুবিধা নেই (Google-এর বাংলা ভাষা-প্যাক লাগতে পারে) — হাতে লিখুন।";
     if (c.indexOf("NOT_AVAILABLE") >= 0 || c.indexOf("NOT-ALLOWED") >= 0) return "এই ডিভাইসে ভয়েস এন্ট্রি চালু নেই — ফোনের অ্যাপে মাইক বোতাম কাজ করবে; এখানে হাতে লিখুন।";
     if (c.indexOf("NETWORK") >= 0) return "ভয়েস চেনার জন্য ইন্টারনেট লাগছে — সংযোগ দেখে আবার চেষ্টা করুন, বা হাতে লিখুন।";
+    if (c.indexOf("STOPPED") >= 0) return "শোনা বন্ধ করা হয়েছে — আবার বলতে 🎙 চাপুন, বা হাতে লিখুন।";
     if (c.indexOf("NO_MATCH") >= 0 || c.indexOf("SPEECH_TIMEOUT") >= 0 || c.indexOf("NO-SPEECH") >= 0) return "কিছু শোনা যায়নি — আবার বলুন, বা হাতে লিখুন।";
     return "ভয়েস চেনা যায়নি — আবার চেষ্টা করুন, বা হাতে লিখুন।";
   }
@@ -2803,17 +2809,33 @@
       if (vc) vc.onclick = function () {
         var note = row.querySelector("[data-voicenote]");
         var nameInpV = row.querySelector('[data-f="i"]'), qInpV = row.querySelector('[data-f="q"]'), uInpV = row.querySelector('[data-f="u"]');
-        vc.disabled = true;
-        if (note) note.textContent = "🎙 শুনছি… বলুন (যেমন: মি-ও টুনা পাঁচটা)";
-        voiceListen(function (partial) { if (note) note.textContent = "🎙 শুনছি: " + partial; }).then(function (r) {
-          vc.disabled = false;
-          var text = (r && r.text) || "";
-          if (!text) { if (note) note.textContent = "কিছু শোনা যায়নি — আবার বলুন, বা হাতে লিখুন।"; return; }
+        /* v1.0.29 (ক৬): শোনার সময় বাটনটাই "⏹ বন্ধ" — আবার চাপলেই থামে */
+        if (row._voiceListening) { voiceStop(); return; }
+        row._voiceListening = true;
+        vc.textContent = "⏹ বন্ধ";
+        if (note) note.textContent = "🎙 শুনছি… বলুন (যেমন: মি-ও টুনা পাঁচটা) — থামাতে ⏹ বন্ধ চাপুন";
+        function voiceDone() { row._voiceListening = false; vc.textContent = "🎙"; vc.disabled = false; }
+        /* v1.0.29 (খ২): শোনা লেখা বদলানোর ঘর + "আবার মেলান" — একই
+         * পার্সার আবার চলে সারি ভরে; সেভ কখনো নিজে থেকে হয় না। */
+        function showVoiceEdit(text, msg) {
+          if (!note) return;
+          note.innerHTML = '<div>' + esc(msg) + '</div>' +
+            '<div class="row"><label style="flex:2 1 160px">শোনা লেখা (বদলানো যায়)<input data-voiceedit="1" value="' + esc(text) + '" autocomplete="off"></label>' +
+            '<label>&nbsp;<button type="button" class="btn ghost sm" data-voicerematch="1">আবার মেলান</button></label></div>';
+          var rb = note.querySelector("[data-voicerematch]");
+          if (rb) rb.onclick = function () {
+            var ed = note.querySelector("[data-voiceedit]");
+            var t2 = ed ? H.nm(ed.value) : "";
+            if (!t2) { toast("শোনা লেখাটা খালি — কিছু লিখে আবার মেলান", true); return; }
+            applyVoiceText(t2);
+          };
+        }
+        function applyVoiceText(text) {
           var products = (D().k || []).map(function (p) { return { id: p.id || "", n: p.n, brand: p.brand || "" }; });
           var whoInp = el.querySelector("#" + prefix + "Who");
           var supKey = (!isS && root.BillScan && whoInp && whoInp.value) ? BillScan.supplierKeyOf(whoInp.value) : "";
           var parsed = root.Voice ? Voice.parseVoiceUtterance(text, products, { aliases: D().aliases || [], supplierKey: supKey }) : null;
-          if (!parsed) { if (note) note.textContent = "🎙 শুনেছি: «" + text + "» — হাতে বসান।"; return; }
+          if (!parsed) { showVoiceEdit(text, "🎙 শুনেছি: «" + text + "» — হাতে বসান।"); return; }
           function openPicker() {
             if (nameInpV) { nameInpV.focus(); nameInpV.dispatchEvent(new Event("input", { bubbles: true })); }
           }
@@ -2828,18 +2850,18 @@
               else if (prc && num(prc.cp) > 0) uInpV.value = prc.cp;
             }
             row.style.outline = "";
-            if (note) note.textContent = "🎙 শুনেছি: «" + text + "» — বসেছে: " + parsed.match.productName + " × " + fmt(parsed.qty) + " (ঠিক আছে কিনা দেখে নিন)";
+            showVoiceEdit(text, "🎙 শুনেছি: «" + text + "» — বসেছে: " + parsed.match.productName + " × " + fmt(parsed.qty) + " (ঠিক আছে কিনা দেখে নিন)");
           } else if (parsed.status === "uncertain") {
             row.style.outline = "2px solid #e8a13a";
             if (parsed.match && parsed.match.status === "matched") {
               nameInpV.value = parsed.match.productName;
               nameInpV.dispatchEvent(new Event("change", { bubbles: true }));
-              if (note) note.textContent = "🎙 শুনেছি: «" + text + "» — পণ্য মিলেছে (" + parsed.match.productName + "), পরিমাণটা হাতে বসান।";
+              showVoiceEdit(text, "🎙 শুনেছি: «" + text + "» — পণ্য মিলেছে (" + parsed.match.productName + "), পরিমাণটা হাতে বসান।");
               if (qInpV) qInpV.focus();
             } else {
               nameInpV.value = parsed.productPhrase || text;
               var sug = (parsed.match && parsed.match.suggestions || []).map(function (s) { return s.productName; }).join(", ");
-              if (note) note.textContent = "🎙 শুনেছি: «" + text + "» — নিশ্চিত মেলেনি" + (sug ? "; কাছাকাছি: " + sug : "") + " — পণ্য বেছে নিন।" + (parsed.qtyFound ? " পরিমাণ শুনেছি: " + fmt(parsed.qty) : "");
+              showVoiceEdit(text, "🎙 শুনেছি: «" + text + "» — নিশ্চিত মেলেনি" + (sug ? "; কাছাকাছি: " + sug : "") + " — পণ্য বেছে নিন।" + (parsed.qtyFound ? " পরিমাণ শুনেছি: " + fmt(parsed.qty) : ""));
               if (parsed.qtyFound) qInpV.value = parsed.qty;
               openPicker();
             }
@@ -2847,12 +2869,18 @@
             row.style.outline = "2px solid #d9534f";
             nameInpV.value = parsed.productPhrase || text;
             if (parsed.qtyFound) qInpV.value = parsed.qty;
-            if (note) note.textContent = "🎙 শুনেছি: «" + text + "» — মেলেনি, হাতে ঠিক করুন।";
+            showVoiceEdit(text, "🎙 শুনেছি: «" + text + "» — মেলেনি, হাতে ঠিক করুন।");
             openPicker();
           }
           refresh();
+        }
+        voiceListen(function (partial) { if (note) note.textContent = "🎙 শুনছি: " + partial + " — থামাতে ⏹ বন্ধ চাপুন"; }).then(function (r) {
+          voiceDone();
+          var text = (r && r.text) || "";
+          if (!text) { if (note) note.textContent = "কিছু শোনা যায়নি — আবার বলুন, বা হাতে লিখুন।"; return; }
+          applyVoiceText(text);
         }).catch(function (e) {
-          vc.disabled = false;
+          voiceDone();
           if (note) note.textContent = voiceErrorText(e);
         });
       };
@@ -3022,7 +3050,12 @@
    * নেই — সৎ বার্তা + হাতে এন্ট্রির পথ। পার্সার/মিল billscan.js-এ
    * (বিশুদ্ধ, node-পরীক্ষিত)। সেভ যায় আগের addPurchase পথেই — টাকার
    * হিসাব বদলায় না; ঘাটতিতে স্টক=পেয়েছি, প্রদেয়=বিল (engine-এর মডেল)। */
-  function purchaseExtraHTML(o) {
+  /* v1.0.29 (গ৩/খ৮): বিলের ছবি যোগ/বদল/মোছা + দাবি-নোট বদল —
+   * ইনভয়েজ পর্দা ও ক্রয়-বিবরণ মোডাল দুই জায়গাতেই একই নিয়ন্ত্রণ।
+   * যার ক্রয় বদলের অনুমতি আছে শুধু সে-ই দেখবে/পারবে। */
+  function purchaseExtraHTML(o, pfx) {
+    pfx = pfx || "iv";
+    var canEditP = can("purchase", 2);
     var html = "";
     var sh = H.purchaseShortages(o);
     if (sh.length) {
@@ -3031,22 +3064,94 @@
       }).join("; ") + "</div>" +
         kv("দাবি-নোট", esc(o.claimNote || H.shortageClaimNote(o))) +
         kv("দাবির অবস্থা", o.claimSettled ? "মিটেছে ✔" : "বাকি আছে", o.claimSettled ? "ok" : "warn-t") +
-        (can("purchase", 2) ? '<div class="acts"><button class="btn ghost sm" id="ivClaimToggle" type="button">' + (o.claimSettled ? "আবার বাকি করুন" : "দাবি মিটেছে") + "</button></div>" : "");
+        (canEditP ? '<div class="acts"><button class="btn ghost sm" id="' + pfx + 'ClaimToggle" type="button">' + (o.claimSettled ? "আবার বাকি করুন" : "দাবি মিটেছে") + "</button>" +
+          '<button class="btn ghost sm" id="' + pfx + 'ClaimEdit" type="button">✎ দাবি-নোট বদলান</button></div>' +
+          '<div id="' + pfx + 'ClaimEditBox" style="display:none">' +
+          '<label>দাবি-নোট<input id="' + pfx + 'ClaimNoteInp" value="' + esc(o.claimNote || "") + '"></label>' +
+          '<p class="small muted">নোট খালি করে সেভ করলে ঘাটতির হিসাব থেকে তৈরি নোট আবার দেখাতে পারে। টাকার হিসাব বদলাবে না।</p>' +
+          '<div class="acts"><button class="btn sm" id="' + pfx + 'ClaimSave" type="button">নোট সেভ করুন</button>' +
+          '<button class="btn ghost sm" id="' + pfx + 'ClaimCancel" type="button">' + t("cancel") + "</button></div></div>" : "");
+    } else if (canEditP && o.claimNote) {
+      html += kv("দাবি-নোট", esc(o.claimNote)) +
+        '<div class="acts"><button class="btn ghost sm" id="' + pfx + 'ClaimEdit" type="button">✎ দাবি-নোট বদলান</button></div>' +
+        '<div id="' + pfx + 'ClaimEditBox" style="display:none">' +
+        '<label>দাবি-নোট<input id="' + pfx + 'ClaimNoteInp" value="' + esc(o.claimNote || "") + '"></label>' +
+        '<p class="small muted">নোট খালি করে সেভ করলে ঘাটতির হিসাব থেকে তৈরি নোট আবার দেখাতে পারে। টাকার হিসাব বদলাবে না।</p>' +
+        '<div class="acts"><button class="btn sm" id="' + pfx + 'ClaimSave" type="button">নোট সেভ করুন</button>' +
+        '<button class="btn ghost sm" id="' + pfx + 'ClaimCancel" type="button">' + t("cancel") + "</button></div></div>";
     }
     if (o.billPhoto && String(o.billPhoto).indexOf("data:") === 0) {
-      html += '<div><div class="small muted">বিলের ছবি</div><img class="thumb" id="ivBillPhoto" style="width:120px;height:120px;cursor:pointer" src="' + esc(o.billPhoto) + '" alt="বিলের ছবি"></div>';
+      html += '<div><div class="small muted">বিলের ছবি</div><img class="thumb" id="' + pfx + 'BillPhoto" style="width:120px;height:120px;cursor:pointer" src="' + esc(o.billPhoto) + '" alt="বিলের ছবি"></div>';
     } else if (o.billPhoto) {
       html += '<p class="small muted">বিলের ছবি এই ডিভাইসে এখনো আসেনি (সিঙ্ক হলে দেখা যাবে)।</p>';
     }
+    if (canEditP) {
+      html += '<div class="acts noprint">' +
+        (o.billPhoto
+          ? '<button class="btn ghost sm" id="' + pfx + 'PhotoChange" type="button">ছবি বদলান</button>' +
+            '<button class="btn ghost sm" id="' + pfx + 'PhotoDel" type="button">✕ ছবি মুছুন</button>'
+          : '<button class="btn ghost sm" id="' + pfx + 'PhotoAdd" type="button">📷 ছবি যোগ করুন</button>') +
+        "</div>";
+    }
     return html;
   }
-  function bindPurchaseExtra(m, o) {
-    var img = $("#ivBillPhoto", m);
+  function bindPurchaseExtra(m, o, pfx, afterChange) {
+    pfx = pfx || "iv";
+    afterChange = afterChange || function () { closeModal(); invoiceDetail("p", o.id); };
+    var img = $("#" + pfx + "BillPhoto", m);
     if (img) img.onclick = function () { openPhotoViewer(o.billPhoto, "বিলের ছবি — " + (o.no || "")); };
-    var tg = $("#ivClaimToggle", m);
+    var tg = $("#" + pfx + "ClaimToggle", m);
     if (tg) tg.onclick = function () {
       S.setClaimSettled(o.id, !o.claimSettled).then(function (res) {
-        if (showResult(res, o.claimSettled ? "দাবি আবার বাকি করা হয়েছে" : "দাবি মিটেছে ✔")) { closeModal(); invoiceDetail("p", o.id); }
+        if (showResult(res, o.claimSettled ? "দাবি আবার বাকি করা হয়েছে" : "দাবি মিটেছে ✔")) afterChange();
+      });
+    };
+    var ce = $("#" + pfx + "ClaimEdit", m);
+    if (ce) ce.onclick = function () {
+      var box = $("#" + pfx + "ClaimEditBox", m);
+      if (box) { box.style.display = ""; var inp = $("#" + pfx + "ClaimNoteInp", m); if (inp) inp.focus(); }
+    };
+    var cc = $("#" + pfx + "ClaimCancel", m);
+    if (cc) cc.onclick = function () { var box = $("#" + pfx + "ClaimEditBox", m); if (box) box.style.display = "none"; };
+    var cs = $("#" + pfx + "ClaimSave", m);
+    if (cs) cs.onclick = function () {
+      cs.disabled = true;
+      S.updateClaimNote(o.id, val(m, "#" + pfx + "ClaimNoteInp")).then(function (res) {
+        cs.disabled = false;
+        if (showResult(res, "দাবি-নোট সেভ হয়েছে ✔")) afterChange();
+      }).catch(function (e) { cs.disabled = false; toast(String(e && e.message || e), true); });
+    };
+    function pickBillPhoto() {
+      openModal("<h3>📷 বিলের ছবি</h3>" +
+        '<div class="acts"><button class="btn" id="bpCam" type="button">📷 ছবি তুলুন</button>' +
+        '<button class="btn ghost" id="bpGal" type="button">🖼 গ্যালারি থেকে</button>' +
+        '<button class="btn ghost" id="bpCancel" type="button">' + t("cancel") + "</button></div>",
+        function (mm) {
+          $("#bpCancel", mm).onclick = closeModal;
+          function goPick(useCamera) {
+            closeModal();
+            N.pickImageForScan(useCamera).then(function (r) {
+              if (!r || !r.ok) { if (r && r.error) toast(r.error, true); return; }
+              S.setBillPhoto(o.id, r.dataUrl).then(function (res) {
+                if (showResult(res, "বিলের ছবি সেভ হয়েছে ✔")) afterChange();
+              }).catch(function (e) { toast(String(e && e.message || e), true); });
+            });
+          }
+          $("#bpCam", mm).onclick = function () { goPick(true); };
+          $("#bpGal", mm).onclick = function () { goPick(false); };
+        });
+    }
+    var pa = $("#" + pfx + "PhotoAdd", m);
+    if (pa) pa.onclick = pickBillPhoto;
+    var pc = $("#" + pfx + "PhotoChange", m);
+    if (pc) pc.onclick = pickBillPhoto;
+    var pd = $("#" + pfx + "PhotoDel", m);
+    if (pd) pd.onclick = function () {
+      confirmDlg("বিলের ছবি মুছবেন? ছবিটা প্রমাণ — মুছলে ফেরত আসবে না, সব ডিভাইস থেকে মুছে যাবে।").then(function (ok) {
+        if (!ok) return;
+        S.setBillPhoto(o.id, null).then(function (res) {
+          if (showResult(res, "বিলের ছবি মুছে ফেলা হয়েছে")) afterChange();
+        }).catch(function (e) { toast(String(e && e.message || e), true); });
       });
     };
   }
@@ -3104,7 +3209,7 @@
         return;
       }
       openModal("<h3>📷 বিল স্ক্যান</h3>" +
-        '<p class="small muted">সরবরাহকারীর ছাপা বিলের ছবি তুলুন বা গ্যালারি থেকে বাছুন। ইংরেজি ছাপা বিল ভালো পড়া যায়; বাংলা লেখা বিলে হাতে এন্ট্রি লাগতে পারে। ছবিটা ক্রয়ের সঙ্গে থেকে যাবে।</p>' +
+        '<p class="small muted">সরবরাহকারীর ছাপা বিলের ছবি তুলুন বা গ্যালারি থেকে বাছুন। <b>পুরো বিল ফ্রেমে রাখুন, সোজা করে কাছ থেকে তুলুন</b> — অন্য ফোনের স্ক্রিনের ছবিতে লেখা ঝাপসা হয়, পড়া নাও যেতে পারে। ইংরেজি ছাপা বিল ভালো পড়া যায়; বাংলা লেখা বিলে হাতে এন্ট্রি লাগতে পারে। ছবিটা ক্রয়ের সঙ্গে থেকে যাবে।</p>' +
         '<div class="acts"><button class="btn" id="bsCam" type="button">📷 ছবি তুলুন</button><button class="btn ghost" id="bsGal" type="button">🖼 গ্যালারি থেকে</button><button class="btn ghost" id="bsCancel" type="button">' + t("cancel") + "</button></div>",
         function (m) {
           $("#bsCancel", m).onclick = closeModal;
@@ -3117,16 +3222,40 @@
     N.pickImageForScan(useCamera).then(function (r) {
       if (!r || !r.ok) { if (r && r.error) toast(r.error, true); return; }
       toast("বিল পড়া হচ্ছে…");
-      return N.recognizeText(r.dataUrl).then(function (ocr) {
-        var parsed = root.BillScan.parseBill(ocr);
+      /* v1.0.28: প্রথম পাসে লাইন না পেলে ছবি ৯০°/২৭০° ঘুরিয়ে আবার
+       * পড়া হয় (ল্যান্ডস্কেপ বিল)। কোনো পাসেই লাইন না মিললে গার্বেজ
+       * না বসিয়ে সৎ বার্তা + আবার তোলা/গ্যালারি/হাতে লেখার পথ। */
+      function attempt(dataUrl) {
+        return N.recognizeText(dataUrl).then(function (ocr) {
+          return root.BillScan.parseBill(ocr, { today: today() });
+        });
+      }
+      function score(p) {
+        return (p.items || []).length * 10 + (p.billTotal > 0 && Math.abs(p.lineSum - p.billTotal) <= 1 ? 5 : 0) + (p.supplierName ? 1 : 0);
+      }
+      attempt(r.dataUrl).then(function (parsed) {
+        if (parsed.items.length) return parsed;
+        var chain = Promise.resolve(parsed);
+        [90, 270].forEach(function (deg) {
+          chain = chain.then(function (best) {
+            if (best.items.length) return best;
+            if (!N.rotateImage) return best;
+            return N.rotateImage(r.dataUrl, deg).then(attempt)
+              .then(function (p2) { return score(p2) > score(best) ? p2 : best; })
+              .catch(function () { return best; });
+          });
+        });
+        return chain;
+      }).then(function (parsed) {
         if (!parsed.items.length) {
           openModal("<h3>বিল পড়া যায়নি</h3>" +
-            '<p>ছবি থেকে পণ্যের লাইন পড়া যায়নি। আলোতে সোজা করে আবার তুলুন, অথবা হাতে ক্রয় লিখুন।</p>' +
+            '<p>বিল পড়া যায়নি — সোজা করে কাছ থেকে আবার ছবি তুলুন। পুরো বিলটা ফ্রেমে রাখুন; স্ক্রিনের ছবি বা ঝাপসা ছবিতে লেখা পড়া যায় না।</p>' +
             (parsed.supplierName ? kv("পড়া গেছে", esc(parsed.supplierName)) : "") +
-            '<div class="acts"><button class="btn" id="bsRetry" type="button">আবার ছবি তুলুন</button><button class="btn ghost" id="bsManual2" type="button">হাতে ক্রয় লিখুন</button><button class="btn ghost" id="bsClose2" type="button">' + t("close") + "</button></div>",
+            '<div class="acts"><button class="btn" id="bsRetry" type="button">আবার ছবি তুলুন</button><button class="btn ghost" id="bsGal2" type="button">গ্যালারি থেকে</button><button class="btn ghost" id="bsManual2" type="button">হাতে ক্রয় লিখুন</button><button class="btn ghost" id="bsClose2" type="button">' + t("close") + "</button></div>",
             function (m) {
               $("#bsClose2", m).onclick = closeModal;
               $("#bsRetry", m).onclick = function () { closeModal(); runBillScan(true); };
+              $("#bsGal2", m).onclick = function () { closeModal(); runBillScan(false); };
               $("#bsManual2", m).onclick = function () { closeModal(); go("purchaseForm", {}); };
             });
           return;
@@ -3143,9 +3272,11 @@
     return { key: "new", label: "নতুন পণ্য", cls: "bad" };
   }
   function scanProductCreate(line, onDone) {
-    var brands = H.productBrands(D());
+    var brands = H.masterList ? H.masterList(D(), "brands") : H.productBrands(D());
     var firstTok = root.BillScan.normName(line.rawName).split(" ")[0] || "";
-    var brandGuess = brands.find(function (b) { return root.BillScan.normName(b).split(" ")[0] === firstTok; }) || "";
+    /* v1.0.29: অনুমান তালিকার আসল বানানে মেলে (matchMasterName) */
+    var brandGuess = (H.matchMasterName && H.matchMasterName(D(), "brands", firstTok)) ||
+      brands.find(function (b) { return root.BillScan.normName(b).split(" ")[0] === firstTok; }) || "";
     var cleanName = H.nm(line.rawName.replace(/[^A-Za-z0-9\u0980-\u09FF .\-]/g, " "));
     openModal("<h3>নতুন পণ্য</h3>" +
       '<label>পণ্যের নাম<input id="bsPn" value="' + esc(cleanName) + '"></label>' +
@@ -3153,7 +3284,7 @@
       '<label>ক্যাটাগরি<input id="bsPc" list="bsCatList" autocomplete="off"></label>' +
       '<label>বিক্রয় মূল্য (৳)<input id="bsPs" type="number" min="0" step="any"></label></div>' +
       '<datalist id="bsBrandList">' + brands.map(function (b) { return '<option value="' + esc(b) + '">'; }).join("") + "</datalist>" +
-      '<datalist id="bsCatList">' + H.productCategories(D()).map(function (c) { return '<option value="' + esc(c) + '">'; }).join("") + "</datalist>" +
+      '<datalist id="bsCatList">' + (H.masterList ? H.masterList(D(), "categories") : H.productCategories(D())).map(function (c) { return '<option value="' + esc(c) + '">'; }).join("") + "</datalist>" +
       '<p class="small muted">বিলে লেখা ছিল: ' + esc(line.rawName) + " — নাম ঠিক করে সেভ করুন; বাকি তথ্য পরে পণ্য থেকে বদলানো যাবে।</p>" +
       '<div class="acts"><button class="btn" id="bsPSave" type="button">' + t("save") + '</button><button class="btn ghost" id="bsPCancel" type="button">' + t("cancel") + "</button></div>",
       function (m) {
@@ -3185,7 +3316,11 @@
       }).join(" ");
       return '<div class="item-row" data-bsline="' + i + '">' +
         '<div class="row"><span class="badge ' + status.cls + '" data-bsstatus="1">' + status.label + '</span>' +
-        '<span class="small muted">বিলে: ' + esc(line.rawName) + (line.via === "alias" ? " (আগের শেখা মিল)" : "") + "</span></div>" +
+        (line.manual ? '<span class="badge">হাতে যোগ</span>' : "") +
+        '<span class="small muted">' + (line.manual ? "হাতে যোগ করা লাইন" : "বিলে: " + esc(line.rawName) + (line.via === "alias" ? " (আগের শেখা মিল)" : "")) + "</span>" +
+        '<span style="flex:1"></span>' +
+        '<button type="button" class="btn ghost sm" data-copyline="' + i + '">⧉ কপি</button>' +
+        '<button type="button" class="btn ghost sm" data-delline="' + i + '">✕ বাদ</button></div>' +
         '<div class="row"><label style="flex:2 1 180px">পণ্য<input data-f="product" list="bsProducts" value="' + esc(line.productName) + '" placeholder="পণ্য বাছুন বা লিখুন" autocomplete="off"></label>' +
         '<label>&nbsp;<button type="button" class="btn ghost sm" data-newprod="' + i + '">＋ নতুন পণ্য</button></label></div>' +
         (sug ? '<div class="acts" style="margin:2px 0">' + sug + "</div>" : "") +
@@ -3200,7 +3335,9 @@
         '<div class="small" data-bsmsg="1"></div></div>';
     }
     el.innerHTML = '<div class="card"><h2>বিল স্ক্যান — যাচাই করে সেভ করুন</h2>' +
-      (st.photo ? '<img class="thumb" id="bsPhoto" style="width:110px;height:110px;cursor:pointer" src="' + esc(st.photo) + '" alt="বিলের ছবি">' : "") +
+      (st.photo ? '<img class="thumb" id="bsPhoto" style="width:110px;height:110px;cursor:pointer" src="' + esc(st.photo) + '" alt="বিলের ছবি">' : '<p class="small muted">বিলের ছবি নেই — ক্রয় ছবি ছাড়াই সেভ হবে।</p>') +
+      '<div class="acts"><button type="button" class="btn ghost sm" id="bsRescan">আবার স্ক্যান</button>' +
+      (st.photo ? '<button type="button" class="btn ghost sm" id="bsPhotoDel">✕ ছবি বাদ</button>' : "") + "</div>" +
       '<div class="row"><label>তারিখ<input type="date" id="bsDate" value="' + esc(st.date) + '"></label>' +
       branchFieldHTML("bsBranch", st.branchId) + "</div>" +
       '<div class="row"><label>সরবরাহকারী<select id="bsSupplier">' +
@@ -3208,10 +3345,13 @@
       '<option value="__new"' + (st.supplierNew ? " selected" : "") + ">＋ নতুন সরবরাহকারী</option></select></label>" +
       '<label id="bsSupNewWrap"' + (st.supplierNew ? "" : ' style="display:none"') + '>নতুন সরবরাহকারীর নাম<input id="bsSupNew" value="' + esc(st.rawSupplier || st.supplierName) + '"></label></div>' +
       (st.rawSupplier && st.rawSupplier !== st.supplierName ? '<p class="small muted">বিলে লেখা: ' + esc(st.rawSupplier) + "</p>" : "") +
+      ((st.warnings || []).indexOf("date-future") >= 0 ? '<div class="alert">⚠ বিলের তারিখ ভবিষ্যতের পড়া হয়েছে — আজকের তারিখ বসানো হয়েছে, যাচাই করে ঠিক করুন।</div>' : "") +
       '<div id="bsDup"></div>' +
       "<h3>পণ্যের লাইন</h3>" +
       '<datalist id="bsProducts">' + products.map(function (p) { return '<option value="' + esc(p.n) + '">'; }).join("") + "</datalist>" +
       '<div id="bsLines">' + st.lines.map(lineHTML).join("") + "</div>" +
+      (st.lines.length ? "" : '<p class="empty">কোনো লাইন নেই — “＋ লাইন যোগ করুন” দিয়ে হাতে লাইন বসান, বা বাতিল করে আবার স্ক্যান করুন।</p>') +
+      '<div class="acts"><button type="button" class="btn ghost" id="bsAddLine">＋ লাইন যোগ করুন</button></div>' +
       '<div class="row"><label>বিলের মোট (৳)<input id="bsBillTotal" type="number" min="0" step="any" value="' + esc(st.billTotal) + '"></label>' +
       '<label>পরিশোধ করেছেন (৳)<input id="bsPaid" type="number" min="0" step="any" value="' + esc(st.paid) + '"></label>' +
       '<label>কোন মাধ্যমে<select id="bsPm">' + mediumOptions(st.pm || "নগদ") + "</select></label></div>" +
@@ -3288,8 +3428,64 @@
     });
     var claimEl = $("#bsClaim", el);
     if (claimEl) claimEl.addEventListener("input", function () { st.claimTouched = true; st.claimNote = claimEl.value; });
+    /* v1.0.29 (ক০/ক৪/খ১): লাইন বাদ/কপি/হাতে যোগ, ছবি বাদ/আবার স্ক্যান।
+     * পর্দা আবার আঁকার আগে refresh() দিয়ে বসানো সব মান ধরে রাখা হয় —
+     * অন্য লাইনের এডিট হারায় না। বাতিলে প্রশ্ন আসে। */
+    var bsDirty = !!st._bsDirty;
+    el.addEventListener("input", function () { bsDirty = true; st._bsDirty = true; });
+    function bsRerender() { st._bsDirty = true; rerender(); }
+    $all("[data-delline]", el).forEach(function (b) {
+      b.onclick = function () {
+        refresh();
+        var i = num(b.getAttribute("data-delline"));
+        var line = st.lines[i];
+        if (!line) return;
+        confirmDlg("এই লাইনটা বাদ দেবেন? (" + (line.productName || line.rawName || "খালি লাইন") + ")").then(function (ok) {
+          if (!ok) return;
+          st.lines.splice(i, 1);
+          bsRerender();
+        });
+      };
+    });
+    $all("[data-copyline]", el).forEach(function (b) {
+      b.onclick = function () {
+        refresh();
+        var i = num(b.getAttribute("data-copyline"));
+        var line = st.lines[i];
+        if (!line) return;
+        var copy = JSON.parse(JSON.stringify(line));
+        /* কপি হাতে-যোগ হলে alias শেখা হবে না (manual থাকে); স্ক্যানের
+         * কপিতে rawName থাকে, তাই শেখা মিল চলবে। */
+        st.lines.splice(i + 1, 0, copy);
+        bsRerender();
+      };
+    });
+    var addLineBtn = $("#bsAddLine", el);
+    if (addLineBtn) addLineBtn.onclick = function () {
+      refresh();
+      st.lines.push({
+        rawName: "", productName: "", status: "new", via: "manual", score: 0,
+        sizeMismatch: false, suggestions: [], qty: "", rate: "", total: "", rq: "",
+        batch: "", expiry: "", warnings: [], manual: true
+      });
+      bsRerender();
+    };
+    var photoDelBtn = $("#bsPhotoDel", el);
+    if (photoDelBtn) photoDelBtn.onclick = function () {
+      refresh();
+      st.photo = "";
+      bsRerender();
+    };
+    var rescanBtn = $("#bsRescan", el);
+    if (rescanBtn) rescanBtn.onclick = function () {
+      refresh();
+      confirmDlg("আবার স্ক্যান করলে এখন বসানো তথ্য বদলে নতুন স্ক্যানের তথ্য আসবে। চলবে?").then(function (ok) {
+        if (ok) startBillScan();
+      });
+    };
     $all("[data-sug]", el).forEach(function (b) {
       b.onclick = function () {
+        refresh(); /* ক৪: সাজেশন চাপলেও অন্য লাইনের এডিট থাকে */
         var parts = b.getAttribute("data-sug").split(":");
         var line = st.lines[num(parts[0])], sug = line.suggestions[num(parts[1])];
         if (!sug) return;
@@ -3312,14 +3508,25 @@
     });
     var photoImg = $("#bsPhoto", el);
     if (photoImg) photoImg.onclick = function () { openPhotoViewer(st.photo, "বিলের ছবি"); };
-    $("#bsCancel", el).onclick = function () { back(); };
+    $("#bsCancel", el).onclick = function () {
+      /* ক৪: বসানো তথ্য থাকলে প্রশ্ন ছাড়া বাতিল নয় */
+      if (bsDirty || st.lines.length) {
+        confirmDlg("বসানো তথ্য সেভ হবে না, চলবে?").then(function (ok) { if (ok) back(); });
+      } else back();
+    };
     $("#bsSave", el).onclick = function () {
       refresh();
       var msgEl = $("#bsMsg", el);
-      var bad = st.lines.filter(function (l) { return scanLineStatus(st, l).key !== "matched" || !(num(l.qty) > 0); });
+      if (!st.lines.length) { msgEl.textContent = "কোনো লাইন নেই — “＋ লাইন যোগ করুন” দিয়ে লাইন বসান, বা বাতিল করুন।"; return; }
+      var zeroQty = st.lines.filter(function (l) { return !(num(l.qty) > 0); });
+      if (zeroQty.length) {
+        msgEl.textContent = "পরিমাণ ০ বা খালি আছে এই লাইনে: " + zeroQty.map(function (l) { return l.productName || l.rawName || "হাতে যোগ করা লাইন"; }).join(", ") + " — পরিমাণ বসান, না হলে “✕ বাদ” দিয়ে লাইনটা বাদ দিন।";
+        return;
+      }
+      var bad = st.lines.filter(function (l) { return scanLineStatus(st, l).key !== "matched"; });
       if (!st.supplierName) { msgEl.textContent = "সরবরাহকারীর নাম দিন।"; return; }
       if (bad.length) {
-        msgEl.textContent = "এই লাইনগুলোতে পণ্য মেলানো বাকি: " + bad.map(function (l) { return l.rawName; }).join(", ") + " — পণ্য বাছুন বা নতুন পণ্য যোগ করুন।";
+        msgEl.textContent = "এই লাইনগুলোতে পণ্য মেলানো বাকি: " + bad.map(function (l) { return l.rawName || l.productName || "হাতে যোগ করা লাইন"; }).join(", ") + " — পণ্য বাছুন বা নতুন পণ্য যোগ করুন।";
         return;
       }
       var items = st.lines.map(function (l) {
@@ -3331,6 +3538,16 @@
         dv: 0, du: "৳", dueDate: "", branchId: st.branchId,
         paid: num(st.paid), pm: st.pm, billPhoto: st.photo, claimNote: st.claimNote, src: "scan"
       };
+      var sumNow = H.round2(st.lines.reduce(function (a, l) { return a + H.round2(num(l.qty) * num(l.rate)); }, 0));
+      if (st.billTotal > 0 && Math.abs(sumNow - st.billTotal) > 1) {
+        confirmDlg("লাইনের যোগফল " + money(sumNow) + " বিলের মোট " + money(st.billTotal) + "-এর সঙ্গে মিলছে না (ফারাক " + money(Math.abs(sumNow - st.billTotal)) + ")।\nলাইনগুলো যাচাই করেছেন তো? তবুও সেভ করবেন?").then(function (ok) {
+          if (ok) doScanSave(input, st, items, alerts);
+        });
+        return;
+      }
+      doScanSave(input, st, items, alerts);
+    };
+    function doScanSave(input, st, items, alerts) {
       var btn = $("#bsSave", el); btn.disabled = true;
       S.addPurchase(input).then(function (res) {
         btn.disabled = false;
@@ -3352,7 +3569,8 @@
       }
       /* শেখা মিল সংরক্ষণ — পরের বার একই লেখা নিজে থেকে মিলবে */
       var skey = root.BillScan.supplierKeyOf(st2.supplierName, st2.supplierId || "");
-      var aliasList = st2.lines.map(function (l) {
+      /* ক০: হাতে যোগ করা লাইন থেকে alias শেখা হয় না */
+      var aliasList = st2.lines.filter(function (l) { return !l.manual && l.rawName; }).map(function (l) {
         var pr = H.prod(D(), l.productName) || {};
         return root.BillScan.makeAlias(skey, l.rawName, { id: pr.id || "", n: l.productName }, "", "");
       });
@@ -3391,34 +3609,76 @@
       if (!r || !r.ok) { if (r && r.error) toast(r.error, true); return; }
       toast("প্যাকেট পড়া হচ্ছে…");
       return N.recognizeText(r.dataUrl).then(function (ocr) {
-        var sug = root.BillScan.packetSuggest(ocr, H.productBrands(D()));
+        var sug = root.BillScan.packetSuggest(ocr, H.masterList ? H.masterList(D(), "brands") : H.productBrands(D()));
+        /* v1.0.29: ব্র্যান্ড/ক্যাটাগরির অনুমান তালিকার আসল বানানে */
+        if (H.matchMasterName) {
+          sug.brand = H.matchMasterName(D(), "brands", sug.brand) || sug.brand || "";
+          if (sug.category) sug.category = H.matchMasterName(D(), "categories", sug.category) || sug.category;
+        }
         return N.downscaleImage(r.dataUrl, 800, 0.8).then(function (small) { return small; }).catch(function () { return r.dataUrl; })
           .then(function (photo) {
-            openModal("<h3>নতুন পণ্য (ছবি থেকে)</h3>" +
-              '<img class="thumb" style="width:90px;height:90px" src="' + esc(photo) + '" alt="">' +
-              '<label>পণ্যের নাম<input id="pkN" value="' + esc(sug.name) + '"></label>' +
-              '<div class="row"><label>ব্র্যান্ড<input id="pkB" list="pkBrandList" value="' + esc(sug.brand) + '" autocomplete="off"></label>' +
-              '<label>ক্যাটাগরি<input id="pkC" list="pkCatList" autocomplete="off"></label>' +
-              '<label>বিক্রয় মূল্য (৳)<input id="pkS" type="number" min="0" step="any"></label></div>' +
-              '<datalist id="pkBrandList">' + H.productBrands(D()).map(function (b) { return '<option value="' + esc(b) + '">'; }).join("") + "</datalist>" +
-              '<datalist id="pkCatList">' + H.productCategories(D()).map(function (c) { return '<option value="' + esc(c) + '">'; }).join("") + "</datalist>" +
-              '<p class="small muted">ছবি থেকে পড়া নাম — ভুল থাকলে ঠিক করে সেভ করুন।</p>' +
-              '<div class="acts"><button class="btn" id="pkSave" type="button">' + t("save") + '</button><button class="btn ghost" id="pkCancel2" type="button">' + t("cancel") + "</button></div>",
-              function (m) {
-                $("#pkCancel2", m).onclick = closeModal;
-                $("#pkSave", m).onclick = function () {
-                  var name = H.nm(val(m, "#pkN"));
-                  if (!name) { toast("পণ্যের নাম দিন", true); return; }
-                  S.saveProduct({ n: name, brand: val(m, "#pkB"), category: val(m, "#pkC"), sp: numVal(m, "#pkS"), image: photo, unit: "", min: 0, barcode: "" })
-                    .then(function (res) {
-                      if (res && res.needsConfirm) { toast((res.errors || []).map(function (x) { return x.msg; }).join(" "), true); return; }
-                      if (showResult(res, "পণ্য যোগ হয়েছে ✔")) { closeModal(); rerender(); }
-                    }).catch(function (e) { toast(String(e && e.message || e), true); });
-                };
-              });
+            /* ক৫: লেখা পড়া না গেলে শুধু বার্তা নয় — আবার তোলা/গ্যালারি/
+             * হাতে লেখা (ছবি সঙ্গে থাকে)/বন্ধ, সব পথই এখানে। */
+            if (!sug.name && !sug.brand) { packetFailModal(photo); return; }
+            packetResultModal(sug, photo);
           });
-      }).catch(function (e) { toast("লেখা পড়া যায়নি: " + String(e && e.message || e), true); });
+      }).catch(function (e) {
+        packetFailModal(r.dataUrl, "লেখা পড়া যায়নি: " + String(e && e.message || e));
+      });
     });
+  }
+  function packetFailModal(photo, errMsg) {
+    openModal("<h3>প্যাকেটের লেখা পড়া যায়নি</h3>" +
+      (photo ? '<img class="thumb" style="width:90px;height:90px" src="' + esc(photo) + '" alt="">' : "") +
+      "<p>" + esc(errMsg || "ছবি থেকে নাম/ব্র্যান্ড পড়া যায়নি — সোজা করে কাছ থেকে আবার ছবি তুলুন, বা হাতে লিখুন (ছবিটা পণ্যের সঙ্গে থেকে যাবে)।") + "</p>" +
+      '<div class="acts"><button class="btn" id="pkRetry" type="button">আবার তুলুন</button>' +
+      '<button class="btn ghost" id="pkGal2" type="button">গ্যালারি</button>' +
+      '<button class="btn ghost" id="pkManual" type="button">হাতে লিখুন</button>' +
+      '<button class="btn ghost" id="pkClose2" type="button">বন্ধ</button></div>',
+      function (m) {
+        $("#pkClose2", m).onclick = closeModal;
+        $("#pkRetry", m).onclick = function () { closeModal(); runPacketScan(true); };
+        $("#pkGal2", m).onclick = function () { closeModal(); runPacketScan(false); };
+        $("#pkManual", m).onclick = function () {
+          var keep = photo || "";
+          if (keep && N.downscaleImage) {
+            N.downscaleImage(keep, 800, 0.8).then(function (small) { packetResultModal({ name: "", brand: "" }, small); })
+              .catch(function () { packetResultModal({ name: "", brand: "" }, keep); });
+          } else packetResultModal({ name: "", brand: "" }, keep);
+        };
+      });
+  }
+  function packetResultModal(sug, photo) {
+    openModal("<h3>নতুন পণ্য (ছবি থেকে)</h3>" +
+      (photo ? '<img class="thumb" style="width:90px;height:90px" src="' + esc(photo) + '" alt="">' : "") +
+      '<label>পণ্যের নাম<input id="pkN" value="' + esc(sug.name || "") + '"></label>' +
+      '<div class="row"><label>ব্র্যান্ড<input id="pkB" list="pkBrandList" value="' + esc(sug.brand || "") + '" autocomplete="off"></label>' +
+      '<label>ক্যাটাগরি<input id="pkC" list="pkCatList" value="' + esc(sug.category || "") + '" autocomplete="off"></label>' +
+      '<label>বিক্রয় মূল্য (৳)<input id="pkS" type="number" min="0" step="any"></label></div>' +
+      '<datalist id="pkBrandList">' + (H.masterList ? H.masterList(D(), "brands") : H.productBrands(D())).map(function (b) { return '<option value="' + esc(b) + '">'; }).join("") + "</datalist>" +
+      '<datalist id="pkCatList">' + (H.masterList ? H.masterList(D(), "categories") : H.productCategories(D())).map(function (c) { return '<option value="' + esc(c) + '">'; }).join("") + "</datalist>" +
+      '<p class="small muted">ছবি থেকে পড়া নাম — ভুল থাকলে ঠিক করে সেভ করুন। “হাতে লিখুন” চাপলে নামের ঘর খালি হবে, ছবি পণ্যের সঙ্গে থাকবে।</p>' +
+      '<div class="acts"><button class="btn" id="pkSave" type="button">' + t("save") + '</button>' +
+      '<button class="btn ghost" id="pkAgain" type="button">আবার ছবি</button>' +
+      '<button class="btn ghost" id="pkHand" type="button">হাতে লিখুন</button>' +
+      '<button class="btn ghost" id="pkCancel2" type="button">' + t("cancel") + "</button></div>",
+      function (m) {
+        $("#pkCancel2", m).onclick = closeModal;
+        $("#pkAgain", m).onclick = function () { closeModal(); runPacketScan(true); };
+        $("#pkHand", m).onclick = function () {
+          var n = $("#pkN", m); if (n) { n.value = ""; n.focus(); }
+          toast("নাম হাতে লিখুন — ছবি পণ্যের সঙ্গে থাকবে");
+        };
+        $("#pkSave", m).onclick = function () {
+          var name = H.nm(val(m, "#pkN"));
+          if (!name) { toast("পণ্যের নাম দিন", true); return; }
+          S.saveProduct({ n: name, brand: val(m, "#pkB"), category: val(m, "#pkC"), sp: numVal(m, "#pkS"), image: photo || "", unit: "", min: 0, barcode: "" })
+            .then(function (res) {
+              if (res && res.needsConfirm) { toast((res.errors || []).map(function (x) { return x.msg; }).join(" "), true); return; }
+              if (showResult(res, "পণ্য যোগ হয়েছে ✔")) { closeModal(); rerender(); }
+            }).catch(function (e) { toast(String(e && e.message || e), true); });
+        };
+      });
   }
 
   screen("purchase", "purchase", function (el) {
@@ -3648,7 +3908,9 @@
     if (!S.canBranch(H.branchOf(o))) { el.innerHTML = '<div class="alert bad">এই বিল অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।</div>'; return; }
     var due = H.dueOfInvoice(D(), kind, o);
     var canW = can(kind === "s" ? "sale" : "purchase", 2);
+    var purchaseExtra = kind === "p" ? purchaseExtraHTML(o, "inv") : "";
     el.innerHTML = invoicePaperHTML(kind, o) +
+      (purchaseExtra ? '<div class="card noprint" id="invPurchaseExtra">' + purchaseExtra + "</div>" : "") +
       '<div class="acts noprint">' +
       '<button class="btn" id="invPdf" type="button">⬇ ' + t("pdf") + "</button>" +
       '<button class="btn ghost" id="invPrint" type="button">🖨 ' + t("print") + "</button>" +
@@ -3683,6 +3945,7 @@
     var pay = $("#invPay", el); if (pay) pay.onclick = function () { paymentDialog(kind, o); };
     var stl2 = $("#invSettle", el); if (stl2) stl2.onclick = function () { deliverySettleDialog(o); };
     var ret = $("#invRet", el); if (ret) ret.onclick = function () { returnDialog(kind, o); };
+    if (kind === "p") bindPurchaseExtra(el, o, "inv", function () { rerender(); });
     $("#invBack", el).onclick = function () { back(); };
   });
 
@@ -4102,10 +4365,14 @@
    * কম স্টক / শূন্য-স্টক-কিন্তু-সাম্প্রতিক-বিক্রি পণ্য, শেষ সরবরাহকারী
    * অনুযায়ী দলবদ্ধ। WhatsApp লিংক শুধু খোলে — পাঠানো মালিকের হাতে। */
   var reorderSel = {}, reorderCombined = false;
+  /* v1.0.29 (খ৩): হাতে যোগ করা অর্ডার-লাইন (শুধু এই পর্দার তালিকার
+   * জন্য — পণ্যের আসল তথ্য বদলায় না)। */
+  var reorderManual = [], reorderManualSeq = 0;
   function reorderScope() { return reorderCombined ? S.allowedBranchIds() : branchId(); }
   function reorderSelOf(r) {
-    if (!reorderSel[r.name]) reorderSel[r.name] = { include: true, qty: r.suggested };
-    return reorderSel[r.name];
+    var key = r._key || r.name;
+    if (!reorderSel[key]) reorderSel[key] = { include: true, qty: r.suggested };
+    return reorderSel[key];
   }
   screen("reportReorder", "অর্ডারের তালিকা", function (el) {
     if (!can("report", 1)) { el.innerHTML = '<div class="alert bad">রিপোর্ট দেখার অনুমতি নেই।</div>'; return; }
@@ -4113,29 +4380,71 @@
     el.innerHTML =
       '<p class="small muted">যেসব পণ্যের স্টক কমের সীমায় নেমেছে, আর যেগুলোর স্টক শেষ কিন্তু শেষ ৯০ দিনে বিক্রি হয়েছে — সেগুলোর অর্ডারের তালিকা। পরিমাণ বদলানো যায়, টিক তুলে বাদও দেওয়া যায়।</p>' +
       (H.hasBranches(D()) ? '<div class="switch-row"><div class="grow">সব শাখা মিলিয়ে স্টক ধরুন</div><label class="switch"><input type="checkbox" id="roCombined"' + (reorderCombined ? " checked" : "") + '><span class="tr"></span></label></div>' : "") +
+      '<div class="acts"><button type="button" class="btn ghost sm" id="roAll">সব নিন</button>' +
+      '<button type="button" class="btn ghost sm" id="roNone">সব বাদ</button>' +
+      '<button type="button" class="btn ghost sm" id="roReset">আগের মতো করুন</button></div>' +
+      '<div class="card"><h3>হাতে পণ্য যোগ করুন</h3>' +
+      '<div class="row"><label style="flex:2 1 180px">পণ্য<input id="roAddName" list="roProducts" placeholder="পণ্যের নাম" autocomplete="off"></label>' +
+      '<label>পরিমাণ<input id="roAddQty" type="number" min="0" step="any" value="1"></label>' +
+      '<label>সরবরাহকারী<select id="roAddSup"><option value="">সরবরাহকারী ঠিক হয়নি</option>' +
+      scanSuppliers().map(function (sp) { return '<option value="' + esc(sp.name) + '">' + esc(sp.name) + "</option>"; }).join("") +
+      "</select></label></div>" +
+      '<datalist id="roProducts">' + (D().k || []).filter(function (p) { return p && p.n && !p.archived; }).map(function (p) { return '<option value="' + esc(p.n) + '">'; }).join("") + "</datalist>" +
+      '<div class="acts"><button type="button" class="btn ghost sm" id="roAdd">＋ তালিকায় যোগ করুন</button></div></div>' +
       '<div id="roBody"></div>' +
       reportActions("অর্ডারের তালিকা", null, null, null, true);
+    function groupSel(g) {
+      /* reorderText নাম ধরে sel খোঁজে — হাতে যোগ সারির tick/পরিমাণও
+       * যাতে লেখা/WhatsApp-এ ঠিক যায়, দল অনুযায়ী নাম-ম্যাপ বানানো হয় */
+      var m = {};
+      g.rows.forEach(function (r) { m[r.name] = reorderSelOf(r); });
+      return m;
+    }
+    function injectManual() {
+      reorderManual.forEach(function (m) {
+        var pr = H.prod(D(), m.name) || {};
+        var lr = H.lastPurchaseRate(D(), m.name, {});
+        var row = {
+          name: m.name, _key: "manual:" + m.id, manual: true, manualId: m.id,
+          category: pr.category || "", brand: pr.brand || "", unit: pr.unit || "",
+          stock: H.stockOf(D(), m.name, reorderScope()), min: num(pr.min),
+          suggested: m.qty, lastRate: lr && lr.rate > 0 ? lr.rate : num(pr.cp),
+          supplier: m.supplier || "", reason: "manual"
+        };
+        var g = rl.groups.find(function (x) { return (x.supplier || "") === (m.supplier || ""); });
+        if (!g) {
+          var party = (D().parties || []).find(function (p) { return H.nk(p.name || "") === H.nk(m.supplier || ""); });
+          g = { supplier: m.supplier || "", label: m.supplier || "সরবরাহকারী ঠিক হয়নি", ph: party ? (party.ph || "") : "", rows: [] };
+          rl.groups.push(g);
+        }
+        g.rows.push(row);
+        rl.rows.push(row);
+      });
+    }
     function draw() {
       rl = H.reorderList(D(), reorderScope());
+      injectManual();
       var body = $("#roBody", el);
       if (!rl.rows.length) {
-        body.innerHTML = '<div class="card"><p class="empty">অর্ডার করার মতো পণ্য নেই — সব পণ্যের স্টক ঠিক আছে।</p></div>';
+        body.innerHTML = '<div class="card"><p class="empty">অর্ডার করার মতো পণ্য নেই — সব পণ্যের স্টক ঠিক আছে। দরকার হলে উপরে “হাতে পণ্য যোগ করুন” দিয়ে যোগ করুন।</p></div>';
         return;
       }
       body.innerHTML = rl.groups.map(function (g, gi) {
-        var txt = H.reorderText(D(), g, reorderSel);
+        var txt = H.reorderText(D(), g, groupSel(g));
         var wa = g.ph ? '<a class="btn sm accent" data-ro-wa="' + gi + '" href="' + esc(H.whatsappLink(g.ph, txt)) + '" target="_blank" rel="noopener">WhatsApp-এ পাঠান</a>'
           : '<button type="button" class="btn sm" disabled>WhatsApp</button> <span class="small muted">সরবরাহকারীর মোবাইল নম্বর নেই — পক্ষের তথ্যে নম্বর যোগ করুন</span>';
         return '<div class="card"><h3>' + esc(g.label) + (g.ph ? ' <span class="small muted">' + esc(g.ph) + "</span>" : "") + "</h3>" +
           tableHTML([{ t: "নিন" }, { t: "পণ্য" }, { t: "স্টক", num: true }, { t: "সীমা", num: true }, { t: "অর্ডার পরিমাণ", num: true }, { t: "শেষ দাম", num: true }],
             g.rows.map(function (r) {
               var s = reorderSelOf(r);
-              return '<tr><td><input type="checkbox" data-ro-inc="' + esc(r.name) + '"' + (s.include ? " checked" : "") + '></td>' +
-                "<td><b>" + esc(r.name) + "</b>" + ((r.category || r.brand) ? '<div class="small muted">' + esc([r.category, r.brand].filter(Boolean).join(" • ")) + "</div>" : "") +
+              var key = r._key || r.name;
+              return '<tr><td><input type="checkbox" data-ro-inc="' + esc(key) + '"' + (s.include ? " checked" : "") + '></td>' +
+                "<td><b>" + esc(r.name) + "</b>" + (r.manual ? ' <span class="badge">হাতে যোগ</span>' : "") + ((r.category || r.brand) ? '<div class="small muted">' + esc([r.category, r.brand].filter(Boolean).join(" • ")) + "</div>" : "") +
                 (r.reason === "zero-recent" ? '<div class="small bad">স্টক শেষ — শেষ বিক্রি ' + esc(r.lastSaleDate) + "</div>" : "") + "</td>" +
                 '<td class="num">' + fmt(r.stock) + (r.unit ? " " + esc(r.unit) : "") + '</td><td class="num">' + (r.min > 0 ? fmt(r.min) : "—") + "</td>" +
-                '<td class="num"><input type="number" min="0" step="any" style="width:84px" data-ro-qty="' + esc(r.name) + '" value="' + esc(s.qty) + '"></td>' +
-                '<td class="num">' + (r.lastRate > 0 ? money(r.lastRate) : "—") + "</td></tr>";
+                '<td class="num"><input type="number" min="0" step="any" style="width:84px" data-ro-qty="' + esc(key) + '" value="' + esc(s.qty) + '"></td>' +
+                '<td class="num">' + (r.lastRate > 0 ? money(r.lastRate) : "—") +
+                (r.manual ? ' <button type="button" class="btn ghost sm" data-ro-del="' + esc(r.manualId) + '">✕</button>' : "") + "</td></tr>";
             })) +
           '<div class="acts" style="margin-top:8px">' + wa +
           '<button type="button" class="btn ghost sm" data-ro-copy="' + gi + '">লেখা কপি করুন</button>' +
@@ -4148,10 +4457,18 @@
       $all("[data-ro-qty]", body).forEach(function (inp) {
         inp.onchange = function () { reorderSel[inp.getAttribute("data-ro-qty")].qty = num(inp.value); draw(); };
       });
+      $all("[data-ro-del]", body).forEach(function (b) {
+        b.onclick = function () {
+          var id = b.getAttribute("data-ro-del");
+          reorderManual = reorderManual.filter(function (m) { return String(m.id) !== String(id); });
+          delete reorderSel["manual:" + id];
+          draw();
+        };
+      });
       $all("[data-ro-copy]", body).forEach(function (b) {
         b.onclick = function () {
           var g = rl.groups[num(b.getAttribute("data-ro-copy"))];
-          var txt = H.reorderText(D(), g, reorderSel);
+          var txt = H.reorderText(D(), g, groupSel(g));
           if (root.Native && Native.copyText) Native.copyText(txt).then(function () { toast("অর্ডারের লেখা কপি হয়েছে ✔"); }).catch(function () { toast("কপি হয়নি", true); });
           else toast("কপি হয়নি", true);
         };
@@ -4195,6 +4512,41 @@
         }).join(""));
     }
     draw();
+    /* ক৭: সব নিন / সব বাদ / আগের মতো করুন (tick+পরিমাণ হিসাবের ডিফল্টে) */
+    $("#roAll", el).onclick = function () {
+      rl.rows.forEach(function (r) { reorderSelOf(r).include = true; });
+      draw();
+    };
+    $("#roNone", el).onclick = function () {
+      rl.rows.forEach(function (r) { reorderSelOf(r).include = false; });
+      draw();
+    };
+    $("#roReset", el).onclick = function () {
+      reorderSel = {};
+      draw();
+      toast("টিক ও পরিমাণ আগের মতো করা হয়েছে");
+    };
+    /* খ৩: হাতে পণ্য যোগ — সরবরাহকারীর দলে (বা ঠিক-হয়নি দলে) ঢোকে;
+     * কপি/WhatsApp/PDF/Excel সব আউটপুটেই থাকে। */
+    $("#roAdd", el).onclick = function () {
+      var name = H.nm(val(el, "#roAddName"));
+      var qty = numVal(el, "#roAddQty");
+      var sup = val(el, "#roAddSup");
+      if (!name) { toast("পণ্যের নাম দিন", true); return; }
+      if (!(qty > 0)) { toast("পরিমাণ দিন (০-এর বেশি)", true); return; }
+      name = H.canon(name, H.prodNames(D())) || name;
+      var same = reorderManual.find(function (m) { return H.nk(m.name) === H.nk(name) && (m.supplier || "") === sup; });
+      if (same) {
+        same.qty = H.round2(same.qty + qty);
+        var s0 = reorderSel["manual:" + same.id];
+        if (s0) { s0.qty = same.qty; s0.include = true; }
+      } else {
+        reorderManual.push({ id: ++reorderManualSeq, name: name, qty: qty, supplier: sup });
+      }
+      $("#roAddName", el).value = "";
+      draw();
+      toast("তালিকায় যোগ হয়েছে: " + name);
+    };
     var comb = $("#roCombined", el);
     if (comb) comb.onchange = function () { reorderCombined = comb.checked; draw(); };
     bindReportActions(el, "অর্ডারের তালিকা", roLines, roPaper, "reorder-list.pdf", function () {
@@ -4223,6 +4575,7 @@
       '<div class="row"><label>সময়কাল<select id="velDays"><option value="30"' + (velState.days === 30 ? " selected" : "") + '>৩০ দিন</option><option value="90"' + (velState.days === 90 ? " selected" : "") + ">৯০ দিন</option></select></label>" +
       '<label>ক্যাটাগরি<select id="velCat"><option value="">সব ক্যাটাগরি</option>' + Object.keys(cats).sort().map(function (c) { return '<option value="' + esc(c) + '"' + (velState.cat === c ? " selected" : "") + ">" + esc(c) + "</option>"; }).join("") + "</select></label>" +
       '<label>ব্র্যান্ড<select id="velBrand"><option value="">সব ব্র্যান্ড</option>' + Object.keys(brands).sort().map(function (b) { return '<option value="' + esc(b) + '"' + (velState.brand === b ? " selected" : "") + ">" + esc(b) + "</option>"; }).join("") + "</select></label></div>" +
+      '<div class="acts" id="velClearWrap"></div>' +
       '<div id="velBody"></div>' +
       reportActions("দ্রুত/ধীর বিক্রি", null, null, null, true);
     var vel = null;
@@ -4231,17 +4584,46 @@
         return (!velState.cat || r.category === velState.cat) && (!velState.brand || r.brand === velState.brand);
       });
     }
+    function velFilterActive() { return !!(velState.cat || velState.brand); }
+    function clearVelFilter() {
+      velState.cat = ""; velState.brand = "";
+      var c = $("#velCat", el), b = $("#velBrand", el);
+      if (c) c.value = ""; if (b) b.value = "";
+      draw();
+    }
     function draw() {
       vel = H.productVelocity(D(), branchId(), velState.days);
       var rows = filtered();
+      /* ক৩: ফিল্টার চালু থাকলে এক চাপে মোছার বাটন */
+      $("#velClearWrap", el).innerHTML = velFilterActive()
+        ? '<span class="small muted">ফিল্টার চালু: ' + esc([velState.cat ? "ক্যাটাগরি: " + velState.cat : "", velState.brand ? "ব্র্যান্ড: " + velState.brand : ""].filter(Boolean).join(" • ")) + '</span>' +
+          '<button type="button" class="btn ghost sm" id="velClear">ফিল্টার মুছুন</button>'
+        : "";
+      var vcBtn = $("#velClear", el);
+      if (vcBtn) vcBtn.onclick = clearVelFilter;
+      if (!rows.length) {
+        $("#velBody", el).innerHTML = '<div class="card"><p class="empty">' +
+          (velFilterActive()
+            ? "এই ফিল্টারে কোনো পণ্য মেলেনি — ক্যাটাগরি/ব্র্যান্ড বদলে দেখুন, বা ফিল্টার মুছে সব পণ্য দেখুন।"
+            : "কোনো পণ্য নেই।") + "</p>" +
+          (velFilterActive() ? '<div class="acts"><button type="button" class="btn ghost sm" id="velClear2">ফিল্টার মুছুন</button></div>' : "") +
+          "</div>";
+        var vc2 = $("#velClear2", el);
+        if (vc2) vc2.onclick = clearVelFilter;
+        return;
+      }
       $("#velBody", el).innerHTML = '<div class="card"><h3>দ্রুত/ধীর বিক্রি — শেষ ' + fmt(vel.days) + " দিন (" + esc(vel.from) + " → " + esc(vel.to) + ")</h3>" +
         tableHTML([{ t: "পণ্য" }, { t: "বিক্রি (পরিমাণ)", num: true }, { t: "আয়", num: true }, { t: "শেষ বিক্রি", num: true }, { t: "স্টক", num: true }, { t: "স্টক চলবে (দিন)", num: true }],
           rows.map(function (r) {
-            return "<tr><td><b>" + esc(r.name) + "</b>" + ((r.category || r.brand) ? '<div class="small muted">' + esc([r.category, r.brand].filter(Boolean).join(" • ")) + "</div>" : "") +
+            return '<tr data-vel-prod="' + esc(r.name) + '" style="cursor:pointer"><td><b>' + esc(r.name) + "</b>" + ((r.category || r.brand) ? '<div class="small muted">' + esc([r.category, r.brand].filter(Boolean).join(" • ")) + "</div>" : "") +
               (r.zeroSale ? ' <span class="badge warn">বিক্রি হয়নি</span>' : "") + "</td>" +
               '<td class="num">' + fmt(r.qty) + (r.unit ? " " + esc(r.unit) : "") + '</td><td class="num">' + money(r.revenue) + '</td><td class="num">' + esc(r.lastSaleDate || "—") + '</td><td class="num">' + fmt(r.stock) + '</td><td class="num">' + (r.daysOfStock == null ? "—" : fmt(r.daysOfStock)) + "</td></tr>";
           })) +
-        '<p class="small muted">বিক্রি না-হওয়া পণ্যও তালিকার নিচে থাকে — কোনো সারি লুকানো হয় না। "স্টক চলবে" = বর্তমান স্টক ÷ দৈনিক বিক্রির গতি।</p></div>';
+        '<p class="small muted">বিক্রি না-হওয়া পণ্যও তালিকার নিচে থাকে — কোনো সারি লুকানো হয় না। "স্টক চলবে" = বর্তমান স্টক ÷ দৈনিক বিক্রির গতি। সারিতে চাপ দিলে ওই পণ্যের স্টক বিবরণ খুলবে।</p></div>';
+      /* খ৫: সারিতে চাপ → স্টক বিবরণ */
+      $all("[data-vel-prod]", el).forEach(function (tr) {
+        tr.onclick = function () { go("stockDetail", { name: tr.getAttribute("data-vel-prod") }); };
+      });
     }
     function velLines() {
       var lines = [{ l: "সময়কাল", r: "শেষ " + vel.days + " দিন (" + vel.from + " → " + vel.to + ")", bold: true }, { sep: true }];
@@ -4418,6 +4800,7 @@
         ["stock", "📊", t("stockReport"), "স্টক ও মূল্যায়ন", can("stock", 1)],
         ["adjust", "⚖", t("stockAdjust"), "নষ্ট / হারানো / নমুনা", can("stock", 1)],
         ["stockCount", "🔢", t("stockCount"), "আসল স্টক মেলানো", feat("stockCount") && can("stock", 1)],
+        ["catBrand", "🏷", "ক্যাটাগরি ও ব্র্যান্ড", "নাম বদল, মেলানো, মোছা", can("stock", 1)],
         ["reportReorder", "🛎", "অর্ডারের তালিকা", "কম স্টকের পণ্য সরবরাহকারী অনুযায়ী", can("report", 1)],
         ["reportVelocity", "🐢", "দ্রুত/ধীর বিক্রি", "কোন পণ্য কত দ্রুত বিক্রি হয়", can("report", 1)]
       ]],
@@ -4933,42 +5316,109 @@
     $("#impTplX", el).onclick = function () {
       xlsxDownload("products-template.xlsx", [{ name: "পণ্য", rows: [TPL_HEAD.map(function (h) { return { v: h, bold: true }; }), TPL_ROW], widths: [28, 16, 16, 10, 14, 14, 14, 16, 18] }]);
     };
+    /* v1.0.29 (ক১/খ১০): ফাইল বাছলেই বসে না — আগে পূর্বরূপ (নতুন/
+     * হালনাগাদ/বাদ/ত্রুটি + প্রথম ৩০ সারি), তারপর "ইমপোর্ট করুন"।
+     * শাখা/হালনাগাদ সুইচ বদলালে পূর্বরূপ আবার হিসাব হয়। বাতিলে
+     * কিছুই বসে না, ফাইলের ঘর পরিষ্কার হয় (একই ফাইল আবার বাছা যায়)। */
+    var impRows = null, impPreview = null, impFileName = "";
+    function impOpts() {
+      return { updateExisting: $("#impUpd", el).checked, branchId: branchVal(el, "#impBr", writeBranch()) };
+    }
+    function errorsCsv(errors) {
+      var esc2 = function (v) { return '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"'; };
+      return "সারি,ত্রুটি\n" + (errors || []).map(function (x) { return esc2(x && x.row ? x.row : "") + "," + esc2(x && (x.msg || x.error) ? (x.msg || x.error) : x); }).join("\n") + "\n";
+    }
+    function bindErrorsCsv(box, errors) {
+      var b = $("#impErrCsv", box);
+      if (b) b.onclick = function () { N.saveFile("import-errors.csv", errorsCsv(errors), "text/csv"); };
+    }
+    function drawPreview() {
+      var out = $("#impOut", el);
+      if (!impRows) { out.innerHTML = ""; return; }
+      var opts = impOpts();
+      impPreview = H.previewImport(D(), impRows, opts);
+      var pv = impPreview, c = pv.counts;
+      var statusRows = []
+        .concat(pv.added.map(function (x) { return { n: x.n, s: "নতুন", cls: "ok" }; }))
+        .concat(pv.updated.map(function (x) { return { n: x.n, s: "হালনাগাদ", cls: "warn-t" }; }))
+        .concat(pv.skipped.map(function (x) { return { n: x.n, s: "বাদ", cls: "bad" }; }));
+      out.innerHTML =
+        '<div class="card"><h3>পূর্বরূপ — এখনো কিছু বসেনি</h3>' +
+        '<p class="small muted">ফাইল: ' + esc(impFileName) + " • শাখা: " + esc(H.branchName(D(), opts.branchId)) +
+        " • আগে থাকা পণ্য হালনাগাদ: " + (opts.updateExisting ? "হ্যাঁ" : "না") + "</p>" +
+        '<div class="sumbox">' +
+        '<div class="line"><span>নতুন যোগ হবে</span><b>' + fmt(c.added) + "</b></div>" +
+        '<div class="line"><span>হালনাগাদ হবে</span><b>' + fmt(c.updated) + "</b></div>" +
+        '<div class="line"><span>বাদ যাবে</span><b>' + fmt(c.skipped) + "</b></div>" +
+        '<div class="line"><span>ত্রুটি</span><b>' + fmt(c.errors) + "</b></div>" +
+        (pv.openingTotals && pv.openingTotals.count
+          ? '<div class="line"><span>প্রাথমিক স্টক (' + esc(H.branchName(D(), opts.branchId)) + ")</span><b>" + fmt(pv.openingTotals.count) + "টি পণ্য, পরিমাণ " + fmt(pv.openingTotals.qty) + ", মূল্য " + money(pv.openingTotals.value) + "</b></div>" : "") +
+        (c.addedMasters ? '<div class="line"><span>নতুন ক্যাটাগরি/ব্র্যান্ড নাম যোগ হবে</span><b>' + fmt(c.addedMasters) + "</b></div>" : "") +
+        "</div>" +
+        (statusRows.length
+          ? "<h4>সারি (প্রথম " + fmt(Math.min(30, statusRows.length)) + "টি" + (statusRows.length > 30 ? ", মোট " + fmt(statusRows.length) + "টি" : "") + ")</h4>" +
+            statusRows.slice(0, 30).map(function (r) {
+              return '<div class="list-item"><div class="grow"><div class="t1">' + esc(r.n) + '</div></div><span class="badge ' + r.cls + '">' + r.s + "</span></div>";
+            }).join("")
+          : '<p class="empty">যোগ/হালনাগাদ/বাদ — কোনো সারি নেই।</p>') +
+        (pv.errors.length ? '<div class="alert bad">' + pv.errors.map(function (x) { return esc((x && x.row ? "সারি " + x.row + ": " : "") + (x && (x.msg || x.error) ? (x.msg || x.error) : x)); }).join("<br>") + "</div>" +
+          '<div class="acts"><button class="btn ghost sm" id="impErrCsv" type="button">ত্রুটির তালিকা নামান (CSV)</button></div>' : "") +
+        '<div class="acts"><button class="btn" id="impGo" type="button">ইমপোর্ট করুন</button>' +
+        '<button class="btn ghost" id="impCancel" type="button">বাতিল — কিছু বসাবেন না</button></div></div>';
+      bindErrorsCsv(out, pv.errors);
+      $("#impCancel", out).onclick = function () {
+        impRows = null; impPreview = null; impFileName = "";
+        var fi = $("#impFile", el); if (fi) fi.value = "";
+        out.innerHTML = '<p class="muted">বাতিল হয়েছে — কিছুই বসেনি। একই ফাইল আবার বাছতে পারবেন।</p>';
+      };
+      $("#impGo", out).onclick = function () {
+        var btn = $("#impGo", out); btn.disabled = true;
+        S.importProductsStore(impRows, impOpts()).then(function (res) {
+          if (!res.ok) { btn.disabled = false; out.innerHTML = '<div class="alert bad">' + esc(res.error || "ইমপোর্ট হয়নি") + "</div>"; return; }
+          impRows = null; impPreview = null;
+          var fi = $("#impFile", el); if (fi) fi.value = "";
+          out.innerHTML = '<div class="alert info">যোগ হয়েছে: ' + fmt(res.added.length) + " • হালনাগাদ: " + fmt(res.updated.length) +
+            " • বাদ: " + fmt(res.skipped.length) +
+            (res.openingTotals && res.openingTotals.count ? " • প্রাথমিক স্টক: " + fmt(res.openingTotals.count) + "টি পণ্য, পরিমাণ " + fmt(res.openingTotals.qty) + ", মূল্য " + money(res.openingTotals.value) + " (" + esc(H.branchName(D(), res.openingBranchId)) + ")" : "") +
+            (res.errors.length ? " • ত্রুটি: " + fmt(res.errors.length) : "") + "</div>" +
+            (res.errors.length ? '<div class="alert bad">' + res.errors.map(function (x) { return esc(x.msg || x.error || x); }).join("<br>") + "</div>" +
+              '<div class="acts"><button class="btn ghost sm" id="impErrCsv" type="button">ত্রুটির তালিকা নামান (CSV)</button></div>' : "") +
+            '<button class="btn block" id="impDone" type="button">' + t("products") + "</button>";
+          bindErrorsCsv(out, res.errors);
+          $("#impDone", out).onclick = function () { go("products", {}); };
+          toast(t("saved"));
+        }).catch(function (err) { btn.disabled = false; out.innerHTML = '<div class="alert bad">' + esc(String(err && err.message || err)) + "</div>"; });
+      };
+    }
+    $("#impUpd", el).addEventListener("change", drawPreview);
+    var impBrSel = $("#impBr", el);
+    if (impBrSel) impBrSel.addEventListener("change", drawPreview);
     $("#impFile", el).addEventListener("change", function (e) {
       var f = e.target.files && e.target.files[0];
       if (!f) return;
-      var upd = $("#impUpd", el).checked;
-      var brId = branchVal(el, "#impBr", writeBranch());
+      impFileName = f.name;
       var out = $("#impOut", el);
       out.innerHTML = '<p class="muted">' + t("loading") + "</p>";
       function finish(rows) {
         var parsed = H.parseProductRows(rows);
-        if (!parsed.products.length) { out.innerHTML = '<div class="alert bad">কোনো পণ্য পাওয়া যায়নি। কলামের ক্রম ঠিক আছে কিনা দেখুন।</div>'; return; }
-        var openPreview = parsed.products.filter(function (x) { return num(x.opening) > 0; });
-        var preview = "যোগ/হালনাগাদ হবে " + fmt(parsed.products.length) + "টি পণ্য।" +
-          (openPreview.length ? "\nপ্রাথমিক স্টক: " + fmt(openPreview.length) + "টি পণ্য, মোট পরিমাণ " + fmt(openPreview.reduce(function (a, x) { return a + num(x.opening); }, 0)) + " — শাখা: " + H.branchName(D(), brId) + "।" : "") +
-          "\nচলবে?";
-        confirmDlg(preview).then(function (ok) {
-          if (!ok) { out.innerHTML = '<p class="muted">বাতিল হয়েছে — কিছু যোগ হয়নি।</p>'; return; }
-          S.importProductsStore(rows, { updateExisting: upd, branchId: brId }).then(function (res) {
-            if (!res.ok) { out.innerHTML = '<div class="alert bad">' + esc(res.error || "ইমপোর্ট হয়নি") + "</div>"; return; }
-            out.innerHTML = '<div class="alert info">যোগ হয়েছে: ' + fmt(res.added.length) + " • হালনাগাদ: " + fmt(res.updated.length) +
-              " • বাদ: " + fmt(res.skipped.length) +
-              (res.openingTotals && res.openingTotals.count ? " • প্রাথমিক স্টক: " + fmt(res.openingTotals.count) + "টি পণ্য, পরিমাণ " + fmt(res.openingTotals.qty) + ", মূল্য " + money(res.openingTotals.value) + " (" + esc(H.branchName(D(), res.openingBranchId)) + ")" : "") +
-              (res.errors.length ? " • ত্রুটি: " + fmt(res.errors.length) : "") + "</div>" +
-              (res.errors.length ? '<div class="alert bad">' + res.errors.map(function (x) { return esc(x.msg || x.error || x); }).join("<br>") + "</div>" : "") +
-              '<button class="btn block" id="impDone" type="button">' + t("products") + "</button>";
-            $("#impDone", out).onclick = function () { go("products", {}); };
-            toast(t("saved"));
-          }).catch(function (err) { out.innerHTML = '<div class="alert bad">' + esc(String(err && err.message || err)) + "</div>"; });
-        });
+        if (!parsed.products.length && !parsed.errors.length) {
+          impRows = null;
+          out.innerHTML = '<div class="alert bad">কোনো পণ্য পাওয়া যায়নি। কলামের ক্রম ঠিক আছে কিনা দেখুন।</div>';
+          e.target.value = "";
+          return;
+        }
+        impRows = rows;
+        drawPreview();
       }
       if (/\.xlsx$/i.test(f.name)) {
         f.arrayBuffer().then(parseXLSX).then(finish).catch(function (err) {
           out.innerHTML = '<div class="alert bad">Excel ফাইল পড়া যায়নি (' + esc(String(err && err.message || err)) + ")। CSV হিসেবে সেভ করে আবার দিন।</div>";
+          e.target.value = "";
         });
       } else {
         f.text().then(function (txt) { finish(parseCSV(txt)); }).catch(function () {
           out.innerHTML = '<div class="alert bad">ফাইল পড়া যায়নি</div>';
+          e.target.value = "";
         });
       }
     });
@@ -5146,7 +5596,7 @@
     thumbHTML: thumbHTML, prodThumbHTML: prodThumbHTML, batchLinesHTML: batchLinesHTML, openPhotoViewer: openPhotoViewer, closePhotoViewer: closePhotoViewer,
     xlsxDownload: xlsxDownload, linesXlsx: linesXlsx,
     scanBarcode: scanBarcode, openProductByBarcode: openProductByBarcode,
-    startContinuousScan: startContinuousScan, scanFeedback: scanFeedback, voiceListen: voiceListen,
+    startContinuousScan: startContinuousScan, scanFeedback: scanFeedback, voiceListen: voiceListen, voiceStop: voiceStop,
     partyPickerHTML: partyPickerHTML, bindPartyPicker: bindPartyPicker,
     bindSuggest: bindSuggest, bindProductSuggest: bindProductSuggest, hideAllSuggests: hideAllSuggests,
     scheduleReminders: scheduleReminders, STR: STR, FEATURE_LABELS: FEATURE_LABELS, App: App
