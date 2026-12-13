@@ -4,7 +4,7 @@
   var H = root.H, S = root.S, N = root.Native || {};
   /* v1.0.19: সংস্করণের একটাই উৎস — সব লেবেল (সেটিংস, PC সাইডবার)
    * এখান থেকে আসে; পুরনো হার্ডকোড লেবেল আর থাকে না। */
-  var APP_VERSION = "1.0.29";
+  var APP_VERSION = "1.0.30";
   if (!H || !S) { document.body.innerHTML = "<p style='padding:20px'>ইঞ্জিন লোড হয়নি। অ্যাপ আবার খুলুন।</p>"; return; }
 
   /* ================= i18n ================= */
@@ -114,6 +114,12 @@
   function settings() { return S.D.settings || {}; }
   function fmt(n) { return H.fmtNum(n, settings()); }
   function money(n) { return H.fmtMoney(n, settings()); }
+  /* v1.0.30: বহু-লাইন এন্ট্রিতে সিরিয়াল + লাইন মোটের মাথা (শুধু দেখানো;
+   * টাকার হিসাব ইঞ্জিনেরই — lv()/round2 দিয়ে মিলিয়ে দেখানো হয়) */
+  function lineHeadHTML(idx, totalText) {
+    return '<div class="item-head"><span class="item-serial" data-serial="1">' + fmt(idx + 1) + '.</span>' +
+      '<span class="item-linetotal" data-linetotal="1">' + (totalText || "") + "</span></div>";
+  }
   /* v1.0.17 (#5): দেখানো সারির (2dp) যোগফল — রিপোর্টের মোট যেন
    * দেখানো লাইনগুলোর যোগফলের সঙ্গে হুবহু মেলে। */
   function dsum(rows, f) { return H.round2((rows || []).reduce(function (a, r) { return a + H.round2(f(r)); }, 0)); }
@@ -2347,7 +2353,7 @@
       '<label>' + t("date") + '<input type="date" id="retD" value="' + (editRet ? editRet.d : today()) + '"></label>' +
       rows.map(function (r, i) {
         var cur = editRet ? ((editRet.items.find(function (x) { return x.i === r.i; }) || {}).q || 0) : 0;
-        return '<div class="item-row"><b>' + esc(r.i) + '</b><div class="small muted">সর্বোচ্চ ' + fmt(r.mx) + " • একক মূল্য " + money(r.u) + "</div>" +
+        return '<div class="item-row">' + lineHeadHTML(i, "লাইন মোট: " + money(H.round2(Math.min(r.mx, Math.max(0, num(cur))) * r.u))) + '<b>' + esc(r.i) + '</b><div class="small muted">সর্বোচ্চ ' + fmt(r.mx) + " • একক মূল্য " + money(r.u) + "</div>" +
           '<label>ফেরত পরিমাণ<input type="number" min="0" step="any" max="' + r.mx + '" data-ret-q="' + i + '" value="' + cur + '"></label></div>';
       }).join("") +
       '<label>কারণ / বিবরণ<input id="retNote" value="' + esc(editRet ? (editRet.note || "") : "") + '"></label>' +
@@ -2358,12 +2364,15 @@
       '<div class="acts"><button class="btn ghost" id="retCancel" type="button">' + t("cancel") + '</button><button class="btn accent" id="retGo" type="button">' + t("save") + "</button></div>",
       function (m) {
         function refresh() {
-          if (editRet) return;
           var V = 0;
           $all("[data-ret-q]", m).forEach(function (inp) {
             var r = rows[num(inp.getAttribute("data-ret-q"))];
-            V += Math.min(r.mx, Math.max(0, num(inp.value))) * r.u;
+            var lv2 = Math.min(r.mx, Math.max(0, num(inp.value))) * r.u;
+            V += lv2;
+            var lt = inp.closest(".item-row") && inp.closest(".item-row").querySelector("[data-linetotal]");
+            if (lt) lt.textContent = "লাইন মোট: " + money(H.round2(lv2));
           });
+          if (editRet) return;
           V = H.round2(V);
           var c = H.returnCash(D(), kind, o, V);
           var cashInp = $("#retCash", m);
@@ -2551,6 +2560,7 @@
     var stock = it.i ? H.stockOf(D(), it.i, writeBranch()) : null;
     var isP = kind === "p";
     return '<div class="item-row" data-item="' + idx + '">' +
+      lineHeadHTML(idx, "লাইন মোট: " + money(H.lv(H.makeLineItem(it.i || "", num(it.q), num(it.u), num(it.dv != null ? it.dv : (it.d || 0)), it.du === "%")))) +
       '<div class="row"><span data-thumb="1">' + (it.i ? prodThumbHTML(it.i, "thumb-sm") : "") + '</span><label style="flex:2 1 180px">পণ্য<input data-f="i" value="' + esc(it.i) + '" placeholder="পণ্যের নাম" autocomplete="off"></label>' +
       (feat("barcode") ? '<button type="button" class="btn ghost sm rm" data-scan="1" title="' + t("barcode") + '">▦</button>' : "") +
       '<button type="button" class="btn ghost sm rm" data-voice="1" title="ভয়েসে বলুন (পণ্য ও পরিমাণ)">🎙</button>' +
@@ -2758,7 +2768,14 @@
           if (autoN) cnInp.value = autoN;
         }
       }
-      $all("[data-item]", el).forEach(function (row) {
+      $all("[data-item]", el).forEach(function (row, rowIdx) {
+        var ser = row.querySelector("[data-serial]");
+        if (ser) ser.textContent = fmt(rowIdx + 1) + ".";
+        var ltEl = row.querySelector("[data-linetotal]");
+        if (ltEl) {
+          var gv = function (f) { var n2 = row.querySelector('[data-f="' + f + '"]'); return n2 ? n2.value : ""; };
+          ltEl.textContent = "লাইন মোট: " + money(H.lv(H.makeLineItem(gv("i"), num(gv("q")), num(gv("u")), num(gv("dv")), gv("du") === "%")));
+        }
         var nameInp = row.querySelector('[data-f="i"]');
         var meta = row.querySelector("[data-meta]"), warn = row.querySelector("[data-warn]");
         var name = H.canon(nameInp.value, H.prodNames(D()));
@@ -3315,6 +3332,7 @@
         return '<button type="button" class="btn ghost sm" data-sug="' + i + ":" + si + '">' + esc(s2.productName) + (s2.sizeMismatch ? " (আকার আলাদা)" : "") + "</button>";
       }).join(" ");
       return '<div class="item-row" data-bsline="' + i + '">' +
+        lineHeadHTML(i, "লাইন মোট: " + money(H.round2(num(line.qty) * num(line.rate)))) +
         '<div class="row"><span class="badge ' + status.cls + '" data-bsstatus="1">' + status.label + '</span>' +
         (line.manual ? '<span class="badge">হাতে যোগ</span>' : "") +
         '<span class="small muted">' + (line.manual ? "হাতে যোগ করা লাইন" : "বিলে: " + esc(line.rawName) + (line.via === "alias" ? " (আগের শেখা মিল)" : "")) + "</span>" +
@@ -3392,6 +3410,8 @@
           line.total = H.round2(line.qty * line.rate);
           row.querySelector('[data-f="total"]').value = line.total;
         }
+        var ltBs = row.querySelector("[data-linetotal]");
+        if (ltBs) ltBs.textContent = "লাইন মোট: " + money(H.round2(num(line.qty) * num(line.rate)));
         var status = scanLineStatus(st, line);
         var badge = row.querySelector("[data-bsstatus]");
         if (badge) { badge.textContent = status.label; badge.className = "badge " + status.cls; }
@@ -4434,17 +4454,18 @@
         var wa = g.ph ? '<a class="btn sm accent" data-ro-wa="' + gi + '" href="' + esc(H.whatsappLink(g.ph, txt)) + '" target="_blank" rel="noopener">WhatsApp-এ পাঠান</a>'
           : '<button type="button" class="btn sm" disabled>WhatsApp</button> <span class="small muted">সরবরাহকারীর মোবাইল নম্বর নেই — পক্ষের তথ্যে নম্বর যোগ করুন</span>';
         return '<div class="card"><h3>' + esc(g.label) + (g.ph ? ' <span class="small muted">' + esc(g.ph) + "</span>" : "") + "</h3>" +
-          tableHTML([{ t: "নিন" }, { t: "পণ্য" }, { t: "স্টক", num: true }, { t: "সীমা", num: true }, { t: "অর্ডার পরিমাণ", num: true }, { t: "শেষ দাম", num: true }],
-            g.rows.map(function (r) {
+          tableHTML([{ t: "ক্রমিক" }, { t: "নিন" }, { t: "পণ্য" }, { t: "স্টক", num: true }, { t: "সীমা", num: true }, { t: "অর্ডার পরিমাণ", num: true }, { t: "শেষ দাম", num: true }, { t: "লাইন মোট", num: true }],
+            g.rows.map(function (r, ri) {
               var s = reorderSelOf(r);
               var key = r._key || r.name;
-              return '<tr><td><input type="checkbox" data-ro-inc="' + esc(key) + '"' + (s.include ? " checked" : "") + '></td>' +
+              return '<tr><td class="num">' + fmt(ri + 1) + '</td><td><input type="checkbox" data-ro-inc="' + esc(key) + '"' + (s.include ? " checked" : "") + '></td>' +
                 "<td><b>" + esc(r.name) + "</b>" + (r.manual ? ' <span class="badge">হাতে যোগ</span>' : "") + ((r.category || r.brand) ? '<div class="small muted">' + esc([r.category, r.brand].filter(Boolean).join(" • ")) + "</div>" : "") +
                 (r.reason === "zero-recent" ? '<div class="small bad">স্টক শেষ — শেষ বিক্রি ' + esc(r.lastSaleDate) + "</div>" : "") + "</td>" +
                 '<td class="num">' + fmt(r.stock) + (r.unit ? " " + esc(r.unit) : "") + '</td><td class="num">' + (r.min > 0 ? fmt(r.min) : "—") + "</td>" +
                 '<td class="num"><input type="number" min="0" step="any" style="width:84px" data-ro-qty="' + esc(key) + '" value="' + esc(s.qty) + '"></td>' +
                 '<td class="num">' + (r.lastRate > 0 ? money(r.lastRate) : "—") +
-                (r.manual ? ' <button type="button" class="btn ghost sm" data-ro-del="' + esc(r.manualId) + '">✕</button>' : "") + "</td></tr>";
+                (r.manual ? ' <button type="button" class="btn ghost sm" data-ro-del="' + esc(r.manualId) + '">✕</button>' : "") + "</td>" +
+                '<td class="num"><b>' + (r.lastRate > 0 ? money(H.round2(num(s.qty) * r.lastRate)) : "—") + "</b></td></tr>";
             })) +
           '<div class="acts" style="margin-top:8px">' + wa +
           '<button type="button" class="btn ghost sm" data-ro-copy="' + gi + '">লেখা কপি করুন</button>' +
@@ -5338,10 +5359,20 @@
       var opts = impOpts();
       impPreview = H.previewImport(D(), impRows, opts);
       var pv = impPreview, c = pv.counts;
+      var openByName = {};
+      (pv.openings || []).forEach(function (o) { openByName[H.nk(o.name)] = o; });
+      var impSub = function (x) {
+        var parts = [];
+        if (num(x.sp) > 0) parts.push("বিক্রয় মূল্য " + money(x.sp));
+        if (num(x.cp) > 0) parts.push("ক্রয় মূল্য " + money(x.cp));
+        var op = openByName[H.nk(x.n)];
+        if (op) parts.push("প্রাথমিক স্টক " + fmt(op.q) + " × " + money(op.u) + " = " + money(op.value));
+        return parts.join(" • ");
+      };
       var statusRows = []
-        .concat(pv.added.map(function (x) { return { n: x.n, s: "নতুন", cls: "ok" }; }))
-        .concat(pv.updated.map(function (x) { return { n: x.n, s: "হালনাগাদ", cls: "warn-t" }; }))
-        .concat(pv.skipped.map(function (x) { return { n: x.n, s: "বাদ", cls: "bad" }; }));
+        .concat(pv.added.map(function (x) { return { n: x.n, s: "নতুন", cls: "ok", sub: impSub(x) }; }))
+        .concat(pv.updated.map(function (x) { return { n: x.n, s: "হালনাগাদ", cls: "warn-t", sub: impSub(x) }; }))
+        .concat(pv.skipped.map(function (x) { return { n: x.n, s: "বাদ", cls: "bad", sub: impSub(x) }; }));
       out.innerHTML =
         '<div class="card"><h3>পূর্বরূপ — এখনো কিছু বসেনি</h3>' +
         '<p class="small muted">ফাইল: ' + esc(impFileName) + " • শাখা: " + esc(H.branchName(D(), opts.branchId)) +
@@ -5357,8 +5388,9 @@
         "</div>" +
         (statusRows.length
           ? "<h4>সারি (প্রথম " + fmt(Math.min(30, statusRows.length)) + "টি" + (statusRows.length > 30 ? ", মোট " + fmt(statusRows.length) + "টি" : "") + ")</h4>" +
-            statusRows.slice(0, 30).map(function (r) {
-              return '<div class="list-item"><div class="grow"><div class="t1">' + esc(r.n) + '</div></div><span class="badge ' + r.cls + '">' + r.s + "</span></div>";
+            statusRows.slice(0, 30).map(function (r, ri) {
+              return '<div class="list-item"><span class="item-serial">' + fmt(ri + 1) + '.</span><div class="grow"><div class="t1">' + esc(r.n) + "</div>" +
+                (r.sub ? '<div class="t2">' + esc(r.sub) + "</div>" : "") + '</div><span class="badge ' + r.cls + '">' + r.s + "</span></div>";
             }).join("")
           : '<p class="empty">যোগ/হালনাগাদ/বাদ — কোনো সারি নেই।</p>') +
         (pv.errors.length ? '<div class="alert bad">' + pv.errors.map(function (x) { return esc((x && x.row ? "সারি " + x.row + ": " : "") + (x && (x.msg || x.error) ? (x.msg || x.error) : x)); }).join("<br>") + "</div>" +
@@ -5579,7 +5611,7 @@
     confirmDlg: confirmDlg, openModal: openModal, closeModal: closeModal,
     closeAllModals: closeAllModals, modalOpen: modalOpen, modalDepth: modalDepth,
     rangeBar: rangeBar, bindRange: bindRange, getRange: getRange, setRange: setRange,
-    tableHTML: tableHTML, kv: kv,
+    tableHTML: tableHTML, kv: kv, lineHeadHTML: lineHeadHTML,
     stockStateOf: stockStateOf, stockBadgeHTML: stockBadgeHTML,
     backupStatus: backupStatus, markBackupDone: markBackupDone,
     wrapLabelHTML: wrapLabelHTML, buildPrintDoc: buildPrintDoc,

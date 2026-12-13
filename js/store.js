@@ -23,7 +23,7 @@
   var H = root.H || (typeof require !== "undefined" ? require("./engine.js") : null);
   if (!H) throw new Error("engine.js আগে লোড করুন (H পাওয়া যায়নি)");
   /* v1.0.24: সংস্করণ-গেটের জন্য নিজের সংস্করণ (gradle versionCode-এর সঙ্গে মিলিয়ে) */
-  var APP_VC = 30, APP_VN = "1.0.29";
+  var APP_VC = 31, APP_VN = "1.0.30";
 
   /* ---------------- storage (localStorage বা মেমরি fallback) ---------------- */
   var memStore = {};
@@ -4210,7 +4210,7 @@
     });
     var ok = okOld.concat(okNew).join(" ||\n          ");
     return "rules_version = '2';\n" +
-      "// Confidence Hisab নিরাপত্তা নিয়ম v1.0.29\n" +
+      "// Confidence Hisab নিরাপত্তা নিয়ম v1.0.30\n" +
       "// নোট: পড়া সব সদস্যের জন্য খোলা (সিঙ্কের কাঠামো সব ডক নামায় —\n" +
       "// এলাকা/শাখা অনুযায়ী পড়া ভাগ করা আলাদা বড় কাজ, পরে হবে)।\n" +
       "// সেটিংস ডকে আর PIN হ্যাশ থাকে না (PIN ডিভাইস-স্থানীয়)।\n" +

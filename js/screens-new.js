@@ -61,7 +61,9 @@
   function simpleItemsEditor(prefix, withPrice, items, withExp) {
     items = items && items.length ? items : [{ i: "", q: "", u: "" }];
     function rowHTML(it, i) {
-      return '<div class="item-row" data-sitem="' + i + '"><div class="row">' +
+      var lt0 = withPrice ? "লাইন মোট: " + money(H.lv(H.makeLineItem(it.i || "", num(it.q), num(it.u), 0, false)))
+        : "মোট পরিমাণ: " + fmt(num(it.q));
+      return '<div class="item-row" data-sitem="' + i + '">' + U.lineHeadHTML(i, lt0) + '<div class="row">' +
         '<span data-thumb>' + U.prodThumbHTML(it.i || "", "thumb-sm") + "</span>" +
         '<label style="flex:2 1 160px">পণ্য<input data-f="i" value="' + esc(it.i || "") + '" autocomplete="off"></label>' +
         '<label>' + t("qty") + '<input data-f="q" type="number" min="0" step="any" value="' + esc(it.q != null ? it.q : "") + '"></label>' +
@@ -74,9 +76,24 @@
   }
   function bindSimpleItems(el, prefix, withPrice, withExp, kind) {
     var box = $("#" + prefix + "Items", el);
+    /* v1.0.30: সিরিয়াল + লাইন মোট লাইভ (যোগ/বাদে আবার নম্বর) */
+    function renumber() {
+      $all("[data-sitem]", box).forEach(function (row, idx) {
+        var ser = row.querySelector("[data-serial]");
+        if (ser) ser.textContent = fmt(idx + 1) + ".";
+        var lt = row.querySelector("[data-linetotal]");
+        if (lt) {
+          var qv = num((row.querySelector('[data-f="q"]') || {}).value);
+          lt.textContent = withPrice
+            ? "লাইন মোট: " + money(H.lv(H.makeLineItem("", qv, num((row.querySelector('[data-f="u"]') || {}).value), 0, false)))
+            : "মোট পরিমাণ: " + fmt(qv);
+        }
+      });
+    }
     function bindRow(row) {
+      $all("input", row).forEach(function (inp) { inp.addEventListener("input", renumber); });
       var rm = row.querySelector("[data-rm]");
-      if (rm) rm.onclick = function () { row.remove(); };
+      if (rm) rm.onclick = function () { row.remove(); renumber(); };
       var nameInp = row.querySelector('[data-f="i"]');
       if (nameInp) U.bindProductSuggest(nameInp, {
         kind: kind || "",
@@ -92,15 +109,16 @@
     $all("[data-sitem]", box).forEach(bindRow);
     $("#" + prefix + "Add", el).onclick = function () {
       var div = document.createElement("div");
-      div.innerHTML = '<div class="item-row" data-sitem="x"><div class="row">' +
+      div.innerHTML = '<div class="item-row" data-sitem="x">' + U.lineHeadHTML($all("[data-sitem]", box).length, withPrice ? "লাইন মোট: " + money(0) : "মোট পরিমাণ: " + fmt(0)) + '<div class="row">' +
         '<span data-thumb>' + U.thumbHTML("", "thumb-sm") + "</span>" +
         '<label style="flex:2 1 160px">পণ্য<input data-f="i" autocomplete="off"></label>' +
         '<label>' + t("qty") + '<input data-f="q" type="number" min="0" step="any"></label>' +
         (withPrice ? '<label>' + t("unitPrice") + '<input data-f="u" type="number" min="0" step="any"></label>' : "") +
         (withExp ? '<label>মেয়াদ শেষ<input data-f="exp" type="date"></label>' : "") +
         '<button type="button" class="btn ghost sm rm" data-rm="1">✕</button></div></div>';
-      var row = div.firstChild; box.appendChild(row); bindRow(row);
+      var row = div.firstChild; box.appendChild(row); bindRow(row); renumber();
     };
+    renumber();
     return function read() {
       return $all("[data-sitem]", box).map(function (row) {
         var g = function (f) { var n = row.querySelector('[data-f="' + f + '"]'); return n ? n.value : ""; };
@@ -750,11 +768,12 @@
       box.innerHTML = lines.map(function (l, i) {
         var sys = H.stockOf(D(), l.i, scBranch());
         var diff = num(l.actual) - sys;
-        return '<div class="item-row"><div class="row"><label style="flex:2 1 150px">পণ্য<input data-sci="' + i + '" value="' + esc(l.i) + '" autocomplete="off"></label>' +
+        var avg0 = (H.calc(D(), { branchId: scBranch() })[l.i] || {}).avg || 0;
+        return '<div class="item-row">' + U.lineHeadHTML(i, "পার্থক্যের মূল্য: " + money(H.round2(diff * avg0))) + '<div class="row"><label style="flex:2 1 150px">পণ্য<input data-sci="' + i + '" value="' + esc(l.i) + '" autocomplete="off"></label>' +
           '<label>হিসাবের স্টক<input value="' + fmt(sys) + '" disabled></label>' +
           '<label>আসল স্টক<input type="number" min="0" step="any" data-sca="' + i + '" value="' + esc(l.actual) + '"></label>' +
           '<button type="button" class="btn ghost sm rm" data-scr="' + i + '">✕</button></div>' +
-          '<div class="small ' + (diff === 0 ? "ok" : "bad") + '">পার্থক্য: ' + fmt(diff) + "</div></div>";
+          '<div class="small ' + (diff === 0 ? "ok" : "bad") + '" data-scdiff="' + i + '">পার্থক্য: ' + fmt(diff) + "</div></div>";
       }).join("");
       $all("[data-sci]", box).forEach(function (inp) {
         U.bindProductSuggest(inp);
@@ -772,6 +791,15 @@
     function drawSum() {
       var box = $("#scSum", el); if (!box) return;
       var diff = H.stockCountDiff(D(), { branchId: scBranch(), lines: lines.map(function (l) { return { i: l.i, actual: num(l.actual) }; }) });
+      /* v1.0.30: প্রতি লাইনের পার্থক্য/মূল্য টাইপের সঙ্গে সঙ্গে */
+      diff.lines.forEach(function (dl, di) {
+        var rowEl = $all("#scLines .item-row", el)[di];
+        if (!rowEl) return;
+        var lt = rowEl.querySelector("[data-linetotal]");
+        if (lt) lt.textContent = "পার্থক্যের মূল্য: " + money(H.round2(dl.value));
+        var dd = rowEl.querySelector("[data-scdiff]");
+        if (dd) { dd.textContent = "পার্থক্য: " + fmt(dl.diff); dd.className = "small " + (dl.diff === 0 ? "ok" : "bad"); }
+      });
       box.innerHTML = '<div class="line"><span>কম পাওয়া পণ্য</span><b>' + fmt(diff.shortage.length) + '</b></div>' +
         '<div class="line"><span>বেশি পাওয়া পণ্য</span><b>' + fmt(diff.surplus.length) + '</b></div>' +
         '<div class="line grand"><span>পার্থক্যের মূল্য</span><b>' + money(diff.totalDiffValue) + "</b></div>";
@@ -820,8 +848,8 @@
             function drawScc() {
               var box = $("#sccList", m);
               var ls = H.scanCountLines(state);
-              box.innerHTML = ls.length ? '<div class="card"><h3>গোনা হচ্ছে (' + fmt(ls.length) + "টি পণ্য)</h3>" + ls.map(function (l) {
-                return '<div class="list-item"><div class="grow"><div class="t1">' + esc(l.i) + '</div><div class="t2">গোনা পরিমাণ সরাসরি লিখতেও পারবেন (০ লিখলে লাইন সরে যাবে)</div></div>' +
+              box.innerHTML = ls.length ? '<div class="card"><h3>গোনা হচ্ছে (' + fmt(ls.length) + "টি পণ্য)</h3>" + ls.map(function (l, li2) {
+                return '<div class="list-item"><span class="item-serial">' + fmt(li2 + 1) + '.</span><div class="grow"><div class="t1">' + esc(l.i) + '</div><div class="t2">গোনা পরিমাণ সরাসরি লিখতেও পারবেন (০ লিখলে লাইন সরে যাবে)</div></div>' +
                   '<button type="button" class="btn ghost sm" data-scc-minus="' + esc(l.i) + '">−</button>' +
                   '<input type="number" min="0" step="any" data-scc-qty="' + esc(l.i) + '" value="' + esc(l.actual) + '" style="width:76px;text-align:center" aria-label="গোনা পরিমাণ">' +
                   '<button type="button" class="btn ghost sm" data-scc-plus="' + esc(l.i) + '">＋</button>' +

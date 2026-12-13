@@ -213,6 +213,11 @@ html[data-theme="dark"] .alert.bad{background:#3A1414; border-color:#5C2222}
 .item-row{border:1.5px solid var(--border); border-radius:12px; padding:10px; margin:0 0 10px; background:var(--surface)}
 .item-row .row>*{flex:1 1 110px}
 .item-row .rm{flex:0 0 auto}
+/* v1.0.30: লাইনের মাথা — সিরিয়াল + লাইন মোট (সব বহু-লাইন এন্ট্রি পর্দা) */
+.item-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 6px;font-size:14px}
+.item-serial{font-weight:700;color:var(--primary);background:var(--surface2);border:1px solid var(--border);border-radius:999px;padding:1px 9px;flex:0 0 auto}
+html[data-theme="dark"] .item-serial{color:var(--text)}
+.item-linetotal{font-weight:700;white-space:nowrap}
 .sumbox{background:var(--surface2); border-radius:12px; padding:12px; margin:10px 0; font-size:15px}
 .sumbox .line{display:flex; justify-content:space-between; gap:10px; padding:3px 0}
 .sumbox .line.grand{font-weight:700; font-size:17px; border-top:1.5px solid var(--border); margin-top:6px; padding-top:8px}
