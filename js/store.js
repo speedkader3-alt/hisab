@@ -23,7 +23,7 @@
   var H = root.H || (typeof require !== "undefined" ? require("./engine.js") : null);
   if (!H) throw new Error("engine.js আগে লোড করুন (H পাওয়া যায়নি)");
   /* v1.0.24: সংস্করণ-গেটের জন্য নিজের সংস্করণ (gradle versionCode-এর সঙ্গে মিলিয়ে) */
-  var APP_VC = 31, APP_VN = "1.0.30";
+  var APP_VC = 33, APP_VN = "1.0.32";
 
   /* ---------------- storage (localStorage বা মেমরি fallback) ---------------- */
   var memStore = {};
@@ -529,6 +529,7 @@
   }
   function updateSyncStatus() {
     if (unsentCount() > 0) setStatus(unsentStatusText(), 1);
+    else if (isOwner() && ownerBlockedCount() > 0) setStatus("⚠ মালিকের সিদ্ধান্ত বাকি: " + ownerBlockedCount() + "টি আটকানো এন্ট্রি — দেখতে চাপ দিন", 1);
     else if (syncChoiceCount() > 0) setStatus("⚠ " + syncChoiceCount() + "টি সিঙ্ক বাছাই বাকি — দেখতে চাপ দিন", 1);
     else setStatus(OKT);
   }
@@ -545,7 +546,16 @@
     return "ক্লাউডে পাঠানো বাকি";
   }
   function markUnsent(kind, id, op, src) {
+    /* v1.0.31: মালিক/cfg ছাড়া সেটিংস/মাস-লক সার্ভার নেবেই না —
+     * সারিতে জমিয়ে কর্মীকে বিরক্ত করা নয় (prevention)। */
+    if ((kind === "settings" || kind === "lockedMonths") && MULTI && !canWriteCfg()) return;
     var docId = docIdFor(kind, id);
+    /* v1.0.31: আটকানো (blocked) এন্ট্রি একই বিষয়বস্তুতে আবার সারিতে
+     * উঠবে না; রেকর্ড আবার বদলালে (hash আলাদা) নতুন চেষ্টা চলবে। */
+    if (op === "put" && BLOCKED[docId] && kind !== "settings" && kind !== "lockedMonths") {
+      var _rec = (D[kind] || []).find(function (x) { return x.id === id; });
+      if (_rec && BLOCKED[docId].hash === stableContent(_rec)) return;
+    }
     var prev = UNSENT[docId];
     var s = src || (prev && prev.src) || "sync";
     UNSENT[docId] = { k: kind, id: kind === "settings" || kind === "lockedMonths" ? "" : (id || ""), op: op, src: s, reason: (prev && prev.reason) || unsentDefaultReason(op, s) };
@@ -611,6 +621,187 @@
       delete UNSENT[docId]; persistUnsent();
       if (unsentCount() === 0) flushSyncBase(); else scheduleBaseFlush();
     }
+  }
+
+
+  /* ================= আটকানো এন্ট্রি (blocked, v1.0.31) =================
+   * মালিকের নকশা (2026-12-13): সার্ভার যেসব এন্ট্রি কখনো নেবে না
+   * (permission-denied — যেমন মালিক ছাড়া কারো সেটিংস/মাস-লক)
+   * সেগুলো পাঠানোর সারিতে আটকে কর্মী/COO-কে বিরক্ত করবে না।
+   * এন্ট্রি মোছা হয় না — BLOCKED তালিকায় বিবরণসহ থাকে, সারি
+   * এগিয়ে যায় (ইতিহাস ওঠে), কর্মীর পর্দায় "ক্লাউডে সংরক্ষিত"।
+   * রিপোর্ট মালিকের কাছে যায় shops/{shop}/blocked কালেকশনে
+   * (কর্মী শুধু যোগ করতে পারেন, পড়া/সিদ্ধান্ত শুধু মালিকের —
+   * নিয়ম Publish লাগবে একবার)। নিয়ম Publish না হওয়া পর্যন্ত
+   * রিপোর্ট এই ডিভাইসেই থাকে ও পরে নিজে পাঠানোর চেষ্টা হয় —
+   * কর্মীর পর্দা তবু পরিষ্কার থাকে। মালিক সিদ্ধান্ত নেন:
+   * বাদ দিন, অথবা নিজে প্রয়োগ করুন (মালিকের অ্যাকাউন্ট থেকে)। */
+  var BLOCKED = {}; /* docId -> {bid,k,id,op,reason,at,by,byId,dev,summary,hash,attempt,synced} */
+  var OWNER_BLOCKED = []; /* মালিকের ডিভাইসে ক্লাউড থেকে পড়া রিপোর্ট */
+  function blockedStoreKey() { return KEY + "-blocked"; }
+  function persistBlocked() { sset(blockedStoreKey(), JSON.stringify(BLOCKED)); }
+  function loadBlocked() {
+    BLOCKED = {};
+    try { var o = JSON.parse(sget(blockedStoreKey()) || "null"); if (o && typeof o === "object" && !Array.isArray(o)) BLOCKED = o; } catch (e) { BLOCKED = {}; }
+  }
+  function blockedList() { return Object.keys(BLOCKED).map(function (k) { return BLOCKED[k]; }); }
+  function ownerBlockedList() {
+    var seen = {}, out = [];
+    OWNER_BLOCKED.concat(isOwner() ? blockedList() : []).forEach(function (b) {
+      if (!b || !b.bid || seen[b.bid]) return; seen[b.bid] = 1; out.push(b);
+    });
+    return out.sort(function (a, b) { return (a.at || 0) - (b.at || 0); });
+  }
+  function ownerBlockedCount() { return ownerBlockedList().length; }
+  /* সেটিংস/মাস-লক লিখতে পারে: মালিক (role owner) অথবা cfg+edit
+   * অধিকারী — সার্ভারের নিয়মের (kindOk + canEdit) হুবহু প্রতিচ্ছবি। */
+  function canWriteCfg() { return !MULTI || isOwner() || (flag("cfg") && flag("edit")); }
+  function blockedAttempt(kind, id, op) {
+    if (kind === "settings") return { settings: settingsForSync() };
+    if (kind === "lockedMonths") return { months: (D.lockedMonths || []).slice() };
+    if (op === "del") return { del: true };
+    var rec = (D[kind] || []).find(function (x) { return x.id === id; });
+    return rec ? { record: H.clone(rec) } : {};
+  }
+  function blockedSummary(kind, id, op) {
+    var ent = kind === "settings" ? "সেটিংস" : kind === "lockedMonths" ? "মাস লক" : (H.ENT[kind] || kind);
+    var bits = [ent + (op === "del" ? " (মোছা)" : "")];
+    if (kind === "lockedMonths") bits.push("লক করা মাস: " + ((D.lockedMonths || []).join(", ") || "নেই"));
+    else if (kind !== "settings") {
+      var rec = (D[kind] || []).find(function (x) { return x.id === id; });
+      if (rec) bits.push(H.refOf(kind, rec));
+      else if (id) bits.push(id);
+    }
+    return bits.filter(Boolean).join(" — ");
+  }
+  function blockedCol() {
+    if (!fbFs || !FBS) return null;
+    try { return fbFs.collection("shops/" + FBS.shop + "/blocked"); } catch (e) { return null; }
+  }
+  function syncBlockedEntry(b) {
+    var bc = blockedCol();
+    if (!bc || !b || b.synced) return Promise.resolve(false);
+    var doc = { k: b.k, id: b.id || "", op: b.op, reason: b.reason || "", at: b.at || 0,
+      by: b.by || "", byId: b.byId || "", dev: b.dev || "", summary: b.summary || "",
+      actorUid: ME_UID || b.byId || "", j: JSON.stringify(b.attempt || {}) };
+    var ref; try { ref = bc.doc(b.bid); } catch (e) { return Promise.resolve(false); }
+    return ref.set(doc).then(function () {
+      b.synced = true; persistBlocked(); return true;
+    }).catch(function () { return false; /* নিয়ম Publish না হলে ডিভাইসেই থাকে */ });
+  }
+  function syncBlockedPending() {
+    return Promise.all(blockedList().filter(function (b) { return !b.synced; }).map(syncBlockedEntry));
+  }
+  /* এন্ট্রি সারি থেকে সরিয়ে blocked-এ — বিবরণসহ, মোছা নয়। */
+  function moveToBlocked(kind, id, op, err) {
+    var docId = docIdFor(kind, id);
+    var rec = (kind !== "settings" && kind !== "lockedMonths") ? (D[kind] || []).find(function (x) { return x.id === id; }) : null;
+    var u = currentUser();
+    var b = {
+      bid: "b_" + H.uid(), k: kind, id: id || "", op: op || "put",
+      reason: err ? unsentReasonText(err) : "সার্ভারের অনুমতি নেই",
+      at: Date.now(), by: currentUserName(), byId: (u && u.id) || ME_UID || "",
+      dev: deviceLabel(), summary: blockedSummary(kind, id, op),
+      hash: rec ? stableContent(rec) : "", attempt: blockedAttempt(kind, id, op), synced: false
+    };
+    BLOCKED[docId] = b; persistBlocked();
+    if (UNSENT[docId]) { delete UNSENT[docId]; persistUnsent(); }
+    if (kind === "settings" && LAST_SYNCED_SETTINGS) {
+      D.settings = H.clone(LAST_SYNCED_SETTINGS); lsave(); emit("settings");
+    }
+    if (retryHalt && unsentCount() === 0) clearRetryHalt();
+    emit("blocked", { count: blockedList().length });
+    updateSyncStatus();
+    syncBlockedEntry(b);
+    return b;
+  }
+  /* permission-denied সামলানো: ইতিহাস হলে আগে দেখা হয় ক্লাউডে
+   * ইতিমধ্যে আছে কিনা (আপডেট-অস্বীকার = আগেই উঠেছে, সারি থেকে
+   * সরলেই হলো — ইতিহাস হারায় না); নাহলে blocked রিপোর্টে। */
+  function handleDenied(kind, id, op, err) {
+    if (kind === "l" && op !== "del" && col) {
+      var href; try { href = col.doc(docIdFor(kind, id)); } catch (e) { href = null; }
+      if (!href || typeof href.get !== "function") { moveToBlocked(kind, id, op, err); return Promise.resolve({ blocked: true }); }
+      return href.get().then(function (snap) {
+        if (snap && snap.exists) {
+          clearUnsent(kind, id);
+          var hm = histFailMap(); if (hm[id]) { delete hm[id]; histFailSave(hm); }
+          updateSyncStatus();
+          return { blocked: false, already: true };
+        }
+        moveToBlocked(kind, id, op, err);
+        return { blocked: true };
+      }).catch(function () { moveToBlocked(kind, id, op, err); return { blocked: true }; });
+    }
+    moveToBlocked(kind, id, op, err);
+    return Promise.resolve({ blocked: true });
+  }
+  /* পুরনো আটকে থাকা সেটিংস/মাস-লক (মালিক ছাড়া) সারি থেকে
+   * blocked রিপোর্টে সরানো — আপডেটের পর COO ফোন নিজে পরিষ্কার। */
+  function sweepCfgUnsent() {
+    if (!MULTI || canWriteCfg()) return 0;
+    var n = 0;
+    ["settings", "lockedMonths"].forEach(function (kind) {
+      var docId = docIdFor(kind, "");
+      if (UNSENT[docId]) { moveToBlocked(kind, "", "put", { code: "permission-denied" }); n++; }
+    });
+    return n;
+  }
+  /* মালিকের ডিভাইসে রিপোর্ট পড়া (শুধু মালিক পড়তে পারেন)। */
+  function fetchBlocked() {
+    var bc = blockedCol();
+    if (!bc || !isOwner()) return Promise.resolve({ ok: false, list: ownerBlockedList() });
+    return bc.get().then(function (snap) {
+      OWNER_BLOCKED = snap.docs.map(function (d) {
+        var v = d.data() || {}, att = {};
+        try { att = v.j ? JSON.parse(v.j) : {}; } catch (e) { att = {}; }
+        return { bid: d.id, k: v.k, id: v.id || "", op: v.op || "put", reason: v.reason || "",
+          at: v.at || 0, by: v.by || "", byId: v.byId || "", dev: v.dev || "",
+          summary: v.summary || "", attempt: att, synced: true, cloud: true };
+      });
+      updateSyncStatus();
+      emit("blocked", { count: ownerBlockedCount() });
+      return { ok: true, list: ownerBlockedList() };
+    }).catch(function () { return { ok: false, list: ownerBlockedList() }; });
+  }
+  /* মালিকের সিদ্ধান্ত: discard = বাদ দিন; apply = নিজে প্রয়োগ করুন। */
+  function resolveBlocked(bid, action) {
+    var b = ownerBlockedList().find(function (x) { return x.bid === bid; });
+    if (!b) return Promise.resolve({ ok: false, error: "রিপোর্টটি পাওয়া যায়নি।" });
+    if (!isOwner()) return Promise.resolve({ ok: false, error: "সিদ্ধান্ত শুধু মালিক নিতে পারবেন।" });
+    var att = b.attempt || {};
+    var applyJob = Promise.resolve(true);
+    if (action === "apply") {
+      if (b.k === "settings" && att.settings) {
+        var patch = H.clone(att.settings); delete patch.minVc; delete patch.minVcAt; delete patch.minVcBy; delete patch.minVcName;
+        applyJob = updateSettings(patch);
+      } else if (b.k === "lockedMonths" && Array.isArray(att.months)) {
+        D.lockedMonths = att.months.slice(); applyJob = saveSettings();
+      } else if (b.op === "del") {
+        if (Array.isArray(D[b.k])) D[b.k] = D[b.k].filter(function (x) { return x.id !== b.id; });
+        lsave(); applyJob = cdel(b.k, b.id);
+      } else if (att.record) {
+        if (!Array.isArray(D[b.k])) D[b.k] = [];
+        var ix = D[b.k].findIndex(function (x) { return x.id === b.id; });
+        if (ix >= 0) D[b.k][ix] = H.clone(att.record); else D[b.k].push(H.clone(att.record));
+        lsave(); applyJob = cput(b.k, D[b.k].find(function (x) { return x.id === b.id; }));
+      }
+    }
+    return applyJob.then(function () {
+      var bc = blockedCol();
+      var delJob = Promise.resolve();
+      if (bc && b.cloud) { try { delJob = bc.doc(bid).delete().catch(function () {}); } catch (e) {} }
+      return delJob.then(function () {
+        OWNER_BLOCKED = OWNER_BLOCKED.filter(function (x) { return x.bid !== bid; });
+        Object.keys(BLOCKED).forEach(function (docId) { if (BLOCKED[docId].bid === bid) delete BLOCKED[docId]; });
+        persistBlocked();
+        return logHistory(action === "apply" ? "আটকানো এন্ট্রি প্রয়োগ" : "আটকানো এন্ট্রি বাদ",
+          { k: "", ent: "আটকানো এন্ট্রি", ref: b.summary || b.k, branchId: "" }).catch(function () {});
+      }).then(function () {
+        updateSyncStatus(); emit("blocked", { count: ownerBlockedCount() });
+        return { ok: true, remaining: ownerBlockedCount() };
+      });
+    });
   }
 
   /* ---------------- Firebase কনফিগ পড়া (পুরনো FBS হুবহু) ---------------- */
@@ -962,6 +1153,7 @@
     MULTI = !!FBS;
     KEY = MULTI ? "business-hisab-mu-" + FBS.cfg.projectId + "-" + FBS.shop : "business-hisab-v2";
     loadUnsent();
+    loadBlocked();
     loadPhotos();
     var parsed = null;
     try { var r = sget(KEY); if (r) parsed = JSON.parse(r); } catch (e) { parsed = null; }
@@ -1007,7 +1199,7 @@
     if (newStorage) storage = newStorage;
     D = H.emptyData(); FBS = null; MULTI = false; KEY = "business-hisab-v2";
     col = null; fbAuth = null; fbFs = null; fbReady = false; ME = null; ME_UID = null; MEMBERS = []; PEND = null;
-    UNSENT = {}; unsentRetrying = false; fbFactoryForTest = null;
+    UNSENT = {}; BLOCKED = {}; OWNER_BLOCKED = []; unsentRetrying = false; fbFactoryForTest = null;
     unsentPersistDeferred = false; unsentPersistDirty = false; retryHalt = null; retryFailRounds = 0; retryPromise = null; syncBusy = false;
     if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
     if (snapTimer) { clearTimeout(snapTimer); snapTimer = null; }
@@ -1644,10 +1836,13 @@
       if (kind === "settings") noteSyncedSettings();
       if (!opts.quiet) updateSyncStatus(); return true;
     }).catch(function (e) {
-      if (kind === "settings" && e && e.code === "permission-denied" && LAST_SYNCED_SETTINGS) {
-        D.settings = H.clone(LAST_SYNCED_SETTINGS);
-        clearUnsent("settings", "");
-        lsave(); emit("settings");
+      /* v1.0.31: সার্ভার কখনো নেবে না এমন লেখা সারিতে আটকে থাকে না —
+       * blocked রিপোর্টে যায়, মালিক সিদ্ধান্ত নেন। */
+      if (e && e.code === "permission-denied") {
+        return handleDenied(kind, record && record.id, "put", e).then(function () {
+          if (!opts.quiet) updateSyncStatus();
+          return false;
+        });
       }
       setUnsentReason(kind, record && record.id, e);
       if (opts.quiet) { if (opts.onError) { try { opts.onError(e); } catch (x) {} } return false; }
@@ -1667,11 +1862,16 @@
       clearUnsent(kind, id);
       if (!opts.quiet) updateSyncStatus(); return true;
     }).catch(function (e) {
+      if (e && e.code === "permission-denied") {
+        return handleDenied(kind, id, "del", e).then(function () {
+          if (!opts.quiet) updateSyncStatus();
+          return false;
+        });
+      }
       setUnsentReason(kind, id, e);
       if (opts.quiet) { if (opts.onError) { try { opts.onError(e); } catch (x) {} } return false; }
       updateSyncStatus();
-      if (e && e.code === "permission-denied") emitError(e, { type: "permission-denied", kind: kind, msg: "এই কাজের অনুমতি নেই। সার্ভার আটকে দিয়েছে।" });
-      else emitError(e, { type: "cdel", kind: kind });
+      emitError(e, { type: "cdel", kind: kind });
       return false;
     });
   }
@@ -1768,16 +1968,20 @@
   }
   function histFailSave(m) { sset(KEY + "-histfail", JSON.stringify(m)); }
   function applyOpResults(ops, results) {
-    var denied = false, firstErr = null;
+    var denied = false, firstErr = null, blockedN = 0;
     ops.forEach(function (op, i) {
       var r = results[i];
       if (!r || r.skipped) return;
       if (r.ok) {
         clearUnsent(op.kind, op.id);
         if (op.kind === "l") { var hm = histFailMap(); if (hm[op.id]) { delete hm[op.id]; histFailSave(hm); } }
+      } else if (r.err && r.err.code === "permission-denied") {
+        /* v1.0.31: আটকানো এন্ট্রি blocked রিপোর্টে — সারি এগিয়ে যায়,
+         * halt নয়। ইতিহাস ক্লাউডে আগেই থাকলে সারি থেকে সরেই যায়। */
+        blockedN++;
+        handleDenied(op.kind, op.id, op.op === "del" ? "del" : "put", r.err);
       } else {
         setUnsentReason(op.kind, op.id, r.err);
-        if (r.err && r.err.code === "permission-denied") denied = true;
         if (!firstErr) firstErr = r.err;
         if (op.kind === "l") {
           var hm2 = histFailMap();
@@ -1790,7 +1994,7 @@
         }
       }
     });
-    return { denied: denied, firstErr: firstErr };
+    return { denied: denied, firstErr: firstErr, blocked: blockedN };
   }
   /* না-যাওয়া লেখা আবার পাঠানো: বর্তমান D থেকে রেকর্ড নিয়ে ব্যাচে
    * পাঠানো হয়। রেকর্ড আর D-তে না থাকলে (পরে মোছা হয়েছে)
@@ -1823,6 +2027,8 @@
   function retryUnsent(opts) {
     opts = opts || {};
     if (VERSION_BLOCKED) return Promise.resolve({ ok: false, retried: 0, remaining: unsentCount(), versionBlocked: true });
+    sweepCfgUnsent(); /* v1.0.31: পুরনো আটকানো সেটিংস/মাস-লক রিপোর্টে */
+    syncBlockedPending(); /* রিপোর্ট মালিকের কাছে পাঠানোর চেষ্টা */
     if (!col || !unsentCount()) return Promise.resolve({ ok: true, retried: 0, remaining: unsentCount() });
     /* v1.0.20: খালি স্থানীয় অবস্থা ভরা ক্লাউডের উপরে উঠবে না —
      * শুধু ক্লাউড থেকে ফেরত আনা চলবে (মোছা-ছড়ানো বন্ধ)। */
@@ -1844,7 +2050,7 @@
         onDone: function (n) { if (n % 5 === 0) flushUnsentPersist(); }
       }).then(function (results) {
         var ap = applyOpResults(ops, results);
-        return { retried: ops.filter(function (o, i) { return results[i] && !results[i].skipped; }).length, denied: ap.denied, firstErr: ap.firstErr };
+        return { retried: ops.filter(function (o, i) { return results[i] && !results[i].skipped; }).length, denied: ap.denied, firstErr: ap.firstErr, blocked: ap.blocked };
       });
     }).then(function (out) {
       unsentRetrying = false; unsentPersistDeferred = false; flushUnsentPersist();
@@ -1857,6 +2063,10 @@
       } else if (remaining > 0 && remaining === heldDels().length && heldDelInfo().held) {
         /* শুধু আটকানো মোছাই বাকি — মালিকের যাচাই পর্যন্ত আর চেষ্টা নয় */
         retryFailRounds = 0;
+      } else if (remaining > 0 && out.blocked > 0) {
+        /* আটকানো এন্ট্রি সরে গেছে — পেছনের এন্ট্রি এখনই আবার চেষ্টা */
+        retryFailRounds = 0;
+        scheduleRetryUnsent(0);
       } else if (remaining > 0) {
         retryFailRounds++;
         scheduleRetryUnsent(Math.min(60000, Math.pow(2, retryFailRounds) * 2000));
@@ -1974,6 +2184,10 @@
   }
   function saveSettings() {
     save();
+    /* v1.0.31: মালিক/cfg ছাড়া সেটিংস/মাস-লক ক্লাউডে পাঠানোই হয় না
+     * (সার্ভার নেবে না, সারিতে জমবে না)। বদল এই ডিভাইসেই থাকে;
+     * পর্দায় নিয়ন্ত্রণও বন্ধ থাকে ("শুধু মালিক বদলাতে পারবেন")। */
+    if (MULTI && !canWriteCfg()) { emit("settings"); return Promise.resolve(); }
     return Promise.all([cput("settings"), cput("lockedMonths")]).then(function () { emit("settings"); });
   }
 
@@ -4121,14 +4335,14 @@
   }
   function lockMonth(month) {
     if (!/^\d{4}-\d{2}$/.test(month || "")) return Promise.resolve({ ok: false, errors: [{ code: "bad-month", msg: "মাস সঠিক নয় (YYYY-MM)।" }], warnings: [] });
-    if (!isOwner() && !flag("cfg")) return Promise.resolve({ ok: false, errors: [{ code: "no-permission", msg: "মাস লক করার অনুমতি নেই।" }], warnings: [] });
+    if (!canWriteCfg()) return Promise.resolve({ ok: false, errors: [{ code: "no-permission", msg: "মাস লক শুধু মালিক বদলাতে পারবেন।" }], warnings: [] });
     if (H.lockedMonthSet(D)[month]) return Promise.resolve({ ok: true, warnings: [], already: true });
     D.lockedMonths.push(month); D.lockedMonths.sort();
     return saveSettings().then(function () { return logHistory("লক", { ent: "মাস লক", ref: month }); })
       .then(function () { emit("change", { op: "lockMonth" }); return { ok: true, warnings: [] }; });
   }
   function unlockMonth(month) {
-    if (!isOwner() && !flag("cfg")) return Promise.resolve({ ok: false, errors: [{ code: "no-permission", msg: "মাস আনলক করার অনুমতি নেই।" }], warnings: [] });
+    if (!canWriteCfg()) return Promise.resolve({ ok: false, errors: [{ code: "no-permission", msg: "মাস লক শুধু মালিক বদলাতে পারবেন।" }], warnings: [] });
     if (H.isYearClosed(D, +String(month).slice(0, 4))) return Promise.resolve({ ok: false, errors: [{ code: "year-closed", msg: "বছর বন্ধ করা আছে; আগে বছর খুলতে হবে।" }], warnings: [] });
     D.lockedMonths = (D.lockedMonths || []).filter(function (x) { return (typeof x === "string" ? x : x.m) !== month; });
     return saveSettings().then(function () { return logHistory("আনলক", { ent: "মাস লক", ref: month }); })
@@ -4137,7 +4351,7 @@
   function closeYear(year, opts) {
     opts = opts || {};
     year = +year;
-    if (!isOwner() && !flag("cfg")) return Promise.resolve({ ok: false, errors: [{ code: "no-permission", msg: "বছর বন্ধ করার অনুমতি নেই।" }], warnings: [] });
+    if (!canWriteCfg()) return Promise.resolve({ ok: false, errors: [{ code: "no-permission", msg: "বছর বন্ধ শুধু মালিক করতে পারবেন।" }], warnings: [] });
     if (H.isYearClosed(D, year)) return Promise.resolve({ ok: false, errors: [{ code: "already", msg: "এই বছর আগেই বন্ধ করা হয়েছে।" }], warnings: [] });
     var curYear = +H.todayStr().slice(0, 4);
     if (year >= curYear && !opts.force) return Promise.resolve({ ok: false, errors: [{ code: "future-year", msg: "চলতি বা ভবিষ্যৎ বছর বন্ধ করা যাবে না।" }], warnings: [] });
@@ -4210,7 +4424,9 @@
     });
     var ok = okOld.concat(okNew).join(" ||\n          ");
     return "rules_version = '2';\n" +
-      "// Confidence Hisab নিরাপত্তা নিয়ম v1.0.30\n" +
+      "// Confidence Hisab নিরাপত্তা নিয়ম v1.0.31\n" +
+      "// v1.0.31: blocked কালেকশন — কর্মীর আটকানো এন্ট্রির রিপোর্ট;\n" +
+      "// কর্মী শুধু যোগ করতে পারেন, পড়া/সিদ্ধান্ত শুধু মালিকের।\n" +
       "// নোট: পড়া সব সদস্যের জন্য খোলা (সিঙ্কের কাঠামো সব ডক নামায় —\n" +
       "// এলাকা/শাখা অনুযায়ী পড়া ভাগ করা আলাদা বড় কাজ, পরে হবে)।\n" +
       "// সেটিংস ডকে আর PIN হ্যাশ থাকে না (PIN ডিভাইস-স্থানীয়)।\n" +
@@ -4242,6 +4458,10 @@
       "        allow read: if request.auth != null && (request.auth.uid == uid || isOwner() || isRoleOwner());\n" +
       "        allow write: if isOwner() || isRoleOwner();\n" +
       "        allow update: if request.auth != null && request.auth.uid == uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'photo', '_fs', '_u', '_dev', 'mustChangePw']) && (request.resource.data.photo == '' || request.resource.data.photo.matches('^data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=]+$'));\n" +
+      "      }\n" +
+      "      match /blocked/{id} {\n" +
+      "        allow create: if isMember() && request.resource.data.actorUid == request.auth.uid;\n" +
+      "        allow read, update, delete: if isOwner() || isRoleOwner();\n" +
       "      }\n" +
       "      match /docs/{id} {\n" +
       "        allow read: if isMember();\n" +
@@ -5424,6 +5644,7 @@
         sset(cloudCountKey(), String(_nb));
         lastDocsFp = docsFingerprint(docs);
         lsave();
+        if (isOwner()) fetchBlocked();
         return retryUnsent({ manual: true }).then(function (rr) {
           updateSyncStatus();
           emit("refresh", { cloud: true, unsent: rr.remaining });
@@ -5531,6 +5752,7 @@
     memberLinkState: memberLinkState, membersNeedingLink: membersNeedingLink, employeesWithoutAccess: employeesWithoutAccess,
     validateStaffCreate: validateStaffCreate, unsentCount: unsentCount, unsentList: unsentList, retryUnsent: retryUnsent, retryHaltState: retryHaltState, unsentStatusText: unsentStatusText,
     retryUnsentEntry: retryUnsentEntry, refreshMemberWmaps: refreshMemberWmaps,
+    canWriteCfg: canWriteCfg, blockedList: blockedList, ownerBlockedList: ownerBlockedList, ownerBlockedCount: ownerBlockedCount, fetchBlocked: fetchBlocked, resolveBlocked: resolveBlocked, sweepCfgUnsent: sweepCfgUnsent,
     takeSnapshot: takeSnapshot, listSnapshots: listSnapshots, restoreSnapshot: restoreSnapshot, lastSyncAt: lastSyncAt, countRecords: countRecords, snapshotTotals: snapshotTotals, healBranches: healBranches,
     versionBlockedInfo: versionBlockedInfo, resetVersionGate: resetVersionGate, currentMarker: currentMarker, appVersionCode: function () { return APP_VC; }, appVersionName: function () { return APP_VN; },
     heldDelInfo: heldDelInfo, confirmHeldDels: confirmHeldDels, discardHeldDels: discardHeldDels, isHeldDel: isHeldDel,

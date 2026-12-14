@@ -4,7 +4,7 @@
   var H = root.H, S = root.S, N = root.Native || {};
   /* v1.0.19: সংস্করণের একটাই উৎস — সব লেবেল (সেটিংস, PC সাইডবার)
    * এখান থেকে আসে; পুরনো হার্ডকোড লেবেল আর থাকে না। */
-  var APP_VERSION = "1.0.30";
+  var APP_VERSION = "1.0.32";
   if (!H || !S) { document.body.innerHTML = "<p style='padding:20px'>ইঞ্জিন লোড হয়নি। অ্যাপ আবার খুলুন।</p>"; return; }
 
   /* ================= i18n ================= */
@@ -141,6 +141,19 @@
     return App.branchFilter === "all" ? null : (App.branchFilter || S.activeBranch());
   }
   function writeBranch() { return S.activeBranch(); }
+  /* v1.0.32 (CEO বাগ): নতুন এন্ট্রি ফর্মের ডিফল্ট শাখা — সব-শাখা
+   * অনুমতির ব্যবহারকারীর ক্ষেত্রে প্রধান শাখা (আগে শেষ দেখা শাখা,
+   * যেমন Shop, নিজে থেকে বসত); সীমাবদ্ধ সদস্যের ক্ষেত্রে প্রধান
+   * শাখা অনুমোদিত হলে সেটাই, নইলে প্রথম অনুমোদিত শাখা। এডিটে
+   * রেকর্ডের নিজের শাখাই বসে (এই ফাংশন শুধু নতুন ফর্মে)। */
+  /* "প্রধান শাখা শাখায়" নয় — নামে শাখা থাকলে আবার নয় */
+  function branchIn(id) { var n = H.branchName(D(), id); return (/শাখা$/.test(n) ? n : n + " শাখা") + "য়"; }
+  function defaultBranch() {
+    var primary = H.primaryBranchId(D());
+    var allowed = allowedBranchIds();
+    if (!allowed) return primary;
+    return allowed.indexOf(primary) >= 0 ? primary : allowed[0];
+  }
   function mediumOptions(sel) {
     return H.mediums(D()).map(function (m) {
       return '<option value="' + esc(m.label) + '"' + (m.label === sel ? " selected" : "") + ">" + esc(m.label) + "</option>";
@@ -2353,8 +2366,9 @@
       '<label>' + t("date") + '<input type="date" id="retD" value="' + (editRet ? editRet.d : today()) + '"></label>' +
       rows.map(function (r, i) {
         var cur = editRet ? ((editRet.items.find(function (x) { return x.i === r.i; }) || {}).q || 0) : 0;
-        return '<div class="item-row">' + lineHeadHTML(i, "লাইন মোট: " + money(H.round2(Math.min(r.mx, Math.max(0, num(cur))) * r.u))) + '<b>' + esc(r.i) + '</b><div class="small muted">সর্বোচ্চ ' + fmt(r.mx) + " • একক মূল্য " + money(r.u) + "</div>" +
-          '<label>ফেরত পরিমাণ<input type="number" min="0" step="any" max="' + r.mx + '" data-ret-q="' + i + '" value="' + cur + '"></label></div>';
+        /* v1.0.32: বিলের শাখায় বর্তমান স্টকও লাইনে দেখা যায় */
+        return '<div class="item-row">' + lineHeadHTML(i, "লাইন মোট: " + money(H.round2(Math.min(r.mx, Math.max(0, num(cur))) * r.u))) + '<b>' + esc(r.i) + '</b><div class="small muted">সর্বোচ্চ ' + fmt(r.mx) + " • একক মূল্য " + money(r.u) + (H.hasBranches(D()) ?  " • " + esc(branchIn(H.branchOf(o))) + " স্টক: " + fmt(H.stockOf(D(), r.i, H.branchOf(o))) : " • স্টক: " + fmt(H.stockOf(D(), r.i, H.branchOf(o)))) + "</div>" +
+          '<label>ফেরত পরিমাণ<input type="number" min="0" step="any" max="' + r.mx + '" data-ret-q="' + i + '" value="' + cur + '"></label><div class="small bad" data-ret-warn="' + i + '"></div></div>';
       }).join("") +
       '<label>কারণ / বিবরণ<input id="retNote" value="' + esc(editRet ? (editRet.note || "") : "") + '"></label>' +
       (editRet ? '<div class="alert info">এডিটে নগদ ফেরতের লেনদেন বদলাবে না।</div>' :
@@ -2371,6 +2385,8 @@
             V += lv2;
             var lt = inp.closest(".item-row") && inp.closest(".item-row").querySelector("[data-linetotal]");
             if (lt) lt.textContent = "লাইন মোট: " + money(H.round2(lv2));
+            var rw = inp.closest(".item-row") && inp.closest(".item-row").querySelector("[data-ret-warn]");
+            if (rw) rw.textContent = num(inp.value) > r.mx ? "⚠ সর্বোচ্চ " + fmt(r.mx) + " ফেরত দেওয়া যাবে — পরিমাণ কমান" : "";
           });
           if (editRet) return;
           V = H.round2(V);
@@ -2484,16 +2500,19 @@
       limit: 12,
       getItems: function (q) {
         var bc = q ? H.findProductByBarcode(D(), String(q).trim()) : null;
-        var found = H.searchProducts(D(), q || "", { branchId: writeBranch(), limit: 12 });
+        /* v1.0.32: সাজেশনের স্টক ফর্মে বাছা শাখার (branchIdFn) —
+         * আগে সক্রিয়/শেষ-দেখা শাখার স্টক দেখাত (CEO বাগ)। */
+        var sgBranch = opts.branchIdFn ? opts.branchIdFn() : writeBranch();
+        var found = H.searchProducts(D(), q || "", { branchId: sgBranch, limit: 12 });
         if (bc && !found.some(function (x) { return H.nk(x.n) === H.nk(bc.n); })) {
-          var e0 = H.calcEntry(H.calc(D(), { branchId: writeBranch() }), bc.n);
+          var e0 = H.calcEntry(H.calc(D(), { branchId: sgBranch }), bc.n);
           found.unshift({ n: bc.n, product: bc, left: e0 ? e0.left : 0, avg: e0 ? e0.avg : 0, sp: num(bc.sp), unit: bc.unit || "", purchased: !!(e0 && e0.bq > 0) });
         }
         return found.map(function (x) {
           var pr = x.product;
           var meta = "স্টক: " + fmt(x.left) + (x.unit ? " " + x.unit : "");
           if (kind === "p") meta += x.avg > 0 ? " • গড় ক্রয়: " + money(x.avg) : " • এখনো ক্রয় হয়নি";
-          else if (kind === "s") { var bp = H.sellPriceFor(D(), x.n, opts.branchIdFn ? opts.branchIdFn() : writeBranch()); meta += bp > 0 ? " • বিক্রয় দাম: " + money(bp) : ""; }
+          else if (kind === "s") { var bp = H.sellPriceFor(D(), x.n, sgBranch); meta += bp > 0 ? " • বিক্রয় দাম: " + money(bp) : ""; }
           return { label: x.n, meta: meta, badge: stockBadgeHTML(x.left, pr ? pr.min : 0), value: x.n, product: pr, img: pr ? (pr.image || "") : "", imgSlot: feat("productImage") };
         });
       },
@@ -2555,9 +2574,11 @@
     if (pr && pr.altUnit) txt += " • বিকল্প একক: " + pr.altUnit + " (১ " + (pr.unit || "") + " = " + fmt(pr.conversion) + " " + pr.altUnit + ")";
     return txt;
   }
-  function itemRowHTML(kind, it, idx) {
+  function itemRowHTML(kind, it, idx, branch) {
     it = it || { i: "", q: "", u: "", d: 0 };
-    var stock = it.i ? H.stockOf(D(), it.i, writeBranch()) : null;
+    /* v1.0.32: লাইনের স্টক ফর্মে বাছা শাখার */
+    var rowBranch = branch || defaultBranch();
+    var stock = it.i ? H.stockOf(D(), it.i, rowBranch) : null;
     var isP = kind === "p";
     return '<div class="item-row" data-item="' + idx + '">' +
       lineHeadHTML(idx, "লাইন মোট: " + money(H.lv(H.makeLineItem(it.i || "", num(it.q), num(it.u), num(it.dv != null ? it.dv : (it.d || 0)), it.du === "%")))) +
@@ -2573,7 +2594,7 @@
       (isP ? '<label>পেয়েছি (কম পেলে)<input data-f="rq" type="number" min="0" step="any" value="' + esc(it.rq != null ? it.rq : "") + '" placeholder="পরিমাণের সমান"></label>' : "") + "</div>" +
       (isP && feat("expiry") ? '<div class="row"><label>মেয়াদ শেষের তারিখ *<input data-f="exp" type="date" value="' + esc(it.exp || "") + '"></label>' +
         '<label>ব্যাচ নম্বর (ঐচ্ছিক)<input data-f="bt" value="' + esc(it.bt || "") + '" placeholder="যেমন: B-12"></label></div>' : "") +
-      '<div class="small" data-meta="1">' + (stock != null ? esc(itemMetaText(kind, it.i, writeBranch())) : "") + '</div><div class="small bad" data-warn="1"></div></div>';
+      '<div class="small" data-meta="1">' + (stock != null ? esc(itemMetaText(kind, it.i, rowBranch)) : "") + '</div><div class="small bad" data-warn="1"></div></div>';
   }
   function costRowHTML(c, idx) {
     c = c || { n: "", a: "" };
@@ -2611,13 +2632,13 @@
     if (st.editing && !S.canBranch(H.branchOf(cur))) return '<div class="alert bad">এই বিল অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।</div>';
     var branchSel = H.hasBranches(D()) && feat("branches")
       /* v1.0.13 সারানো: আগাম-ভরা (ওয়েব অর্ডার/কোটেশন) শাখা ফর্মে বসে */
-      ? '<label>' + t("branch") + '<select id="' + prefix + 'Branch">' + branchOptions(st.editing ? H.branchOf(cur) : (cur.branchId || writeBranch()), false) + "</select></label>" : "";
+      ? '<label>' + t("branch") + '<select id="' + prefix + 'Branch">' + branchOptions(st.editing ? H.branchOf(cur) : (cur.branchId || defaultBranch()), false) + "</select></label>" : "";
     return (st.editing ? '<div class="alert info">এডিট হচ্ছে: <b>' + esc(st.editing.no) + "</b></div>" : "") +
       (!isS && !st.editing ? '<div class="acts" style="margin:6px 0"><button type="button" class="btn ghost" id="pBillScan">📷 বিল স্ক্যান</button></div>' : "") +
       '<div class="row"><label>' + t("date") + '<input type="date" id="' + prefix + 'D" value="' + esc(cur.d || today()) + '"></label>' + branchSel + "</div>" +
       partyPickerHTML(prefix, kind, cur) +
       "<h3>" + t("productsHead") + '</h3><div id="' + prefix + 'Items">' +
-      st.items.map(function (it, i) { return itemRowHTML(kind, it, i); }).join("") + "</div>" +
+      st.items.map(function (it, i) { return itemRowHTML(kind, it, i, st.editing ? H.branchOf(cur) : (cur.branchId || defaultBranch())); }).join("") + "</div>" +
       '<button type="button" class="btn ghost sm" id="' + prefix + 'AddItem">' + t("addProduct") + "</button>" +
       "<h3>" + (isS ? t("saleCosts") : t("purchaseCosts")) + '</h3><div id="' + prefix + 'Costs">' +
       st.costs.map(function (c, i) { return costRowHTML(c, i); }).join("") + "</div>" +
@@ -2784,7 +2805,7 @@
         if (th) th.innerHTML = name && known ? prodThumbHTML(name, "thumb-sm") : "";
         if (name && known) {
           /* v1.0.12: স্টক ফর্মে বাছা শাখার হিসেবে; ক্রয়ে গড় ক্রয় দামসহ */
-          var fBranch = val(el, "#" + prefix + "Branch") || writeBranch();
+          var fBranch = val(el, "#" + prefix + "Branch") || defaultBranch();
           var left = H.stockOf(D(), name, fBranch);
           meta.textContent = itemMetaText(kind, name, fBranch);
           var q = num(row.querySelector('[data-f="q"]').value);
@@ -2922,7 +2943,7 @@
     $all("[data-cost]", el).forEach(bindRow);
     $("#" + prefix + "AddItem", el).onclick = function () {
       var div = document.createElement("div");
-      div.innerHTML = itemRowHTML(kind, {}, $all("[data-item]", el).length);
+      div.innerHTML = itemRowHTML(kind, {}, $all("[data-item]", el).length, formBranch());
       var row = div.firstChild; itemsBox.appendChild(row); bindRow(row); refresh();
       var inp = row.querySelector('[data-f="i"]'); if (inp) inp.focus();
     };
@@ -2936,9 +2957,9 @@
       if (n) { n.addEventListener("input", refresh); n.addEventListener("change", refresh); }
     });
     /* v1.0.13: ফর্মের শাখা; শাখা বদলালে আগের শাখার দামে থাকা লাইনগুলো নতুন শাখার দামে বদলায় */
-    function formBranch() { var s2 = $("#" + prefix + "Branch", el); return s2 ? s2.value : writeBranch(); }
+    function formBranch() { var s2 = $("#" + prefix + "Branch", el); return s2 ? s2.value : (st.editing ? H.branchOf(st.cur) : (st.cur.branchId || defaultBranch())); }
     var brSel = $("#" + prefix + "Branch", el);
-    var prevBranch = brSel ? brSel.value : writeBranch();
+    var prevBranch = brSel ? brSel.value : formBranch();
     if (brSel) brSel.addEventListener("change", function () {
       if (isS) {
         $all("[data-item]", el).forEach(function (row) {
@@ -2969,7 +2990,7 @@
         items: d.items, costs: d.costs,
         dv: numVal(el, "#" + prefix + "Dv"), du: val(el, "#" + prefix + "Du"),
         dueDate: val(el, "#" + prefix + "Due") || "",
-        branchId: val(el, "#" + prefix + "Branch") || writeBranch()
+        branchId: val(el, "#" + prefix + "Branch") || formBranch()
       };
       if (isS) input.dlv = d.dlv;
       if (!isS) input.claimNote = val(el, "#pClaimNote");
@@ -3205,7 +3226,7 @@
     return {
       photo: photo || "", supplierName: supName, supplierId: supId, supplierNew: !sm,
       rawSupplier: parsed.supplierName || "", date: parsed.date || today(),
-      branchId: writeBranch(), billTotal: parsed.billTotal || 0, lines: lines,
+      branchId: defaultBranch(), billTotal: parsed.billTotal || 0, lines: lines,
       claimNote: "", claimTouched: false, paid: "", pm: "নগদ", warnings: parsed.warnings || []
     };
   }
@@ -3348,7 +3369,7 @@
         '<label>পেয়েছি<input data-f="rq" type="number" min="0" step="any" value="' + esc(line.rq) + '"></label></div>' +
         '<div class="row"><label>মেয়াদ শেষ<input data-f="expiry" type="date" value="' + esc(line.expiry) + '"></label>' +
         '<label>ব্যাচ<input data-f="batch" value="' + esc(line.batch) + '" placeholder="যেমন: B-12"></label></div>' +
-        priceNote +
+        '<div class="small" data-bsstock="1"></div>' + priceNote +
         ((line.warnings || []).indexOf("line-total-mismatch") >= 0 ? '<div class="small warn-t">⚠ পরিমাণ×দর লাইন মোটের সঙ্গে মিলছে না — যাচাই করুন</div>' : "") +
         '<div class="small" data-bsmsg="1"></div></div>';
     }
@@ -3415,6 +3436,13 @@
         var status = scanLineStatus(st, line);
         var badge = row.querySelector("[data-bsstatus]");
         if (badge) { badge.textContent = status.label; badge.className = "badge " + status.cls; }
+        var bsStock = row.querySelector("[data-bsstock]");
+        if (bsStock) {
+          /* v1.0.32: বাছা শাখায় বর্তমান স্টক (ক্রয়ের সিদ্ধান্তে) */
+          var bsName = H.canon(line.productName, H.prodNames(D()));
+          var bsKnown = line.productName && H.prodNames(D()).some(function (n) { return H.nk(n) === H.nk(line.productName); });
+          bsStock.textContent = bsKnown ? branchIn(st.branchId) + " স্টক: " + fmt(H.stockOf(D(), bsName, st.branchId)) : "";
+        }
         var msg = row.querySelector("[data-bsmsg]");
         if (msg) {
           var m2 = "";
@@ -5034,6 +5062,7 @@
     var st = settings();
     var feats = st.features || {};
     var owner = isOwner();
+    var canCfg = S.canWriteCfg ? S.canWriteCfg() : owner; /* v1.0.31 */
     var ds = st.daySummary || { on: true, time: "21:00" };
     var ab = st.autoBackup || {};
     var wa = st.webApi || {};
@@ -5054,11 +5083,11 @@
       '<label>' + t("theme") + '<select id="setTheme"><option value="light"' + ((S.getTheme ? S.getTheme() : st.theme) === "light" ? " selected" : "") + ">" + t("light") + '</option><option value="dark"' + ((S.getTheme ? S.getTheme() : st.theme) === "dark" ? " selected" : "") + ">" + t("dark") + '</option><option value="system"' + ((S.getTheme ? S.getTheme() : st.theme) === "system" ? " selected" : "") + ">" + t("system") + "</option></select></label>" +
       '<label>' + t("receiptType") + '<select id="setReceipt"' + (owner ? "" : " disabled") + '><option value="a4"' + ((st.receipt || {}).type !== "small" ? " selected" : "") + ">" + t("bigInvoice") + '</option><option value="small"' + ((st.receipt || {}).type === "small" ? " selected" : "") + ">" + t("smallReceipt") + "</option></select></label>" +
       '<label>ছোট রসিদের কাগজ<select id="setPaperWidth"' + (owner ? "" : " disabled") + '><option value="80"' + (String((st.receipt || {}).paperWidth || "80") !== "58" ? " selected" : "") + '>80mm প্রিন্টার</option><option value="58"' + (String((st.receipt || {}).paperWidth || "80") === "58" ? " selected" : "") + ">58mm প্রিন্টার</option></select></label>" +
-      '<label>বারকোড লেবেলের মাপ<select id="setLabelSize">' +
+      '<label>বারকোড লেবেলের মাপ<select id="setLabelSize"' + (canCfg ? "" : " disabled") + '>' +
       [["50x30", "50×30 mm"], ["40x30", "40×30 mm"], ["38x25", "38×25 mm"]].map(function (o) {
         return '<option value="' + o[0] + '"' + (String(st.labelSize || "50x30") === o[0] ? " selected" : "") + ">" + o[1] + "</option>";
       }).join("") + "</select></label>" +
-      '<label>লেবেল ছাপার ধরন<select id="setLabelMode">' +
+      '<label>লেবেল ছাপার ধরন<select id="setLabelMode"' + (canCfg ? "" : " disabled") + '>' +
       '<option value="printer"' + (String(st.labelMode || "printer") !== "a4" ? " selected" : "") + ">লেবেল প্রিন্টার (প্রতি পেজে ১টা)</option>" +
       '<option value="a4"' + (String(st.labelMode || "printer") === "a4" ? " selected" : "") + ">A4 কাগজে (কেটে লাগানো)</option>" +
       "</select></label>" +
@@ -5073,11 +5102,12 @@
           (lock.enabled ? '<div class="switch-row"><div class="grow">ফিঙ্গারপ্রিন্ট দিয়ে খুলুন</div><label class="switch"><input type="checkbox" id="setBio"' + (lock.biometric ? " checked" : "") + '><span class="tr"></span></label></div><p class="small muted" id="setBioNote"></p>' : "") + "</div>"
         : '<div class="card" id="lockCard"><h3>🔒 ' + t("pinTitle") + '</h3><p class="small muted">PIN লক মালিক বসান।</p></div>') +
       '<div class="card"><h3>🔔 নোটিফিকেশন ও ব্যাকআপ</h3>' +
-      '<div class="switch-row"><div class="grow">দিনের সারসংক্ষেপ নোটিফিকেশন</div><label class="switch"><input type="checkbox" id="setDsOn"' + (ds.on !== false ? " checked" : "") + '><span class="tr"></span></label></div>' +
-      '<label>সারসংক্ষেপের সময়<input type="time" id="setDsTime" value="' + esc(ds.time || "21:00") + '"></label>' +
-      '<div class="switch-row"><div class="grow">প্রতিদিন অটো ব্যাকআপ (ফোনে সেভ)</div><label class="switch"><input type="checkbox" id="setAbOn"' + (ab.on ? " checked" : "") + '><span class="tr"></span></label></div>' +
-      '<label>মেয়াদ সতর্কতা (দিন আগে)<input type="number" id="setExpDays" min="1" value="' + esc(st.expiryWarnDays || 30) + '"></label>' +
-      '<button class="btn block" id="setSave2" type="button">' + t("save") + "</button></div>" +
+      (canCfg ? "" : '<p class="small warn-t">এই সেটিংস শুধু মালিক বদলাতে পারবেন।</p>') +
+      '<div class="switch-row"><div class="grow">দিনের সারসংক্ষেপ নোটিফিকেশন</div><label class="switch"><input type="checkbox" id="setDsOn"' + (ds.on !== false ? " checked" : "") + (canCfg ? "" : " disabled") + '><span class="tr"></span></label></div>' +
+      '<label>সারসংক্ষেপের সময়<input type="time" id="setDsTime" value="' + esc(ds.time || "21:00") + '"' + (canCfg ? "" : " disabled") + '></label>' +
+      '<div class="switch-row"><div class="grow">প্রতিদিন অটো ব্যাকআপ (ফোনে সেভ)</div><label class="switch"><input type="checkbox" id="setAbOn"' + (ab.on ? " checked" : "") + (canCfg ? "" : " disabled") + '><span class="tr"></span></label></div>' +
+      '<label>মেয়াদ সতর্কতা (দিন আগে)<input type="number" id="setExpDays" min="1" value="' + esc(st.expiryWarnDays || 30) + '"' + (canCfg ? "" : " disabled") + '></label>' +
+      (canCfg ? '<button class="btn block" id="setSave2" type="button">' + t("save") + "</button>" : "") + "</div>" +
       (owner
         ? '<div class="card"><h3>🌐 ওয়েবসাইট অর্ডার সেটিংস</h3>' +
           '<label>সাইটের অর্ডার API ঠিকানা (URL)<input id="setWebUrl" value="' + esc(wa.url || "") + '" placeholder="https://confidencehaat.com/wp-json/wc/store/v1/orders"></label>' +
@@ -5118,7 +5148,7 @@
     });
     $("#setSave1", el).onclick = function () {
       if (S.setTheme) S.setTheme(val(el, "#setTheme")); /* v1.0.22: থিম শুধু এই ডিভাইসে */
-      var patch = { labelSize: val(el, "#setLabelSize") || "50x30", labelMode: val(el, "#setLabelMode") || "printer" };
+      var patch = canCfg ? { labelSize: val(el, "#setLabelSize") || "50x30", labelMode: val(el, "#setLabelMode") || "printer" } : {};
       if (owner) {
         patch.lang = val(el, "#setLang"); patch.numLocale = val(el, "#setNum");
         patch.receipt = { type: val(el, "#setReceipt"), footerText: val(el, "#setReceiptFoot"), paperWidth: val(el, "#setPaperWidth") || "80" };
@@ -5154,7 +5184,7 @@
         }
       };
     }
-    $("#setSave2", el).onclick = function () {
+    if ($("#setSave2", el)) $("#setSave2", el).onclick = function () {
       S.updateSettings({
         daySummary: { on: $("#setDsOn", el).checked, time: val(el, "#setDsTime") || "21:00" },
         autoBackup: { on: $("#setAbOn", el).checked },
@@ -5323,7 +5353,7 @@
     el.innerHTML = '<div class="card"><h3>' + t("importProducts") + "</h3>" +
       '<p class="small muted">কলাম: পণ্যের নাম, ক্যাটাগরি, ব্র্যান্ড, একক, বিক্রয় মূল্য, ক্রয় মূল্য, প্রাথমিক স্টক, কম স্টকের সীমা, বারকোড। CSV বা .xlsx ফাইল দিন। পুরনো ৫-কলামের ফাইলও চলবে।</p>' +
       '<p class="small muted">প্রাথমিক স্টক দিলে ওই পরিমাণ স্টকে ঢুকবে (ক্রয় মূল্যে মূল্যায়ন হবে) — কোনো ক্রয় বিল বা দেনা তৈরি হবে না।</p>' +
-      branchFieldHTML("impBr", writeBranch()) +
+      branchFieldHTML("impBr", defaultBranch()) +
       '<label>ফাইল<input type="file" id="impFile" accept=".csv,.xlsx,text/csv"></label>' +
       '<div class="switch-row"><div class="grow">আগে থাকা পণ্যের তথ্য হালনাগাদ করুন</div><label class="switch"><input type="checkbox" id="impUpd"><span class="tr"></span></label></div>' +
       '<div class="acts"><button class="btn ghost" id="impTpl" type="button">নমুনা CSV নামান</button>' +
@@ -5343,7 +5373,7 @@
      * কিছুই বসে না, ফাইলের ঘর পরিষ্কার হয় (একই ফাইল আবার বাছা যায়)। */
     var impRows = null, impPreview = null, impFileName = "";
     function impOpts() {
-      return { updateExisting: $("#impUpd", el).checked, branchId: branchVal(el, "#impBr", writeBranch()) };
+      return { updateExisting: $("#impUpd", el).checked, branchId: branchVal(el, "#impBr", defaultBranch()) };
     }
     function errorsCsv(errors) {
       var esc2 = function (v) { return '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"'; };
@@ -5606,7 +5636,7 @@
   root.App = App;
   root.UI = {
     t: t, esc: esc, fmt: fmt, money: money, num: num, today: today, D: D, settings: settings,
-    can: can, flag: flag, feat: feat, isOwner: isOwner, branchId: branchId, writeBranch: writeBranch,
+    can: can, flag: flag, feat: feat, isOwner: isOwner, branchId: branchId, writeBranch: writeBranch, defaultBranch: defaultBranch,
     $: $, $all: $all, val: val, numVal: numVal, toast: toast, showResult: showResult,
     confirmDlg: confirmDlg, openModal: openModal, closeModal: closeModal,
     closeAllModals: closeAllModals, modalOpen: modalOpen, modalDepth: modalDepth,

@@ -1022,8 +1022,8 @@
       (canW ? '<div class="card"><h3>স্টক সমন্বয় (নষ্ট / হারানো / নমুনা)</h3>' +
         '<div class="row"><label>' + t("date") + '<input type="date" id="aD" value="' + U.today() + '"></label>' +
         /* v1.0.26: কোন শাখার স্টক কমবে তা এখানেই বাছা হয় */
-        U.branchFieldHTML("aBr", U.writeBranch()) +
-        '<label>পণ্য<select id="aI">' + prodOptions(U.writeBranch()) + "</select></label>" +
+        U.branchFieldHTML("aBr", U.defaultBranch()) +
+        '<label>পণ্য<select id="aI">' + prodOptions(U.defaultBranch()) + "</select></label>" +
         '<label>' + t("qty") + '<input type="number" id="aQ" min="0" step="any"></label>' +
         '<label>' + t("note") + '<input id="aN"></label></div>' +
         '<button class="btn block" id="aSave" type="button">সমন্বয় সংরক্ষণ</button>' +
@@ -2484,6 +2484,12 @@
     return "ক্লাউডে পাঠানো বাকি";
   }
   screen("unsent", "unsent", function (el) {
+    /* v1.0.31: মালিকের ডিভাইসে আটকানো এন্ট্রির রিপোর্ট ক্লাউড থেকে
+     * পড়া হয় (কর্মীর পর্দায় এই রিপোর্ট আসে না)। */
+    if (isOwner() && S.fetchBlocked && !el._blockedFetched) {
+      el._blockedFetched = true;
+      S.fetchBlocked().then(function (r) { if (r.ok) U.rerender(); });
+    }
     var list = S.unsentList ? S.unsentList() : [];
     var held = S.heldDelInfo ? S.heldDelInfo() : { count: 0, held: false, byKind: {} };
     var rows = list.map(function (en, i) {
@@ -2507,9 +2513,30 @@
           : '<p class="small muted">সিদ্ধান্ত শুধু মালিক নিতে পারবেন — মালিককে জানান।</p>') +
         "</div>";
     }
-    el.innerHTML = heldHtml +
-      '<div class="card"><h3>⚠ ক্লাউডে যায়নি এমন এন্ট্রি (' + fmt(list.length) + "টি)</h3>" +
-      '<p class="small muted">এই এন্ট্রিগুলো এই ফোনে সেভ আছে, কিন্তু ক্লাউডে ওঠেনি। ইন্টারনেট ঠিক থাকলে "আবার পাঠান" চাপুন। সার্ভারের অনুমতির কারণ হলে আগে ব্যাকআপ পেজ থেকে নিরাপত্তা নিয়ম আপডেট করুন।</p>' +
+    /* v1.0.31: আটকানো এন্ট্রির রিপোর্ট — শুধু মালিক দেখেন ও সিদ্ধান্ত নেন */
+    var blockedHtml = "";
+    if (isOwner() && S.ownerBlockedList) {
+      var blist = S.ownerBlockedList();
+      if (blist.length) {
+        blockedHtml = '<div class="card" style="border:2px solid #e65100"><h3>⛔ আটকানো এন্ট্রি — আপনার সিদ্ধান্ত বাকি (' + fmt(blist.length) + "টি)</h3>" +
+          '<p class="small muted">এই এন্ট্রিগুলো সার্ভার নেয়নি (অনুমতির কারণে) — কর্মীর ফোনে আটকে নেই, বিবরণ এখানে এসেছে। প্রতিটার জন্য বাদ দিন, অথবা নিজে প্রয়োগ করুন (আপনার অ্যাকাউন্ট থেকে বদলটা বসবে)।</p>' +
+          blist.map(function (b) {
+            var when = b.at ? new Date(b.at).toLocaleString("bn-BD") : "";
+            return '<div class="list-item"><div class="grow">' +
+              '<div class="t1">' + esc(b.summary || (UNSENT_KIND_BN[b.k] || b.k)) + "</div>" +
+              '<div class="t2">কার কাছ থেকে: ' + esc(b.by || "?") + (b.dev ? " (" + esc(b.dev) + ")" : "") + (when ? " • " + esc(when) : "") + "</div>" +
+              '<div class="t2 warn-t">কারণ: ' + esc(b.reason || "সার্ভারের অনুমতি নেই") + "</div>" +
+              (b.synced ? "" : '<div class="t2 muted">রিপোর্ট এখনো এই ডিভাইসেই আছে — নিরাপত্তা নিয়ম Publish হলে মালিকের সব ডিভাইসে যাবে।</div>') +
+              '</div><div class="acts" style="flex-direction:column;gap:6px">' +
+              '<button type="button" class="btn sm" data-bapply="' + esc(b.bid) + '">নিজে প্রয়োগ করুন</button>' +
+              '<button type="button" class="btn sm danger" data-bdiscard="' + esc(b.bid) + '">বাদ দিন</button>' +
+              "</div></div>";
+          }).join("") + "</div>";
+      }
+    }
+    el.innerHTML = heldHtml + blockedHtml +
+      '<div class="card"><h3>' + (list.length ? "⚠ ক্লাউডে যায়নি এমন এন্ট্রি (" + fmt(list.length) + "টি)" : "✔ সব এন্ট্রি ক্লাউডে গেছে") + "</h3>" +
+      '<p class="small muted">এই এন্ট্রিগুলো এই ফোনে সেভ আছে, কিন্তু ক্লাউডে ওঠেনি। ইন্টারনেট ঠিক থাকলে "আবার পাঠান" চাপুন। সার্ভার কখনো নেবে না এমন এন্ট্রি এখানে আটকে থাকে না — মালিকের কাছে রিপোর্ট যায়।</p>' +
       (list.length ? '<div class="acts"><button type="button" class="btn block" id="uRetryAll">সব আবার পাঠান</button></div>' : "") +
       "</div>" +
       '<div class="card">' + (list.length ? rows : '<p class="empty">সব এন্ট্রি ক্লাউডে গেছে ✔</p>') + "</div>";
@@ -2545,6 +2572,30 @@
     });
     $all("[data-uopen]", el).forEach(function (row) {
       row.onclick = function () { unsentOpen(list[num(row.getAttribute("data-uopen"))]); };
+    });
+    $all("[data-bapply]", el).forEach(function (b) {
+      b.onclick = function () {
+        U.confirmDlg("এই বদলটা আপনার (মালিকের) অ্যাকাউন্ট থেকে প্রয়োগ করবেন? বদলটা সব ডিভাইসে যাবে।").then(function (ok) {
+          if (!ok) return;
+          b.disabled = true; b.textContent = "প্রয়োগ হচ্ছে…";
+          S.resolveBlocked(b.getAttribute("data-bapply"), "apply").then(function (r) {
+            toast(r.ok ? "প্রয়োগ হয়েছে ✔" : (r.error || "হয়নি"), !r.ok);
+            el._blockedFetched = false; U.rerender();
+          });
+        });
+      };
+    });
+    $all("[data-bdiscard]", el).forEach(function (b) {
+      b.onclick = function () {
+        U.confirmDlg("এই আটকানো এন্ট্রি বাদ দেবেন? বদলটা কোথাও বসবে না — দরকার হলে পরে নিজে আবার করবেন।").then(function (ok) {
+          if (!ok) return;
+          b.disabled = true; b.textContent = "বাদ দেওয়া হচ্ছে…";
+          S.resolveBlocked(b.getAttribute("data-bdiscard"), "discard").then(function (r) {
+            toast(r.ok ? "বাদ দেওয়া হয়েছে" : (r.error || "হয়নি"), !r.ok);
+            el._blockedFetched = false; U.rerender();
+          });
+        });
+      };
     });
     var all = $("#uRetryAll", el);
     if (all) all.onclick = function () {

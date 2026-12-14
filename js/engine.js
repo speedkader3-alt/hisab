@@ -2288,9 +2288,15 @@
     if (num(q) > left) return "স্টকে মাত্র " + fmtNum(left, settingsOf(D)) + " আছে।";
     return "";
   }
-  /* ইনভয়েজ এডিটের স্টক-গার্ড (পুরনো stockCheckEdit হুবহু) */
-  function stockCheckEdit(D, k, o, items) {
+  /* ইনভয়েজ এডিটের স্টক-গার্ড (পুরনো stockCheckEdit হুবহু)।
+   * v1.0.32: শাখা-সচেতন — এডিটে শাখা বদলালে নতুন শাখার স্টকেই
+   * মিলতে হবে (আগে শুধু মিলিত স্টক দেখত, ফলে অন্য শাখার স্টক
+   * দিয়ে বিল সরানো যেত ও শাখার স্টক ঋণাত্মক হতো)। টাকার সূত্র
+   * অপরিবর্তিত — এটা শুধু যাচাই। */
+  function stockCheckEdit(D, k, o, items, newBranch) {
     var m = calc(D), oldQ = {}, newQ = {}, bad = [];
+    var oldBranch = branchOf(o), nb = newBranch || oldBranch;
+    var mNew = calc(D, { branchId: nb }), mOld = calc(D, { branchId: oldBranch });
     (o.items || []).forEach(function (x) { oldQ[x.i] = (oldQ[x.i] || 0) + (k === "p" ? recvQtyOf(x) : num(x.q)); });
     (items || []).forEach(function (x) { newQ[x.i] = (newQ[x.i] || 0) + (k === "p" ? recvQtyOf(x) : num(x.q)); });
     var keys = {};
@@ -2300,6 +2306,17 @@
       if (nq < rq) bad.push(i + ": " + fmtNum(rq, settingsOf(D)) + " ফেরত দেওয়া আছে, তাই এর কম করা যাবে না");
       var delta = k === "p" ? nq - oq : oq - nq;
       if (left + delta < -EPS.stock) bad.push(i + ": স্টক ঋণাত্মক হয়ে যাবে (এখন " + fmtNum(left, settingsOf(D)) + ")");
+      if (hasBranches(D)) {
+        var leftNew = mNew[i] ? mNew[i].left : 0;
+        var afterNew = k === "p"
+          ? leftNew - (oldBranch === nb ? oq : 0) + nq
+          : leftNew + (oldBranch === nb ? oq : 0) - nq;
+        if (afterNew < -EPS.stock) bad.push(i + ": " + branchName(D, nb) + " শাখায় স্টক ঋণাত্মক হয়ে যাবে (ওই শাখায় এখন " + fmtNum(leftNew, settingsOf(D)) + ")");
+        if (oldBranch !== nb && k === "p") {
+          var leftOld = mOld[i] ? mOld[i].left : 0;
+          if (leftOld - oq < -EPS.stock) bad.push(i + ": বিল সরালে " + branchName(D, oldBranch) + " শাখায় স্টক ঋণাত্মক হয়ে যাবে (ওই শাখায় এখন " + fmtNum(leftOld, settingsOf(D)) + ")");
+        }
+      }
     });
     return bad.join("; ");
   }
@@ -2322,7 +2339,9 @@
     return g;
   }
   function returnRows(D, k, o, editingReturn) {
-    var m = calc(D), g = returnUnitValues(o);
+    /* v1.0.32: ক্রয় রিটার্নের সর্বোচ্চ বিলের শাখার স্টকেই সীমিত
+     * (আগে মিলিত স্টক — অন্য শাখার মাল দিয়ে রিটার্ন হতো)। */
+    var m = calc(D, { branchId: branchOf(o) }), g = returnUnitValues(o);
     function eq(i) { return editingReturn ? (editingReturn.items || []).filter(function (x) { return x.i === i; }).reduce(function (a, x) { return a + num(x.q); }, 0) : 0; }
     return Object.keys(g).map(function (i) {
       var e = g[i], done = retQ(D, o, i) - eq(i);
@@ -3468,7 +3487,7 @@
       }
       if (kind === "s") {
         if (editing) {
-          var e1 = stockCheckEdit(D, "s", editing, items);
+          var e1 = stockCheckEdit(D, "s", editing, items, entry.branchId || branchOf(editing));
           if (e1) err("stock", e1);
         } else {
           var e2 = saleStockGuard(D, items, entry.branchId || null);
@@ -3507,7 +3526,7 @@
           });
         }
         if (editing) {
-          var e3 = stockCheckEdit(D, "p", editing, items);
+          var e3 = stockCheckEdit(D, "p", editing, items, entry.branchId || branchOf(editing));
           if (e3) err("stock", e3);
         }
       }

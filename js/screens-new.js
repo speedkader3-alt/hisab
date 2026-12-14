@@ -69,13 +69,21 @@
         '<label>' + t("qty") + '<input data-f="q" type="number" min="0" step="any" value="' + esc(it.q != null ? it.q : "") + '"></label>' +
         (withPrice ? '<label>' + t("unitPrice") + '<input data-f="u" type="number" min="0" step="any" value="' + esc(it.u != null ? it.u : "") + '"></label>' : "") +
         (withExp ? '<label>মেয়াদ শেষ<input data-f="exp" type="date" value="' + esc(it.exp || "") + '"></label>' : "") +
-        '<button type="button" class="btn ghost sm rm" data-rm="1">✕</button></div></div>';
+        '<button type="button" class="btn ghost sm rm" data-rm="1">✕</button></div>' +
+        '<div class="small" data-smeta="1"></div><div class="small bad" data-swarn="1"></div></div>';
     }
     return '<div id="' + prefix + 'Items">' + items.map(rowHTML).join("") + "</div>" +
       '<button type="button" class="btn ghost sm" id="' + prefix + 'Add">＋ পণ্য যোগ</button>';
   }
-  function bindSimpleItems(el, prefix, withPrice, withExp, kind) {
+  /* v1.0.32: opts.branchIdFn = ফর্মে বাছা শাখা (সাজেশন + লাইন-স্টক
+   * ওই শাখার); opts.transferToFn থাকলে শাখায়-পাঠানোর রূপ: উৎস ও
+   * গন্তব্য দুই শাখার স্টক, পাঠানোর পর উৎসে বাকি, বেশি হলে সতর্কতা। */
+  function bindSimpleItems(el, prefix, withPrice, withExp, kind, opts) {
+    opts = opts || {};
     var box = $("#" + prefix + "Items", el);
+    function formBranch() { return opts.branchIdFn ? opts.branchIdFn() : U.writeBranch(); }
+    /* "প্রধান শাখা শাখায়" নয় — নামে শাখা থাকলে আবার নয় */
+    function brIn(id) { var n = H.branchName(D(), id); return (/শাখা$/.test(n) ? n : n + " শাখা") + "য়"; }
     /* v1.0.30: সিরিয়াল + লাইন মোট লাইভ (যোগ/বাদে আবার নম্বর) */
     function renumber() {
       $all("[data-sitem]", box).forEach(function (row, idx) {
@@ -89,6 +97,42 @@
             : "মোট পরিমাণ: " + fmt(qv);
         }
       });
+      refreshMeta();
+    }
+    function refreshMeta() {
+      var rows = $all("[data-sitem]", box);
+      /* একই পণ্য একাধিক লাইনে থাকলে মোট পরিমাণেই বাকি/সতর্কতা */
+      var totals = {};
+      rows.forEach(function (row) {
+        var n0 = (row.querySelector('[data-f="i"]') || {}).value || "";
+        var q0 = num((row.querySelector('[data-f="q"]') || {}).value);
+        if (n0) totals[H.nk(n0)] = (totals[H.nk(n0)] || 0) + q0;
+      });
+      rows.forEach(function (row) {
+        var meta = row.querySelector("[data-smeta]"), warn = row.querySelector("[data-swarn]");
+        if (!meta) return;
+        var name = (row.querySelector('[data-f="i"]') || {}).value || "";
+        var known = name && H.prodNames(D()).some(function (n) { return H.nk(n) === H.nk(name); });
+        if (!known) { meta.textContent = ""; if (warn) warn.textContent = ""; return; }
+        var canon = H.canon(name, H.prodNames(D()));
+        var pr = H.prod(D(), canon);
+        var unit = pr && pr.unit ? " " + pr.unit : "";
+        var q = num((row.querySelector('[data-f="q"]') || {}).value);
+        var tot = totals[H.nk(name)] || q;
+        if (opts.transferToFn) {
+          var fromB = formBranch(), toB = opts.transferToFn();
+          var src = H.stockOf(D(), canon, fromB), dst = H.stockOf(D(), canon, toB);
+          meta.textContent = brIn(fromB) + " স্টক: " + fmt(src) + unit +
+             " • " + brIn(toB) + " স্টক: " + fmt(dst) + unit +
+            (tot > 0 ?  " • পাঠানোর পর " + brIn(fromB) + " বাকি থাকবে: " + fmt(src - tot) + unit : "");
+          if (warn) warn.textContent = tot > src ? "⚠ উৎস শাখায় স্টক কম: আছে " + fmt(src) + unit + ", পাঠাতে চাইছেন " + fmt(tot) + unit + " — পরিমাণ কমান, না হলে সেভ হবে না" : "";
+        } else {
+          var left = H.stockOf(D(), canon, formBranch());
+          meta.textContent = (H.hasBranches(D()) ? brIn(formBranch()) + " স্টক: " : "স্টক: ") + fmt(left) + unit +
+            (kind === "s" && tot > 0 ? " • এই পরিমাণের পর বাকি থাকবে: " + fmt(left - tot) + unit : "");
+          if (warn) warn.textContent = kind === "s" && tot > left ? "⚠ স্টক কম: আছে " + fmt(left) + unit : "";
+        }
+      });
     }
     function bindRow(row) {
       $all("input", row).forEach(function (inp) { inp.addEventListener("input", renumber); });
@@ -97,12 +141,15 @@
       var nameInp = row.querySelector('[data-f="i"]');
       if (nameInp) U.bindProductSuggest(nameInp, {
         kind: kind || "",
+        branchIdFn: formBranch,
         onPick: function (it) {
           var th = row.querySelector("[data-thumb]");
           if (th) th.innerHTML = U.prodThumbHTML(it.n, "thumb-sm");
+          renumber();
           if (!withPrice) return;
           var u = row.querySelector('[data-f="u"]');
-          if (u && !num(u.value) && it.product && it.product.sp) u.value = it.product.sp;
+          var pickPrice = kind === "s" ? H.sellPriceFor(D(), it.n, formBranch()) : (it.product ? num(it.product.sp) : 0);
+          if (u && !num(u.value) && pickPrice) u.value = pickPrice;
         }
       });
     }
@@ -115,11 +162,12 @@
         '<label>' + t("qty") + '<input data-f="q" type="number" min="0" step="any"></label>' +
         (withPrice ? '<label>' + t("unitPrice") + '<input data-f="u" type="number" min="0" step="any"></label>' : "") +
         (withExp ? '<label>মেয়াদ শেষ<input data-f="exp" type="date"></label>' : "") +
-        '<button type="button" class="btn ghost sm rm" data-rm="1">✕</button></div></div>';
+        '<button type="button" class="btn ghost sm rm" data-rm="1">✕</button></div>' +
+        '<div class="small" data-smeta="1"></div><div class="small bad" data-swarn="1"></div></div>';
       var row = div.firstChild; box.appendChild(row); bindRow(row); renumber();
     };
     renumber();
-    return function read() {
+    function read() {
       return $all("[data-sitem]", box).map(function (row) {
         var g = function (f) { var n = row.querySelector('[data-f="' + f + '"]'); return n ? n.value : ""; };
         var o = { i: H.nm(g("i")), q: num(g("q")) };
@@ -127,7 +175,9 @@
         if (withExp && g("exp")) o.exp = g("exp");
         return o;
       }).filter(function (x) { return x.i && x.q > 0; });
-    };
+    }
+    read.refresh = renumber;
+    return read;
   }
 
   /* ================= ক্রয় অর্ডার ================= */
@@ -204,13 +254,16 @@
       '<div class="row"><label>' + t("date") + '<input type="date" id="poD" value="' + esc(editing ? editing.d : U.today()) + '"></label>' +
       '<label>মাল পাওয়ার প্রত্যাশিত তারিখ<input type="date" id="poExp" value="' + esc(editing ? (editing.expectedDate || "") : "") + '"></label>' +
       /* v1.0.26: কোন শাখার অর্ডার তা এখানেই বাছা হয় */
-      U.branchFieldHTML("poBr", editing ? H.branchOf(editing) : U.writeBranch()) + "</div>" +
+      U.branchFieldHTML("poBr", editing ? H.branchOf(editing) : U.defaultBranch()) + "</div>" +
       U.partyPickerHTML("po", "p", editing ? { who: editing.who, ph: editing.ph || "", ad: editing.ad || "" } : {}) +
       "<h3>" + t("productsHead") + "</h3>" + simpleItemsEditor("po", true, editing ? editing.items : [], true) +
       '<label>' + t("note") + '<input id="poN" value="' + esc(editing ? (editing.note || "") : "") + '"></label>' +
-      '<button class="btn block" id="poSave" type="button">' + t("save") + "</button></div>";
+      '<button class="btn block" id="poSave" type="button">' + t("save") + "</button>" +
+      '<div class="acts"><button class="btn ghost" id="poCancel" type="button">' + t("cancel") + "</button></div></div>";
     U.bindPartyPicker(el, "po", "p");
-    var read = bindSimpleItems(el, "po", true, true, "p");
+    var read = bindSimpleItems(el, "po", true, true, "p", { branchIdFn: function () { return U.branchVal(el, "#poBr", editing ? H.branchOf(editing) : U.defaultBranch()); } });
+    var poBrSel = $("#poBr", el); if (poBrSel) poBrSel.addEventListener("change", read.refresh);
+    $("#poCancel", el).onclick = function () { U.back(); };
     $("#poSave", el).onclick = function () {
       var items = read();
       guardItemsAndDate(items, false, val(el, "#poD")).then(function (ok) {
@@ -218,7 +271,7 @@
         var input = {
           d: val(el, "#poD"), who: val(el, "#poWho"), ph: val(el, "#poPh"), ad: val(el, "#poAd"),
           items: items, expectedDate: val(el, "#poExp"), note: val(el, "#poN"),
-          branchId: U.branchVal(el, "#poBr", editing ? H.branchOf(editing) : U.writeBranch())
+          branchId: U.branchVal(el, "#poBr", editing ? H.branchOf(editing) : U.defaultBranch())
         };
         var p = editing ? S.editPurchaseOrder(editing.id, input) : S.addPurchaseOrder(input);
         p.then(function (res) { if (showResult(res)) go("purchaseOrders", {}, true); });
@@ -319,7 +372,7 @@
       '<div class="row"><label>' + t("date") + '<input type="date" id="qD" value="' + esc(editing ? editing.d : U.today()) + '"></label>' +
       '<label>বৈধ থাকবে (তারিখ)<input type="date" id="qValid" value="' + esc(editing ? (editing.validTill || "") : "") + '"></label>' +
       /* v1.0.26: কোন শাখার কোটেশন তা এখানেই বাছা হয় */
-      U.branchFieldHTML("qBr", editing ? H.branchOf(editing) : U.writeBranch()) + "</div>" +
+      U.branchFieldHTML("qBr", editing ? H.branchOf(editing) : U.defaultBranch()) + "</div>" +
       U.partyPickerHTML("q", "s", editing ? { who: editing.who, ph: editing.ph || "", ad: editing.ad || "" } : {}) +
       "<h3>" + t("productsHead") + "</h3>" + simpleItemsEditor("q", true, editing ? editing.items : []) +
       '<div class="row"><label>' + t("discount") + '<input type="number" id="qDv" min="0" step="any" value="' + (editing ? esc(editing.dc || "") : "") + '"></label>' +
@@ -327,9 +380,12 @@
       '<label>' + t("deliveryCharge") + '<input type="number" id="qDlv" min="0" step="any" value="' + (editing ? esc(editing.dlv || "") : "") + '"></label></div>' +
       '<label>' + t("note") + '<input id="qN" value="' + esc(editing ? (editing.note || "") : "") + '"></label>' +
       '<div class="sumbox" id="qSum"></div>' +
-      '<button class="btn block accent" id="qSave" type="button">' + t("save") + "</button></div>";
+      '<button class="btn block accent" id="qSave" type="button">' + t("save") + "</button>" +
+      '<div class="acts"><button class="btn ghost" id="qCancel" type="button">' + t("cancel") + "</button></div></div>";
     U.bindPartyPicker(el, "q", "s");
-    var read = bindSimpleItems(el, "q", true, false, "s");
+    var read = bindSimpleItems(el, "q", true, false, "s", { branchIdFn: function () { return U.branchVal(el, "#qBr", editing ? H.branchOf(editing) : U.defaultBranch()); } });
+    var qBrSel = $("#qBr", el); if (qBrSel) qBrSel.addEventListener("change", function () { read.refresh(); refresh(); });
+    $("#qCancel", el).onclick = function () { U.back(); };
     function refresh() {
       var box = $("#qSum", el);
       if (!box) return;
@@ -357,7 +413,7 @@
           items: items,
           dv: numVal(el, "#qDv"), du: val(el, "#qDu"), dlv: numVal(el, "#qDlv"),
           validTill: val(el, "#qValid"), note: val(el, "#qN"),
-          branchId: U.branchVal(el, "#qBr", editing ? H.branchOf(editing) : U.writeBranch())
+          branchId: U.branchVal(el, "#qBr", editing ? H.branchOf(editing) : U.defaultBranch())
         };
         var p = editing ? S.editQuotation(editing.id, input) : S.addQuotation(input);
         p.then(function (res) { if (showResult(res)) go("quotations", {}, true); });
@@ -433,24 +489,27 @@
     el.innerHTML = '<div class="card"><h3>' + (editing ? "চালান এডিট — " + esc(editing.no) : "নতুন ডেলিভারি চালান") + "</h3>" +
       '<div class="row"><label>' + t("date") + '<input type="date" id="chD" value="' + esc(editing ? editing.d : U.today()) + '"></label>' +
       '<label>সংযুক্ত বিক্রয় ইনভয়েজ<select id="chSale"><option value="">— নেই —</option>' +
-      (D().s || []).slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); }).map(function (s) {
+      (D().s || []).filter(function (s) { return S.canBranch(H.branchOf(s)); }).slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); }).map(function (s) {
         return '<option value="' + s.id + '"' + (sale && sale.id === s.id ? " selected" : "") + ">" + esc(s.no) + " — " + esc(s.who) + "</option>";
       }).join("") + "</select></label>" +
       /* v1.0.26: চালান কোন শাখার তা এখানেই বাছা হয় (বিল বাছলে বিলের শাখা বসে) */
-      U.branchFieldHTML("chBr", editing ? H.branchOf(editing) : (sale ? H.branchOf(sale) : U.writeBranch())) + "</div>" +
+      U.branchFieldHTML("chBr", editing ? H.branchOf(editing) : (sale ? H.branchOf(sale) : U.defaultBranch())) + "</div>" +
       '<label>গ্রহীতার নাম<input id="chWho" value="' + esc(who0) + '"></label>' +
       '<div class="row"><label>' + t("mobile") + '<input id="chPh" type="tel" value="' + esc(ph0) + '"></label>' +
       '<label>' + t("address") + '<input id="chAd" value="' + esc(ad0) + '"></label></div>' +
       "<h3>" + t("productsHead") + "</h3>" + simpleItemsEditor("ch", false, editing ? editing.items : (sale ? sale.items : [])) +
       '<label>অবস্থা<select id="chSt"><option value="delivered"' + (editing && editing.status === "pending" ? "" : " selected") + '>পৌঁছে দেওয়া হয়েছে</option><option value="pending"' + (editing && editing.status === "pending" ? " selected" : "") + ">পথে আছে</option></select></label>" +
       '<label>' + t("note") + '<input id="chN" value="' + esc(editing ? (editing.note || "") : "") + '"></label>' +
-      '<button class="btn block" id="chSave" type="button">' + t("save") + "</button></div>";
-    var read = bindSimpleItems(el, "ch", false);
+      '<button class="btn block" id="chSave" type="button">' + t("save") + "</button>" +
+      '<div class="acts"><button class="btn ghost" id="chCancel" type="button">' + t("cancel") + "</button></div></div>";
+    var read = bindSimpleItems(el, "ch", false, false, "s", { branchIdFn: function () { return U.branchVal(el, "#chBr", editing ? H.branchOf(editing) : U.defaultBranch()); } });
+    var chBrSel = $("#chBr", el); if (chBrSel) chBrSel.addEventListener("change", read.refresh);
+    $("#chCancel", el).onclick = function () { U.back(); };
     $("#chSale", el).addEventListener("change", function (e) {
       var s = (D().s || []).find(function (x) { return x.id === e.target.value; });
       if (s) {
         $("#chWho", el).value = s.who || ""; $("#chPh", el).value = s.ph || ""; $("#chAd", el).value = s.ad || "";
-        var br = $("#chBr", el); if (br) br.value = H.branchOf(s);
+        var br = $("#chBr", el); if (br) { br.value = H.branchOf(s); read.refresh(); }
       }
     });
     $("#chSave", el).onclick = function () {
@@ -461,7 +520,7 @@
           d: val(el, "#chD"), who: val(el, "#chWho"), ph: val(el, "#chPh"), ad: val(el, "#chAd"),
           items: read(), refSaleId: s ? s.id : "", refNo: s ? s.no : "",
           status: val(el, "#chSt"), note: val(el, "#chN"),
-          branchId: U.branchVal(el, "#chBr", editing ? H.branchOf(editing) : U.writeBranch())
+          branchId: U.branchVal(el, "#chBr", editing ? H.branchOf(editing) : U.defaultBranch())
         };
         var p = editing ? S.editChallan(editing.id, input) : S.addChallan(input);
         p.then(function (res) { if (showResult(res)) go("challans", {}, true); });
@@ -513,7 +572,7 @@
         "<h3>" + t("productsHead") + "</h3>" + simpleItemsEditor("wm", true, []) +
         '<div class="row"><label>ডেলিভারি চার্জ (৳)<input type="number" id="wmDlv" min="0" step="any"></label>' +
         '<label>মোট (৳)<input type="number" id="wmTotal" min="0" step="any"></label>' +
-        (H.hasBranches(D()) ? '<label>কোন শাখা থেকে যাবে<select id="wmBr">' + (S.allowedBranchIds() === null ? '<option value="">পরে বসাবো (শাখা ছাড়া)</option>' : "") + U.branchOptions(U.writeBranch(), false) + "</select></label>" : "") + "</div>" +
+        (H.hasBranches(D()) ? '<label>কোন শাখা থেকে যাবে<select id="wmBr">' + (S.allowedBranchIds() === null ? '<option value="">পরে বসাবো (শাখা ছাড়া)</option>' : "") + U.branchOptions(U.defaultBranch(), false) + "</select></label>" : "") + "</div>" +
         '<div class="acts"><button class="btn ghost" id="wmC" type="button">' + t("cancel") + '</button><button class="btn" id="wmGo" type="button">' + t("save") + "</button></div>",
         function (m) {
           var read = bindSimpleItems(m, "wm", true);
@@ -528,7 +587,7 @@
                 who: val(m, "#wmWho").trim(), ph: val(m, "#wmPh").trim(), ad: val(m, "#wmAd").trim(),
                 items: raw.map(function (x) { return H.makeLineItem(x.i, x.q, x.u, 0, false); }),
                 deliveryCharge: numVal(m, "#wmDlv"), total: numVal(m, "#wmTotal"),
-                status: "new", source: "website", branchId: $("#wmBr", m) ? val(m, "#wmBr") : U.writeBranch()
+                status: "new", source: "website", branchId: $("#wmBr", m) ? val(m, "#wmBr") : U.defaultBranch()
               };
               S.put("webOrders", rec).then(function () { U.closeModal(); toast(t("saved")); U.rerender(); });
             });
@@ -547,7 +606,7 @@
             })) +
           kv("ডেলিভারি চার্জ", money(o.deliveryCharge || 0)) + kv(t("total"), money(o.total || 0)) +
           /* v1.0.13: কোন শাখা থেকে এই অর্ডার যাবে */
-          (H.hasBranches(D()) ? (o.status !== "converted" ? '<label>কোন শাখা থেকে যাবে<select id="woBr">' + U.branchOptions(H.webOrderBranch(o) || U.writeBranch(), false) + "</select></label>" +
+          (H.hasBranches(D()) ? (o.status !== "converted" ? '<label>কোন শাখা থেকে যাবে<select id="woBr">' + U.branchOptions(H.webOrderBranch(o) || U.defaultBranch(), false) + "</select></label>" +
             /* v1.0.17 (#2): শাখা বসানো শুধু মালিক/সব-শাখা সদস্যের */
             (S.allowedBranchIds() === null ? '<div class="acts"><button class="btn ghost" id="woAssign" type="button">এই শাখা বসান</button></div>' : "") : kv("শাখা", esc(H.webOrderBranch(o) ? H.branchName(D(), H.webOrderBranch(o)) : "বসানো হয়নি"))) : "") +
           '<div class="acts">' +
@@ -746,7 +805,7 @@
       (canW ? '<div class="card"><h3>নতুন স্টক গণনা</h3>' +
         '<div class="row"><label>' + t("date") + '<input type="date" id="scD" value="' + U.today() + '"></label>' +
         /* v1.0.26: কোন শাখার স্টক গুনছেন তা এখানেই বাছা হয় */
-        U.branchFieldHTML("scBr", U.writeBranch()) +
+        U.branchFieldHTML("scBr", U.defaultBranch()) +
         '<label>' + t("note") + '<input id="scN"></label></div>' +
         '<div id="scLines"></div>' +
         '<div class="acts"><button class="btn ghost sm" id="scAll" type="button">সব পণ্য আনুন</button>' +
@@ -776,7 +835,7 @@
           '<div class="small ' + (diff === 0 ? "ok" : "bad") + '" data-scdiff="' + i + '">পার্থক্য: ' + fmt(diff) + "</div></div>";
       }).join("");
       $all("[data-sci]", box).forEach(function (inp) {
-        U.bindProductSuggest(inp);
+        U.bindProductSuggest(inp, { branchIdFn: scBranch });
         inp.addEventListener("change", function () { lines[num(inp.getAttribute("data-sci"))].i = inp.value; drawLines(); });
       });
       $all("[data-sca]", box).forEach(function (inp) {
@@ -1661,13 +1720,18 @@
     /* v1.0.13: পরামর্শ থেকে আসা আগাম-ভরা পাঠানো */
     var pf = params && params.prefill ? params.prefill : null;
     var canApprove = S.canApproveTransfer();
+    /* v1.0.32: উৎস ডিফল্ট প্রধান শাখা; গন্তব্য উৎস ছাড়া প্রথম শাখা
+     * (আগে গন্তব্যে প্রথম শাখাই বসত — উৎসও প্রধান হলে একই শাখা)। */
+    var trFrom0 = pf ? pf.from : U.defaultBranch();
+    var trTo0 = pf ? pf.to : ((H.branchesOf(D()).find(function (b) { return b.id !== trFrom0; }) || {}).id || "");
     el.innerHTML =
       (canW ? '<div class="card"><h3>নতুন পাঠানো</h3>' +
         (pf ? '<div class="alert info">পরামর্শ অনুযায়ী ভরা হয়েছে — পরিমাণ বদলাতে পারেন।</div>' : "") +
         '<div class="seg"><button type="button" data-trk="product" class="on">পণ্য পাঠানো</button><button type="button" data-trk="money">টাকা পাঠানো</button></div>' +
         '<div class="row"><label>' + t("date") + '<input type="date" id="trD" value="' + U.today() + '"></label>' +
-        '<label>কোন শাখা থেকে<select id="trFrom">' + U.branchOptions(pf ? pf.from : U.writeBranch(), false) + "</select></label>" +
-        '<label>কোন শাখায়<select id="trTo">' + U.branchOptions(pf ? pf.to : "", false, true) + "</select></label></div>" +
+        '<label>কোন শাখা থেকে<select id="trFrom">' + U.branchOptions(trFrom0, false) + "</select></label>" +
+        '<label>কোন শাখায়<select id="trTo">' + U.branchOptions(trTo0, false, true) + "</select></label></div>" +
+        '<div id="trMsg" class="bad small"></div>' +
         '<div id="trProduct">' + simpleItemsEditor("tr", false, pf ? [{ i: pf.product, q: pf.qty }] : []) + "</div>" +
         '<div id="trMoney" class="hide"><div class="row"><label>' + t("amount") + '<input type="number" id="trA" min="0" step="any"></label>' +
         '<label>কোন মাধ্যম থেকে<select id="trFm">' + U.mediumOptions("নগদ") + "</select></label>" +
@@ -1695,7 +1759,20 @@
           (canW && tr.kind === "product" && tState !== "received" && tr.status !== "rejected" && tr.status !== "pending-approval" && S.canBranch(tr.toBranch || H.MAIN_BRANCH) ? '<div class="row-acts"><button type="button" class="btn ghost sm" data-trrecv="' + tr.id + '">' + (tState === "partial" ? "বাকিটা পেয়েছি" : "পাওয়া গেছে") + "</button></div>" : "") + "</div>";
       }).join("") : '<p class="empty">' + t("noData") + "</p>") + "</div></div>";
     var kind = "product";
-    var read = canW ? bindSimpleItems(el, "tr", false) : null;
+    var read = canW ? bindSimpleItems(el, "tr", false, false, "", {
+      branchIdFn: function () { return val(el, "#trFrom") || trFrom0; },
+      transferToFn: function () { return val(el, "#trTo") || trTo0; }
+    }) : null;
+    if (canW && read) {
+      ["#trFrom", "#trTo"].forEach(function (sel) {
+        var n = $(sel, el);
+        if (n) n.addEventListener("change", function () {
+          var msg = $("#trMsg", el);
+          if (msg) msg.textContent = val(el, "#trFrom") === val(el, "#trTo") ? "⚠ দুটি আলাদা শাখা বাছুন — একই শাখায় পাঠানো যাবে না।" : "";
+          read.refresh();
+        });
+      });
+    }
     $all("[data-trk]", el).forEach(function (b) {
       b.onclick = function () {
         kind = b.getAttribute("data-trk");
@@ -1710,7 +1787,27 @@
         d: val(el, "#trD"), fromBranch: val(el, "#trFrom"), toBranch: val(el, "#trTo"), kind: kind,
         status: $("#trRecv", el).checked ? "received" : "in-transit", note: val(el, "#trN")
       };
-      if (kind === "product") input.items = read();
+      if (kind === "product") {
+        input.items = read();
+        /* v1.0.32: উৎস স্টকের বেশি হলে সেভের আগেই স্পষ্ট বাধা
+         * (ইঞ্জিনের saleStockGuard-ও একই বাধা দেয় — দ্বিতীয় সুরক্ষা)। */
+        var trMsg = $("#trMsg", el);
+        if (input.fromBranch === input.toBranch) {
+          if (trMsg) trMsg.textContent = "⚠ দুটি আলাদা শাখা বাছুন — একই শাখায় পাঠানো যাবে না।";
+          toast("দুটি আলাদা শাখা বাছুন", true); return;
+        }
+        var need = {};
+        input.items.forEach(function (x) { var cn = H.canon(x.i, H.prodNames(D())); need[cn] = (need[cn] || 0) + num(x.q); });
+        var over = Object.keys(need).filter(function (n) { return need[n] > H.stockOf(D(), n, input.fromBranch); });
+        if (over.length) {
+          var overTxt = over.map(function (n) { return n + " (আছে " + fmt(H.stockOf(D(), n, input.fromBranch)) + ", পাঠাতে চাইছেন " + fmt(need[n]) + ")"; }).join(", ");
+          if (trMsg) trMsg.textContent = "⚠ উৎস শাখায় স্টক কম: " + overTxt + " — পরিমাণ কমান।";
+          toast("উৎস শাখায় স্টক কম — পরিমাণ কমান", true);
+          read.refresh();
+          return;
+        }
+        if (trMsg) trMsg.textContent = "";
+      }
       else { input.amount = numVal(el, "#trA"); input.fromMedium = val(el, "#trFm"); input.toMedium = val(el, "#trTm"); }
       confirmFuture(input.d).then(function (fok) {
         if (!fok) return;
@@ -1772,9 +1869,10 @@
     var months = [];
     var cur = U.today().slice(0, 7);
     for (var i = 0; i < 18; i++) { months.push(cur); cur = H.prevM(cur); }
-    var canCfg = isOwner() || flag("cfg");
+    var canCfg = S.canWriteCfg ? S.canWriteCfg() : (isOwner() || flag("cfg"));
     el.innerHTML = '<div class="card"><h3>' + t("monthLock") + "</h3>" +
       '<p class="small muted">লক করা মাসের এন্ট্রি বদলানো বা নতুন এন্ট্রি করা যাবে না।</p>' +
+      (canCfg ? "" : '<p class="small warn-t">মাস লক শুধু মালিক বদলাতে পারবেন।</p>') +
       months.map(function (m) {
         var isL = !!locked[m];
         var yc = H.isYearClosed(D(), num(m.slice(0, 4)));
@@ -1797,7 +1895,7 @@
   screen("yearClose", "yearClose", function (el) {
     var curYear = num(U.today().slice(0, 4));
     var years = [curYear - 1, curYear - 2, curYear - 3, curYear];
-    var canCfg = isOwner() || flag("cfg");
+    var canCfg = S.canWriteCfg ? S.canWriteCfg() : (isOwner() || flag("cfg"));
     el.innerHTML = years.map(function (y) {
       var closed = H.isYearClosed(D(), y);
       var sum = H.yearEndSummary(D(), y, { branchId: U.branchId() });
