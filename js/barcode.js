@@ -43,7 +43,7 @@
     var modules = QUIET_L + bits.length + QUIET_R; /* 113 */
     var unit = opts.unit || 2;
     if (opts.widthMm) unit = (Number(opts.widthMm) * 96 / 25.4) / modules;
-    var barH = opts.h || Math.round(unit * 22);
+    var barH = opts.h || Math.round(unit * (opts.barUnits || 22));
     var guardExtra = Math.round(barH * 0.14);
     var fontSize = Math.max(6.5, unit * 4.6);
     var totalW = modules * unit;
@@ -177,7 +177,7 @@
     var mp = Math.max(2, Math.floor(opts.scale || 4));
     var modules = QUIET_L + bits.length + QUIET_R;
     var width = modules * mp;
-    var barH = mp * 22;
+    var barH = mp * (opts.barUnits || 22);
     var guardExtra = Math.round(barH * 0.14);
     var digitScale = mp; /* ফন্ট পিক্সেল = মডিউল px */
     var digitH = 5 * digitScale;
@@ -277,7 +277,12 @@
     var bcW = Math.max(20, s.w - 4); /* দুই পাশে 2mm করে জায়গা */
     /* v1.0.9: ছাপার শিটে (opts.png) বারকোড PNG ছবি — Android প্রিন্ট পথে
      * SVG-র বার আসে না বলে; পর্দার পূর্বরূপে SVG-ই থাকে। */
-    var bc = opts.png ? ean13PngImg(code, { widthMm: bcW }) : ean13Svg(code, { widthMm: bcW });
+    /* v1.0.35: লেবেলে বারকোডের নিচে CH কোড (মালিকের বাছাই খ)।
+     * জায়গা করতে বারের উচ্চতা 22→17 মডিউল-একক; বারের প্রস্থ
+     * (মডিউল) হুবহু আগের মতো — স্ক্যানের মূল শর্ত অক্ষত। */
+    var chCode = String(p.code || opts.code || "").trim().toUpperCase();
+    var bcOpts = { widthMm: bcW, barUnits: chCode ? 17 : 22 };
+    var bc = opts.png ? ean13PngImg(code, bcOpts) : ean13Svg(code, bcOpts);
     /* v1.0.10: ছাপার শিটে চেক অঙ্ক ভুল কোডের বার আঁকা হবে না — স্ক্যানার
      * ওই বার পড়বে না; তার বদলে নিচের সতর্ক লাইন আসবে। (অটো কোড
      * ছাপার আগেই মেরামত হয়; এটা ভুল প্যাকেট কোডের জন্য।) */
@@ -289,6 +294,7 @@
       /* v1.0.10: বার তৈরি না হলে (অবৈধ কোড) লেবেলে স্পষ্ট সতর্ক লাইন —
        * বার ছাড়া লেবেল কখনো নীরবে ছাপা হবে না। */
       (code ? (bc || '<div class="bc-code">' + esc(code) + '</div><div class="bc-warn">⚠ বারকোড ঠিক নয় — বার ছাপা হয়নি</div>') : '<div class="bc-code">' + esc(code) + "</div>") +
+      (chCode ? '<div class="bc-chcode">' + esc(chCode) + "</div>" : "") +
       "</div>";
   }
 
@@ -300,7 +306,7 @@
     var s = labelSizeOf(opts.size);
     var mode = opts.mode === "a4" ? "a4" : "printer";
     var list = (items || []).filter(function (x) { return x && String(x.barcode || "").trim(); });
-    var labels = list.map(function (p) { return labelHTML(p, { esc: opts.esc, shopName: p.shopName || opts.shopName || "", priceText: p.priceText, size: s.key, png: true }); });
+    var labels = list.map(function (p) { return labelHTML(p, { esc: opts.esc, shopName: p.shopName || opts.shopName || "", priceText: p.priceText, size: s.key, png: true, code: p.code || "" }); });
     if (mode === "printer") {
       return '<div class="lbl-wrap lbl-' + s.key + ' lbl-mode-printer">' +
         labels.map(function (h) { return '<div class="lbl-page">' + h + "</div>"; }).join("") + "</div>";

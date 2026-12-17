@@ -112,6 +112,9 @@
         var meta = row.querySelector("[data-smeta]"), warn = row.querySelector("[data-swarn]");
         if (!meta) return;
         var name = (row.querySelector('[data-f="i"]') || {}).value || "";
+        /* v1.0.33: বাছার পর লাইনেও ছবি থাকে (ট্রান্সফার/PO/কোটেশন/চালান) */
+        var th2 = row.querySelector("[data-thumb]");
+        if (th2) th2.innerHTML = U.prodThumbHTML(name, "thumb-sm");
         var known = name && H.prodNames(D()).some(function (n) { return H.nk(n) === H.nk(name); });
         if (!known) { meta.textContent = ""; if (warn) warn.textContent = ""; return; }
         var canon = H.canon(name, H.prodNames(D()));
@@ -119,16 +122,18 @@
         var unit = pr && pr.unit ? " " + pr.unit : "";
         var q = num((row.querySelector('[data-f="q"]') || {}).value);
         var tot = totals[H.nk(name)] || q;
+        var ver2 = S.dataVersion ? S.dataVersion() : null;
+        var codeTxt = pr && H.productCodeOf(pr) ? H.productCodeOf(pr) + " • " : "";
         if (opts.transferToFn) {
           var fromB = formBranch(), toB = opts.transferToFn();
-          var src = H.stockOf(D(), canon, fromB), dst = H.stockOf(D(), canon, toB);
-          meta.textContent = brIn(fromB) + " স্টক: " + fmt(src) + unit +
+          var src = H.stockOf(D(), canon, fromB, ver2), dst = H.stockOf(D(), canon, toB, ver2);
+          meta.textContent = codeTxt + brIn(fromB) + " স্টক: " + fmt(src) + unit +
              " • " + brIn(toB) + " স্টক: " + fmt(dst) + unit +
             (tot > 0 ?  " • পাঠানোর পর " + brIn(fromB) + " বাকি থাকবে: " + fmt(src - tot) + unit : "");
           if (warn) warn.textContent = tot > src ? "⚠ উৎস শাখায় স্টক কম: আছে " + fmt(src) + unit + ", পাঠাতে চাইছেন " + fmt(tot) + unit + " — পরিমাণ কমান, না হলে সেভ হবে না" : "";
         } else {
-          var left = H.stockOf(D(), canon, formBranch());
-          meta.textContent = (H.hasBranches(D()) ? brIn(formBranch()) + " স্টক: " : "স্টক: ") + fmt(left) + unit +
+          var left = H.stockOf(D(), canon, formBranch(), ver2);
+          meta.textContent = codeTxt + (H.hasBranches(D()) ? brIn(formBranch()) + " স্টক: " : "স্টক: ") + fmt(left) + unit +
             (kind === "s" && tot > 0 ? " • এই পরিমাণের পর বাকি থাকবে: " + fmt(left - tot) + unit : "");
           if (warn) warn.textContent = kind === "s" && tot > left ? "⚠ স্টক কম: আছে " + fmt(left) + unit : "";
         }
@@ -142,6 +147,14 @@
       if (nameInp) U.bindProductSuggest(nameInp, {
         kind: kind || "",
         branchIdFn: formBranch,
+        /* v1.0.33: শাখায় পাঠানোয় এক পণ্য এক লাইনেই — অন্য লাইনে
+         * বসানো পণ্য সাজেশনে আর দেখাবে না (লাইন মুছলে ফিরে আসবে;
+         * নিজের লাইনের পণ্য বদলানো যাবে)। ক্রয় অর্ডার/কোটেশন/
+         * চালানে বাদ নয় — সেখানে একই পণ্য দুই লাইনে হতে পারে। */
+        excludeNamesFn: opts.transferToFn ? function (inp) {
+          return $all("[data-sitem]", box).filter(function (r) { return r !== row; })
+            .map(function (r) { var n = r.querySelector('[data-f="i"]'); return n ? n.value : ""; });
+        } : null,
         onPick: function (it) {
           var th = row.querySelector("[data-thumb]");
           if (th) th.innerHTML = U.prodThumbHTML(it.n, "thumb-sm");
@@ -825,18 +838,28 @@
       var box = $("#scLines", el);
       if (!box) return;
       box.innerHTML = lines.map(function (l, i) {
-        var sys = H.stockOf(D(), l.i, scBranch());
+        var sys = H.stockOf(D(), l.i, scBranch(), S.dataVersion ? S.dataVersion() : null);
         var diff = num(l.actual) - sys;
         var avg0 = (H.calc(D(), { branchId: scBranch() })[l.i] || {}).avg || 0;
-        return '<div class="item-row">' + U.lineHeadHTML(i, "পার্থক্যের মূল্য: " + money(H.round2(diff * avg0))) + '<div class="row"><label style="flex:2 1 150px">পণ্য<input data-sci="' + i + '" value="' + esc(l.i) + '" autocomplete="off"></label>' +
+        return '<div class="item-row">' + U.lineHeadHTML(i, "পার্থক্যের মূল্য: " + money(H.round2(diff * avg0))) + '<div class="row"><span data-thumb>' + U.prodThumbHTML(l.i || "", "thumb-sm") + '</span><label style="flex:2 1 150px">পণ্য<input data-sci="' + i + '" value="' + esc(l.i) + '" autocomplete="off"></label>' +
           '<label>হিসাবের স্টক<input value="' + fmt(sys) + '" disabled></label>' +
           '<label>আসল স্টক<input type="number" min="0" step="any" data-sca="' + i + '" value="' + esc(l.actual) + '"></label>' +
           '<button type="button" class="btn ghost sm rm" data-scr="' + i + '">✕</button></div>' +
           '<div class="small ' + (diff === 0 ? "ok" : "bad") + '" data-scdiff="' + i + '">পার্থক্য: ' + fmt(diff) + "</div></div>";
       }).join("");
       $all("[data-sci]", box).forEach(function (inp) {
-        U.bindProductSuggest(inp, { branchIdFn: scBranch });
-        inp.addEventListener("change", function () { lines[num(inp.getAttribute("data-sci"))].i = inp.value; drawLines(); });
+        var sciIdx = num(inp.getAttribute("data-sci"));
+        U.bindProductSuggest(inp, {
+          branchIdFn: scBranch,
+          /* v1.0.33: স্টক গণনায় এক পণ্য এক লাইনেই */
+          excludeNamesFn: function () {
+            return lines.filter(function (l, li) { return li !== sciIdx; }).map(function (l) { return l.i; });
+          },
+          /* v1.0.33: বাছলে তালিকা বন্ধ + ফোকাস আসল-স্টকের ঘরে
+           * (change-এ লাইন আবার আঁকা হয় বলে নতুন ঘরটাই ধরা হয়) */
+          focusNext: function () { return box.querySelector('[data-sca="' + sciIdx + '"]'); }
+        });
+        inp.addEventListener("change", function () { lines[sciIdx].i = inp.value; drawLines(); });
       });
       $all("[data-sca]", box).forEach(function (inp) {
         inp.addEventListener("input", function () { lines[num(inp.getAttribute("data-sca"))].actual = inp.value; drawSum(); });
@@ -885,7 +908,7 @@
           '<p class="small muted" id="sccHint">ক্যামেরা চালু হচ্ছে…</p>' +
           '<div class="acts"><button type="button" class="btn ghost sm" id="sccPause">⏸ ক্যামেরা থামান</button></div>' +
           '<div class="switch-row"><div class="grow">একই কোড বারবার গুনুন <span class="small muted">(বন্ধ থাকলে একই কোড ১.৫ সেকেন্ডের মধ্যে আবার গোনা হবে না)</span></div><label class="switch"><input type="checkbox" id="sccRepeat"><span class="tr"></span></label></div>' +
-          '<div class="row"><label style="flex:2 1 160px">বারকোড লিখে গুনুন (ক্যামেরা না থাকলে)<input id="sccManual" inputmode="numeric" autocomplete="off"></label>' +
+          '<div class="row"><label style="flex:2 1 160px">বারকোড / CH কোড লিখে গুনুন (ক্যামেরা না থাকলে)<input id="sccManual" autocomplete="off" placeholder="894… বা CH0007"></label>' +
           '<label>&nbsp;<button type="button" class="btn ghost sm" id="sccManualGo">গুনুন</button></label></div>' +
           '<div id="sccList"></div><div id="sccUnknown"></div>' +
           '<div class="acts"><button class="btn ghost" id="sccCancel" type="button">বাতিল</button><button class="btn danger" id="sccClearAll" type="button">সব মুছুন</button><button class="btn accent" id="sccFinish" type="button">শেষ করুন — গণনায় বসান</button></div>',
@@ -1739,7 +1762,7 @@
         '<div class="switch-row"><div class="grow">সাথে সাথে পৌঁছেছে (না হলে পথে থাকবে)</div><label class="switch"><input type="checkbox" id="trRecv" checked><span class="tr"></span></label></div>' +
         '<label>' + t("note") + '<input id="trN"></label>' +
         '<button class="btn block" id="trSave" type="button">পাঠান</button></div>' : "") +
-      ((sum.inTransit || []).length ? '<div class="alert">🚚 পথে আছে: ' + sum.inTransit.map(function (x) { return (x.items || []).map(function (it) { return esc(it.i) + " ×" + fmt(H.transferRemaining(x, it.i)); }).join(", "); }).join(", ") + "</div>" : "") +
+      ((sum.inTransit || []).length ? '<div class="alert">🚚 পথে আছে: ' + sum.inTransit.map(function (x) { var xv = H.transferValue(D(), x); return esc(x.no) + " (" + fmt(xv.itemCount) + " আইটেম, " + money(xv.total) + ")"; }).join(", ") + " — বিস্তারিত দেখতে নিচের তালিকায় চাপ দিন</div>" : "") +
       ((sum.pendingApproval || []).length ? '<div class="card"><h3>অনুমোদনের অপেক্ষায় টাকা পাঠানো</h3>' +
         sum.pendingApproval.map(function (tr) {
           return '<div class="list-item stack"><div class="grow"><div class="t1">' + esc(tr.no) + " — " + esc(H.branchName(D(), tr.fromBranch)) + " → " + esc(H.branchName(D(), tr.toBranch)) + ' <span class="badge warn">অনুমোদনের অপেক্ষায়</span></div><div class="t2">' + esc(tr.d) + " • " + money(tr.amount) + " (" + esc(tr.fromMedium) + " → " + esc(tr.toMedium) + ")" + (tr.requestedBy ? " • পাঠাতে চেয়েছেন: " + esc(tr.requestedBy) : "") + "</div></div>" +
@@ -1752,10 +1775,16 @@
           : tState === "partial" ? '<span class="badge warn">আংশিক পৌঁছেছে</span>'
           : tr.status === "pending-approval" ? '<span class="badge warn">অনুমোদনের অপেক্ষায়</span>'
           : tr.status === "rejected" ? '<span class="badge bad">বাতিল</span>' : '<span class="badge warn">পথে</span>';
-        return '<div class="list-item stack"><div class="grow"><div class="t1">' + esc(tr.no) + " — " + esc(H.branchName(D(), tr.fromBranch)) + " → " + esc(H.branchName(D(), tr.toBranch)) +
-          " " + stBadge + '</div><div class="t2">' + esc(tr.d) + " • " + (tr.kind === "money" ? money(tr.amount) + " (" + esc(tr.fromMedium) + " → " + esc(tr.toMedium) + ")" : (tr.items || []).map(function (x) { return esc(x.i) + " ×" + fmt(x.q) + (tState === "partial" ? " (পেয়েছি " + fmt(H.transferReceivedQty(tr, x.i)) + ", বাকি " + fmt(H.transferRemaining(tr, x.i)) + ")" : ""); }).join(", ")) +
+        /* v1.0.34: তালিকায় শুধু নম্বর/আইটেম সংখ্যা/মোট টাকা —
+         * পুরো পণ্যের লাইন বিস্তারিত পর্দায় (চাপ দিলে খোলে)। */
+        var tvv = H.transferValue(D(), tr);
+        var summary = tr.kind === "money"
+          ? money(tr.amount) + " (" + esc(tr.fromMedium) + " → " + esc(tr.toMedium) + ")"
+          : fmt(tvv.itemCount) + " আইটেম • মোট " + fmt(tvv.totalQty) + " পিস • " + money(tvv.total);
+        return '<div class="list-item stack" data-tropen="' + tr.id + '" style="cursor:pointer"><div class="grow"><div class="t1">' + esc(tr.no) + " — " + esc(H.branchName(D(), tr.fromBranch)) + " → " + esc(H.branchName(D(), tr.toBranch)) +
+          " " + stBadge + '</div><div class="t2">' + esc(tr.d) + " • " + summary +
           (tr.status === "rejected" && tr.rejectedBy ? " • বাতিল করেছেন: " + esc(tr.rejectedBy) : "") +
-          "</div></div>" +
+          ' <span class="muted">বিস্তারিত ›</span></div></div>' +
           (canW && tr.kind === "product" && tState !== "received" && tr.status !== "rejected" && tr.status !== "pending-approval" && S.canBranch(tr.toBranch || H.MAIN_BRANCH) ? '<div class="row-acts"><button type="button" class="btn ghost sm" data-trrecv="' + tr.id + '">' + (tState === "partial" ? "বাকিটা পেয়েছি" : "পাওয়া গেছে") + "</button></div>" : "") + "</div>";
       }).join("") : '<p class="empty">' + t("noData") + "</p>") + "</div></div>";
     var kind = "product";
@@ -1816,6 +1845,12 @@
         });
       });
     };
+    $all("[data-tropen]", el).forEach(function (row) {
+      row.onclick = function (ev) {
+        if (ev.target && ev.target.closest && ev.target.closest("[data-trrecv]")) return;
+        go("transferDetail", { id: row.getAttribute("data-tropen") });
+      };
+    });
     $all("[data-trrecv]", el).forEach(function (b) {
       b.onclick = function () {
         var tr = (D().transfers || []).find(function (x) { return x.id === b.getAttribute("data-trrecv"); });
@@ -1861,6 +1896,83 @@
         });
       };
     });
+  });
+
+
+  /* ================= v1.0.34: ট্রান্সফার বিস্তারিত + রিপোর্ট ================= */
+  function transferStateBadge(tr) {
+    var st = H.transferState(tr);
+    return st === "received" ? '<span class="badge ok">পৌঁছেছে</span>'
+      : st === "partial" ? '<span class="badge warn">আংশিক পৌঁছেছে</span>'
+      : tr.status === "pending-approval" ? '<span class="badge warn">অনুমোদনের অপেক্ষায়</span>'
+      : tr.status === "rejected" ? '<span class="badge bad">বাতিল</span>' : '<span class="badge warn">পথে</span>';
+  }
+  function transferLines(tr) {
+    var tvv = H.transferValue(D(), tr);
+    var shop = H.shopInfo(D());
+    var lines = [{ l: shop.name, r: "শাখা ট্রান্সফার রিপোর্ট", bold: true }];
+    if (shop.addr) lines.push(shop.addr);
+    if (shop.ph) lines.push("মোবাইল: " + shop.ph);
+    lines.push({ sep: true });
+    lines.push({ l: "ট্রান্সফার নং: " + tr.no, r: "তারিখ: " + tr.d });
+    lines.push({ l: H.branchName(D(), tr.fromBranch) + " → " + H.branchName(D(), tr.toBranch), r: tr.kind === "money" ? "টাকা পাঠানো" : "পণ্য পাঠানো" });
+    lines.push({ sep: true });
+    if (tr.kind === "money") {
+      lines.push({ l: "মাধ্যম: " + tr.fromMedium + " → " + tr.toMedium, r: money(tr.amount) });
+    } else {
+      tvv.lines.forEach(function (l, i) {
+        lines.push({ l: fmt(i + 1) + ". " + l.i + "  ×" + fmt(l.q) + "  @" + money(l.rate), r: money(l.amount) });
+        if (H.transferState(tr) === "partial") lines.push({ l: "   পেয়েছি " + fmt(l.received) + ", বাকি " + fmt(l.remaining), r: "" });
+      });
+      lines.push({ sep: true });
+      lines.push({ l: "আইটেম: " + fmt(tvv.itemCount) + " • মোট পরিমাণ: " + fmt(tvv.totalQty) + " পিস", r: "" });
+    }
+    lines.push({ l: "সর্বমোট মূল্য", r: money(tvv.total), bold: true });
+    if (tr.note) lines.push("নোট: " + tr.note);
+    lines.push({ sep: true });
+    lines.push({ l: "গ্রহণকারীর স্বাক্ষর", r: "পাঠালেন" });
+    lines.push("______________________          ______________________");
+    return lines;
+  }
+  function transferPaperHTML(tr) {
+    var tvv = H.transferValue(D(), tr);
+    var inner = kv("ট্রান্সফার নং", esc(tr.no)) + kv(t("date"), esc(tr.d)) +
+      kv("কোন শাখা থেকে", esc(H.branchName(D(), tr.fromBranch))) +
+      kv("কোন শাখায়", esc(H.branchName(D(), tr.toBranch))) +
+      kv("অবস্থা", transferStateBadge(tr));
+    if (tr.kind === "money") {
+      inner += kv("মাধ্যম", esc(tr.fromMedium) + " → " + esc(tr.toMedium));
+    } else {
+      inner += tableHTML(
+        [{ t: "সিরিয়াল", num: true }, { t: t("productsHead") }, { t: t("qty"), num: true }, { t: "ক্রয়মূল্য (গড়)", num: true }, { t: t("lineTotal"), num: true }],
+        tvv.lines.map(function (l, i) {
+          return '<tr><td class="num">' + fmt(i + 1) + '</td><td><span class="cell-flex">' + U.prodThumbHTML(l.i, "thumb-xs") + "<span>" + esc(l.i) + '</span></span>' +
+            (H.transferState(tr) === "partial" ? '<div class="small muted">পেয়েছি ' + fmt(l.received) + ", বাকি " + fmt(l.remaining) + "</div>" : "") +
+            '</td><td class="num">' + fmt(l.q) + '</td><td class="num">' + money(l.rate) + '</td><td class="num">' + money(l.amount) + "</td></tr>";
+        }),
+        '<tr class="total"><td></td><td>' + fmt(tvv.itemCount) + ' আইটেম</td><td class="num">' + fmt(tvv.totalQty) + '</td><td></td><td class="num">' + money(tvv.total) + "</td></tr>");
+    }
+    inner += '<div class="kv"><span><b>সর্বমোট মূল্য</b></span><b>' + money(tvv.total) + "</b></div>" +
+      (tr.note ? kv(t("note"), esc(tr.note)) : "") +
+      '<div class="sign-row"><div class="sign-box"><div class="sign-line">গ্রহণকারীর স্বাক্ষর</div></div>' +
+      '<div class="sign-box"><div class="sign-line">পাঠালেন</div></div></div>';
+    return U.paperWrap("শাখা ট্রান্সফার রিপোর্ট", tr.no, inner);
+  }
+  screen("transferDetail", "transfers", function (el, params) {
+    var tr = (D().transfers || []).find(function (x) { return x.id === params.id; });
+    if (!tr) { el.innerHTML = '<div class="alert bad">ট্রান্সফার পাওয়া যায়নি</div>'; return; }
+    el.innerHTML = transferPaperHTML(tr) +
+      '<p class="small muted noprint">মূল্য গড় ক্রয়মূল্যে হিসাব করা — স্টক মূল্যের একই মডেল।</p>' +
+      '<div class="acts noprint">' +
+      '<button class="btn" id="trdPdf" type="button">⬇ ' + t("pdf") + "</button>" +
+      '<button class="btn ghost" id="trdPrint" type="button">🖨 ' + t("print") + "</button>" +
+      (feat("pdfShare") ? '<button class="btn accent" id="trdShare" type="button">↗ ' + t("share") + "</button>" : "") +
+      '<button class="btn ghost" id="trdBack" type="button">' + t("back") + "</button></div>";
+    $("#trdPdf", el).onclick = function () { U.pdfDownload(tr.no + " — ট্রান্সফার রিপোর্ট", transferLines(tr), tr.no + "-transfer.pdf"); };
+    $("#trdPrint", el).onclick = function () { U.printHTML(transferPaperHTML(tr), { title: tr.no + " — ট্রান্সফার রিপোর্ট", linesFn: function () { return transferLines(tr); }, filename: tr.no + "-transfer.pdf" }); };
+    var sh = $("#trdShare", el);
+    if (sh) sh.onclick = function () { U.pdfShare(tr.no + " — ট্রান্সফার রিপোর্ট", transferLines(tr), tr.no + "-transfer.pdf", tr.no + " — " + H.branchName(D(), tr.fromBranch) + " → " + H.branchName(D(), tr.toBranch)); };
+    $("#trdBack", el).onclick = function () { U.back(); };
   });
 
   /* ================= মাস লক ================= */
@@ -2138,7 +2250,8 @@
         (isOwnerMember && !isSelf ? '<div class="alert">⚠ এই ব্যক্তি মালিকের সমান ক্ষমতা পেয়েছেন — ব্যবহারকারী বানানো/বন্ধ করা, সব সেটিংস ও সব হিসাব বদলাতে পারেন।</div>' : "") +
         '<div class="acts">' +
         '<button class="btn" id="mSave" type="button">' + (isOwnerMember ? t("save") : "অধিকার সংরক্ষণ") + "</button>" +
-        (!isOwnerMember ? '<button class="btn ghost" id="mMustPw" type="button">পরের লগইনে পাসওয়ার্ড বদলাতে বলুন</button>' : "") +
+        (!isOwnerMember && m.mustChangePw ? '<button class="btn ghost" id="mMustPwOff" type="button">পাসওয়ার্ড বদলের নির্দেশ তুলে নিন</button>' : "") +
+        (!isOwnerMember && !m.mustChangePw ? '<button class="btn ghost" id="mMustPw" type="button">পরের লগইনে পাসওয়ার্ড বদলাতে বলুন</button>' : "") +
         (isSelf ? '<span class="small muted">নিজের অ্যাক্সেস বন্ধ করা যাবে না।</span>' : '<button class="btn ' + (m.enabled ? "danger" : "") + '" id="mToggle" type="button">' + (m.enabled ? "বন্ধ করুন" : "চালু করুন") + "</button>") +
         '<button class="btn ghost" id="mClose" type="button">' + t("close") + "</button></div>",
         function (mm) {
@@ -2149,6 +2262,16 @@
             var preset = H.rolePresetOf(D(), mRole.value) || { p: {}, f: {} };
             $("#mPerms", mm).innerHTML = permEditor(preset.p, preset.f, "m");
           });
+          var mpwOff = $("#mMustPwOff", mm);
+          if (mpwOff) mpwOff.onclick = function () {
+            U.confirmDlg(m.name + " আর পাসওয়ার্ড বদলাতে বাধ্য থাকবেন না — আগের পাসওয়ার্ডেই ঢুকতে পারবেন। চলবে?").then(function (ok) {
+              if (!ok) return;
+              S.setMustChangePw(m.uid, false).then(function (r) {
+                if (r.ok) { toast("নির্দেশ তুলে নেওয়া হয়েছে ✔"); U.closeModal(); drawUsers(); }
+                else toast(r.error || t("failed"), true);
+              });
+            });
+          };
           var mpw = $("#mMustPw", mm);
           if (mpw) mpw.onclick = function () {
             U.confirmDlg(m.name + " পরের লগইনে পাসওয়ার্ড বদলাতে বাধ্য থাকবেন। চলবে?").then(function (ok) {

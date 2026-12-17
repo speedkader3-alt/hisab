@@ -362,6 +362,8 @@ html[data-theme="dark"] .qr-num{color:var(--text)}
 .bc-label .bc-name{font-weight:700;font-size:2.9mm;line-height:1.1;max-height:6.4mm;overflow:hidden;max-width:100%}
 .bc-label .bc-price{font-weight:800;font-size:3.8mm;line-height:1.1}
 .bc-label .bc-code{font-size:3mm;font-family:monospace}
+.bc-label .bc-chcode{font-size:3.2mm;font-weight:800;font-family:monospace;letter-spacing:.4mm;line-height:1.15}
+.lbl-38x25 .bc-label .bc-chcode{font-size:2.7mm}
 .bc-label .bc-warn{font-size:2.4mm;font-weight:700;color:#b00020;line-height:1.15}
 .bc-label svg{display:block;margin:0 auto}
 .bc-label img.bc-img{display:block;margin:0 auto;image-rendering:pixelated}
@@ -420,3 +422,28 @@ html[data-theme="dark"] .qr-num{color:var(--text)}
   .side-foot{margin-top:auto; padding:14px 8px 0; font-size:12px; color:var(--muted)}
 }
 @media print{ .sidebar{display:none !important} }
+
+/* v1.0.33: পণ্যের নিজস্ব কোড (CH0001) + সাজেশন স্ক্রল */
+.sg-code{display:inline-block;flex:0 0 auto;font-size:12px;font-weight:700;letter-spacing:.02em;color:var(--primary,#1447c8);background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:1px 6px;vertical-align:middle}
+.prod-suggest{touch-action:pan-y;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.prod-suggest button{touch-action:pan-y}
+
+/* v1.0.33: পাসওয়ার্ডের চোখ + কার্ডের লেখার ফাঁক (মালিক: "গায়ে গায়ে
+ * লেখা লেগে গেছে" — সেটিংসের ডেলিভারি/অনুমোদন/সংস্করণ-গেট কার্ড) */
+.pw-wrap{display:block;position:relative;width:100%}
+.pw-wrap>input{padding-right:52px}
+.pw-eye{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:44px;height:44px;border:0;background:transparent;font-size:20px;line-height:1;cursor:pointer;color:var(--muted);border-radius:10px;padding:0}
+.pw-eye.on{color:var(--primary)}
+.pw-eye.on::after{content:"";position:absolute;left:8px;right:8px;top:50%;height:2px;background:currentColor;transform:rotate(-24deg);border-radius:2px}
+.card{padding:16px;margin:0 0 14px}
+.card h2,.card h3{margin:0 0 10px;line-height:1.45}
+.card p{margin:8px 0;line-height:1.65}
+.card .small{line-height:1.65}
+.small{line-height:1.6}
+.card .card{padding:14px;margin:10px 0}
+.card label{margin:0 0 12px;gap:6px;line-height:1.5}
+.card .btn.block + .btn.block{margin-top:10px}
+.card .acts{margin:12px 0 4px;gap:10px}
+.switch-row{padding:13px 0;gap:12px}
+.switch-row .grow{line-height:1.55}
+.alert{line-height:1.6;padding:12px 14px;margin:0 0 12px}

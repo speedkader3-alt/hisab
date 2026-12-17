@@ -4,7 +4,7 @@
   var H = root.H, S = root.S, N = root.Native || {};
   /* v1.0.19: সংস্করণের একটাই উৎস — সব লেবেল (সেটিংস, PC সাইডবার)
    * এখান থেকে আসে; পুরনো হার্ডকোড লেবেল আর থাকে না। */
-  var APP_VERSION = "1.0.32";
+  var APP_VERSION = "1.0.35";
   if (!H || !S) { document.body.innerHTML = "<p style='padding:20px'>ইঞ্জিন লোড হয়নি। অ্যাপ আবার খুলুন।</p>"; return; }
 
   /* ================= i18n ================= */
@@ -645,19 +645,21 @@
   }
 
   /* ================= গেট ================= */
-  function showGate(html, bind) {
+  function showGate(html, bind, kind) {
     var g = $("#gate");
     g.className = "gate";
+    App.gateKind = kind || "";
     $("#gateBox").innerHTML = html;
     if (bind) bind($("#gateBox"));
   }
-  function hideGate() { $("#gate").className = "gate hide"; $("#gateBox").innerHTML = ""; }
+  function hideGate() { $("#gate").className = "gate hide"; $("#gateBox").innerHTML = ""; App.gateKind = ""; }
   function gateLoading() {
     showGate('<h1>' + t("appName") + '</h1><p class="muted">' + t("loading") + "</p>");
   }
   /* v1.0.21: লগইন পেজে শুধু লগইন — মালিক/কর্মী বাছাই লগইনের আগে
    * নয়; ভূমিকা অ্যাকাউন্ট থেকে আসে। নতুন সেটআপ আলাদা পেজে। */
   function gateLogin(extra) {
+    if (App.gateKind === "login" && !extra) return; /* v1.0.33: snapshot-এ লেখা ঘর মুছবে না */
     showGate(
       "<h1>" + t("appName") + "</h1>" +
       (extra ? '<div class="alert">' + esc(extra) + "</div>" : "") +
@@ -782,6 +784,7 @@
   /* v1.0.27 (F-14): প্রথম লগইনে পাসওয়ার্ড বদল বাধ্যতামূলক — বদল না
    * করে অ্যাপে ঢোকা যাবে না (লগআউট করা যাবে)। */
   function gateMustChangePw() {
+    if (App.gateKind === "mustChangePw") return; /* v1.0.33: snapshot এলে লেখা পাসওয়ার্ড মুছবে না */
     var p = S.myProfile ? S.myProfile() : null;
     showGate('<h1>পাসওয়ার্ড বদলান</h1>' +
       '<p>নিরাপত্তার জন্য প্রথম লগইনে নিজের পাসওয়ার্ড বসাতে হবে। মালিকের দেওয়া পাসওয়ার্ড আর চলবে না।</p>' +
@@ -804,7 +807,8 @@
           if (S.weakPassword && S.weakPassword(nw, p && p.email)) { msg.textContent = "পাসওয়ার্ডটি দুর্বল — অক্ষর ও সংখ্যা মিশিয়ে শক্ত পাসওয়ার্ড দিন।"; return; }
           msg.textContent = t("loading");
           S.changeMyPassword(cur, nw).then(function (r) {
-            if (r.ok) { toast("পাসওয়ার্ড বদলানো হয়েছে ✔"); App.ready = true; maybePinThenStart(); }
+            if (r.ok) { toast("পাসওয়ার্ড বদলানো হয়েছে ✔"); App.ready = true; maybePinThenStart(); maybeAccessNotice(); }
+            else if (r.passwordChanged) { toast(r.error, true); App.ready = true; maybePinThenStart(); maybeAccessNotice(); }
             else msg.textContent = r.error || t("failed");
           });
         };
@@ -851,19 +855,40 @@
         if (out) out.onclick = function () { S.signOut(); };
       });
   }
+  /* v1.0.33: অ্যাক্সেস নোটিশ — শুধু যাঁর ডকে আছে তিনিই দেখেন */
+  var accessNoticeShowing = "";
+  function maybeAccessNotice() {
+    if (!App.ready || !S.myAccessNotices) return;
+    var list = S.myAccessNotices();
+    if (!list.length) return;
+    var key = list.map(function (n) { return n.id; }).join(",");
+    if (accessNoticeShowing === key || modalOpen()) return;
+    accessNoticeShowing = key;
+    if (N.notifyNow) N.notifyNow("Confidence Hisab — অ্যাক্সেস বদলেছে", list[list.length - 1].text).catch(function () {});
+    openModal("<h3>🔔 আপনার অ্যাক্সেস বদলেছে</h3>" +
+      list.map(function (n) { return '<p class="small">' + esc(n.text) + "</p>"; }).join("") +
+      '<div class="acts"><button class="btn block" id="anOk" type="button">বুঝেছি</button></div>',
+      function (m) {
+        $("#anOk", m).onclick = function () {
+          S.dismissAccessNotices(list.map(function (n) { return n.id; })).then(function () {
+            accessNoticeShowing = ""; closeModal();
+          });
+        };
+      });
+  }
   function onGate(state, extra) {
     App.gateState = state;
     if (state === "ready" && S.versionBlockedInfo && S.versionBlockedInfo()) { gateVersionBlocked(); return; }
     if (state === "loading") gateLoading();
-    else if (state === "login") gateLogin();
+    else if (state === "login") { gateLogin(); App.gateKind = "login"; }
     else if (state === "rules") gateRules(extra);
     else if (state === "nomember") gateSimple("অনুমতি পাওয়া যায়নি", "এই ইমেইলটি দোকানের সদস্য তালিকায় নেই। মালিককে বলুন আপনাকে যোগ করতে।", true);
     else if (state === "disabled") gateSimple("অ্যাকাউন্ট বন্ধ", "আপনার অ্যাকাউন্টটি মালিক বন্ধ করে দিয়েছেন।", true);
     else if (state === "denied") gateSimple("অনুমতি অস্বীকার", "সার্ভার অনুমতি দিচ্ছে না। মালিককে জানান।", true);
     else if (state === "offline") gateSimple("সংযোগ হচ্ছে না", "ইন্টারনেট সংযোগ পরীক্ষা করে আবার খুলুন। আপনার ফোনের ডাটা নিরাপদ আছে।", false);
     else if (state === "ready") {
-      if (S.mustChangePassword && S.mustChangePassword()) { gateMustChangePw(); return; }
-      App.ready = true; maybePinThenStart();
+      if (S.mustChangePassword && S.mustChangePassword()) { gateMustChangePw(); App.gateKind = "mustChangePw"; return; }
+      App.ready = true; maybePinThenStart(); maybeAccessNotice();
     }
   }
 
@@ -1069,22 +1094,40 @@
     } catch (e) {}
   }
 
+  /* v1.0.33 মালিকের সিদ্ধান্ত: বকেয়া নোটিফিকেশন শুধু যাঁকে ওই
+   * এলাকার অ্যাক্সেস দেওয়া হয়েছে তাঁর কাছে যাবে — সবার ফোনে নয়।
+   * বকেয়া/খাতা (ledger) দেখার অধিকার + ওই শাখার অনুমতি থাকলেই
+   * এই ডিভাইসে রিমাইন্ডার বসবে। */
+  function duesReminderItems() {
+    if (!feat("dueReminder") || !can("ledger", 1)) return [];
+    var branches = H.hasBranches(D())
+      ? H.branchesOf(D()).filter(function (b) { return !S.canBranch || S.canBranch(b.id); }).map(function (b) { return b.id; })
+      : [branchId()];
+    var seen = {}, out = [];
+    branches.forEach(function (bid) {
+      var dr = H.dueReminders(D(), { branchId: bid });
+      (dr.items || []).forEach(function (it) {
+        var key = it.k + "|" + it.id;
+        if (seen[key]) return;
+        seen[key] = 1;
+        out.push(it);
+      });
+    });
+    return out.slice(0, 5);
+  }
   /* নোটিফিকেশন: বকেয়া রিমাইন্ডার + দিনের সারসংক্ষেপ */
   function scheduleReminders() {
     if (!N.scheduleNotifications) return;
     try {
       var list = [];
       var now = new Date();
-      if (feat("dueReminder")) {
-        var dr = H.dueReminders(D(), { branchId: branchId() });
-        (dr.items || []).slice(0, 5).forEach(function (it, i) {
-          list.push({
-            title: "বকেয়া রিমাইন্ডার",
-            body: (it.who || "") + " — " + (it.label || money(it.absDue)) + " (" + it.no + ")",
-            at: new Date(now.getTime() + (i + 1) * 60000)
-          });
+      duesReminderItems().forEach(function (it, i) {
+        list.push({
+          title: "বকেয়া রিমাইন্ডার",
+          body: (it.who || "") + " — " + (it.label || money(it.absDue)) + " (" + it.no + ")",
+          at: new Date(now.getTime() + (i + 1) * 60000)
         });
-      }
+      });
       var dsCfg = settings().daySummary || {};
       if (feat("daySummary") && dsCfg.on !== false) {
         var hhmm = String(dsCfg.time || "21:00").split(":");
@@ -1231,6 +1274,12 @@
     if (choiceN > 0) {
       bannerHtml += '<button type="button" class="dash-banner bad" id="choiceBanner">⚠ ' + fmt(choiceN) + "টি সিঙ্ক বাছাই বাকি — দুই ডিভাইসে একই ঘরে আলাদা বদল হয়েছে, বাছতে চাপ দিন</button>";
     }
+    /* v1.0.34: আটকানো এন্ট্রির ড্যাশবোর্ড ব্যানার (শুধু মালিক) */
+    var blockedN = 0;
+    try { blockedN = S.ownerBlockedCount ? S.ownerBlockedCount() : 0; } catch (e) {}
+    if (blockedN > 0) {
+      bannerHtml += '<button type="button" class="dash-banner bad" id="blockedBanner">⛔ মালিকের সিদ্ধান্ত বাকি: ' + fmt(blockedN) + "টি আটকানো এন্ট্রি — কার এন্ট্রি, দেখতে চাপ দিন</button>";
+    }
     /* v1.0.20: সুরক্ষা ব্যানার — আটকানো মোছা / মোছা-ছড়ানো সিদ্ধান্ত /
      * শাখায় না-মেলা রেকর্ড / খালি অবস্থায় ফেরত আনার পথ */
     try {
@@ -1327,6 +1376,8 @@
     if (ub) ub.onclick = function () { go("unsent", {}); };
     var cb = $("#choiceBanner", el);
     if (cb) cb.onclick = function () { go("syncChoices", {}); };
+    var bb = $("#blockedBanner", el);
+    if (bb) bb.onclick = function () { go("unsent", {}); };
     var bg = $("#bkGo", el); if (bg) bg.onclick = function () { go("backup", {}); };
     var bz = $("#bkSnooze", el);
     if (bz) bz.onclick = function () {
@@ -1363,7 +1414,7 @@
 
   function openProductByBarcode(code, toSale) {
     var p = H.findProductByBarcode(D(), code);
-    if (!p) { toast("এই বারকোডের পণ্য পাওয়া যায়নি: " + code, true); return; }
+    if (!p) { toast("এই বারকোড/কোডের পণ্য পাওয়া যায়নি: " + code, true); return; }
     if (toSale) go("saleForm", { barcodeProduct: p.n });
     else go("products", { q: p.n });
   }
@@ -1372,7 +1423,7 @@
   function scanBarcode(onCode) {
     if (!("BarcodeDetector" in root) || !root.navigator || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       openModal("<h3>" + t("barcode") + '</h3><p class="small muted">এই ফোনে ক্যামেরা স্ক্যান চালু নেই। বারকোড নম্বরটি লিখুন বা পণ্য খুঁজুন।</p>' +
-        '<label>বারকোড<input id="bcManual" inputmode="numeric"></label>' +
+        '<label>বারকোড / CH কোড<input id="bcManual" autocomplete="off" placeholder="যেমন: 894… বা CH0007"></label>' +
         '<div class="acts"><button class="btn ghost" id="bcCancel" type="button">' + t("cancel") + '</button><button class="btn" id="bcGo" type="button">খুঁজুন</button></div>',
         function (m) {
           $("#bcCancel", m).onclick = closeModal;
@@ -1436,7 +1487,7 @@
       });
   }
   function scanBarcodeFallback(onCode) {
-    openModal("<h3>" + t("barcode") + '</h3><label>বারকোড<input id="bcManual2" inputmode="numeric"></label>' +
+    openModal("<h3>" + t("barcode") + '</h3><label>বারকোড / CH কোড<input id="bcManual2" autocomplete="off" placeholder="যেমন: 894… বা CH0007"></label>' +
       '<div class="acts"><button class="btn ghost" id="bcC2" type="button">' + t("cancel") + '</button><button class="btn" id="bcG2" type="button">খুঁজুন</button></div>',
       function (m) {
         $("#bcC2", m).onclick = closeModal;
@@ -1706,6 +1757,10 @@
   /* পণ্যের ছোট ছবি (না থাকলে 📦) */
   function thumbHTML(image, cls) {
     if (!feat("productImage")) return "";
+    /* v1.0.33: ph: রেফারেন্স আসল ছবিতে মেলানো — নাহলে সাজেশনে
+     * ছবি দেখালেও বাছার পর লাইনে ভাঙা ছবি/খালি থাকত */
+    if (image && String(image).indexOf("ph:") === 0 && S.resolvePhotoVal) image = S.resolvePhotoVal(image);
+    if (image && String(image).indexOf("ph:") === 0) image = "";
     return image ? '<img class="' + (cls || "thumb-sm") + '" src="' + esc(image) + '" alt="">'
       : '<span class="' + (cls || "thumb-sm") + ' thumb-ph">📦</span>';
   }
@@ -1978,7 +2033,8 @@
           if (!prod && x.n) prod = (D().k || []).find(function (p) { return H.nk(p.n) === H.nk(x.n); });
           var code = prod ? (prod.barcode || "") : x.barcode;
           var fixed = H.repairAutoBarcode ? H.repairAutoBarcode(code) : null;
-          return Object.assign({}, x, { barcode: fixed || code });
+          /* v1.0.35: লেবেলে বারকোডের নিচে CH কোড — তাজা রেকর্ড থেকে */
+          return Object.assign({}, x, { barcode: fixed || code, code: (prod && H.productCodeOf(prod)) || x.code || "" });
         }).filter(function (x) { return String(x.barcode || "").trim(); });
         if (!list.length) { toast("ছাপার মতো বারকোডওয়ালা পণ্য নেই", true); return { ok: false }; }
         var invalid = list.filter(function (x) { return !(root.BC && typeof root.BC.ean13Valid === "function" && root.BC.ean13Valid(x.barcode)); });
@@ -2423,6 +2479,103 @@
       box.className = "prod-suggest hide";
     });
   }
+  /* v1.0.33: সাজেশনের ছোট থাম্বনেইল — পুরো ছবি (গড়ে ~৮৩KB data-URL)
+   * প্রতি অক্ষরে HTML-এ বসত (~১MB)। এখন প্রতি পণ্যে একবার ৯৬px-এ
+   * ছোট করে ক্যাশে থাকে; তৈরি না হওয়া পর্যন্ত 📦 জায়গা-ধারক।
+   * ছবি বদলালে (দৈর্ঘ্য/শুরু বদলালে) নতুন থাম্বনেইল তৈরি হয়। */
+  var sgThumbCache = {};
+  function sgThumbFor(pr) {
+    if (!pr || !pr.image) return { src: "", pendingId: "" };
+    var img = String(pr.image);
+    if (img.indexOf("ph:") === 0 && S.resolvePhotoVal) img = String(S.resolvePhotoVal(img) || "");
+    if (!img || img.indexOf("ph:") === 0) return { src: "", pendingId: "" };
+    if (img.indexOf("data:") !== 0) return { src: img, pendingId: "" };
+    if (img.length <= 24000) return { src: img, pendingId: "" };
+    var key = String(pr.id || pr.n || "") + "|" + img.length + "|" + img.slice(0, 64);
+    var hit = sgThumbCache[key];
+    if (hit) return hit.src ? { src: hit.src, pendingId: "" } : { src: "", pendingId: key };
+    var entry = { src: "", pending: true };
+    sgThumbCache[key] = entry;
+    var down = (N && N.downscaleImage) || (root.Native && root.Native.downscaleImage);
+    if (down) {
+      try {
+        down(img, 96, 0.7).then(function (small) {
+          entry.src = small || ""; entry.pending = false;
+          /* খোলা তালিকায় জায়গা-ধারক থাকলে সরাসরি বদলে দেওয়া হয়
+           * (পুরো তালিকা আবার বানানো/স্ক্রল নষ্ট নয়) */
+          if (entry.src) {
+            $all("[data-sg-thumb]").forEach(function (ph) {
+              if (ph.getAttribute("data-sg-thumb") !== key) return;
+              var im = document.createElement("img");
+              im.className = "sg-img"; im.alt = ""; im.src = entry.src;
+              if (ph.parentNode) ph.parentNode.replaceChild(im, ph);
+            });
+          }
+        }).catch(function () { entry.pending = false; });
+      } catch (e) { entry.pending = false; }
+    } else entry.pending = false;
+    return { src: "", pendingId: key };
+  }
+  /* v1.0.33 (পথ ক — সাজেশন স্মুথ):
+   * 1) বাছলে তালিকা বন্ধ থাকে — pick-এর ছাড়া input ইভেন্ট আবার খোলে
+   *    না (suppress), ফোকাস পরিমাণের ঘরে যায় (থাকলে)।
+   * 2) বাছাই আঙুল তোলার সময় (pointerup + নড়াচড়া যাচাই) — তালিকা
+   *    টেনে স্ক্রল করা যায়, ছোঁয়ালেই বাছা হয় না।
+   * 3) একই ফলে আবার বানানো হয় না; বানালেও স্ক্রল অবস্থান থাকে;
+   *    লেখায় হালকা debounce (50ms)।
+   * 4) থাম্বনেইল ক্যাশ (উপরে) + খোঁজ/calc ক্যাশ (engine, ডাটা-ভার্সন)। */
+
+  /* ===== v1.0.33: পাসওয়ার্ড/PIN ঘরে দেখার চোখ (মালিকের চাওয়া) =====
+   * সব type=password ঘরে নিজে থেকে চোখ বসে (লগইন, সেটআপ, পাসওয়ার্ড
+   * বদল, PIN বসানো, কর্মীর পাসওয়ার্ড, API key) — MutationObserver
+   * দিয়ে, তাই কোনো পর্দা বাদ পড়ে না। ডিফল্ট লুকানো; চোখে চাপ দিলে
+   * দেখা/লুকানো বদলায়। বোতাম type=button — সাবমিটে বাধা নেই;
+   * autocomplete অপরিবর্তিত — অটোফিল আগের মতোই। PIN-প্যাডের
+   * গেটে ঘর নেই (বিন্দু-প্যাড), সেখানে চোখের দরকার পড়ে না। */
+  function bindPasswordEyes(scope) {
+    var rootEl = scope && scope.querySelectorAll ? scope : document;
+    var inputs = [];
+    if (rootEl.nodeType === 1 && rootEl.matches && rootEl.matches('input[type="password"]')) inputs.push(rootEl);
+    rootEl.querySelectorAll('input[type="password"]').forEach(function (i) { inputs.push(i); });
+    inputs.forEach(function (inp) {
+      if (inp.getAttribute("data-pw-eye") === "1" || !inp.parentNode) return;
+      inp.setAttribute("data-pw-eye", "1");
+      var wrap = document.createElement("span");
+      wrap.className = "pw-wrap";
+      inp.parentNode.insertBefore(wrap, inp);
+      wrap.appendChild(inp);
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pw-eye";
+      btn.textContent = "\u{1F441}";
+      btn.setAttribute("aria-label", "পাসওয়ার্ড দেখান");
+      btn.setAttribute("aria-pressed", "false");
+      btn.title = "পাসওয়ার্ড দেখান/লুকান";
+      btn.addEventListener("pointerdown", function (e) { e.preventDefault(); });
+      btn.addEventListener("click", function (e) {
+        e.preventDefault(); e.stopPropagation();
+        var show = inp.type === "password";
+        inp.type = show ? "text" : "password";
+        btn.classList.toggle("on", show);
+        btn.setAttribute("aria-pressed", show ? "true" : "false");
+        btn.setAttribute("aria-label", show ? "পাসওয়ার্ড লুকান" : "পাসওয়ার্ড দেখান");
+        try { inp.focus({ preventScroll: true }); } catch (err) { inp.focus(); }
+      });
+      wrap.appendChild(btn);
+    });
+  }
+  var pwEyeObserver = null;
+  function startPasswordEyes() {
+    bindPasswordEyes(document);
+    if (pwEyeObserver || typeof MutationObserver === "undefined" || !document.body) return;
+    pwEyeObserver = new MutationObserver(function (muts) {
+      muts.forEach(function (m) {
+        m.addedNodes.forEach(function (n) { if (n.nodeType === 1) bindPasswordEyes(n); });
+      });
+    });
+    pwEyeObserver.observe(document.body, { childList: true, subtree: true });
+  }
+
   function bindSuggest(input, opts) {
     if (!input || input._sgBound) return;
     input._sgBound = true;
@@ -2438,51 +2591,131 @@
     box.className = "prod-suggest hide";
     box.setAttribute("role", "listbox");
     wrap.appendChild(box);
-    var items = [], hi = -1;
-    function hide() { box.className = "prod-suggest hide"; hi = -1; }
+    var items = [], hi = -1, lastSig = null, suppressOpen = false;
+    var debounceTimer = null, press = null, lastPickAt = 0;
+    function isOpen() { return box.className.indexOf("hide") < 0; }
+    function hide() {
+      box.className = "prod-suggest hide"; hi = -1; press = null;
+      if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
+    }
+    function focusNextField() {
+      var target = null;
+      if (opts.focusNext) {
+        target = typeof opts.focusNext === "function" ? opts.focusNext() :
+          typeof opts.focusNext === "string" ? document.querySelector(opts.focusNext) : opts.focusNext;
+      } else if (opts.focusQty !== false && input.closest) {
+        var row = input.closest(".item-row");
+        if (row) target = row.querySelector('[data-f="q"]') || row.querySelector("[data-sca]");
+      }
+      if (target && target.focus) {
+        try { target.focus(); if (target.select) target.select(); } catch (e) {}
+        return true;
+      }
+      return false;
+    }
     function pick(it) {
       if (!it) return;
+      lastPickAt = Date.now();
       input.value = it.value != null ? it.value : it.label;
       hide();
+      /* নিজের ছাড়া input ইভেন্টে তালিকা আবার খুলবে না; অন্য
+       * হ্যান্ডলার (লাইন-হিসাব ইত্যাদি) আগের মতোই পায় */
+      suppressOpen = true;
       try { input.dispatchEvent(new Event("input", { bubbles: true })); input.dispatchEvent(new Event("change", { bubbles: true })); } catch (e) {}
+      suppressOpen = false;
+      hide();
       if (opts.onPick) opts.onPick(it);
+      hide();
+      focusNextField();
+    }
+    function signature(list, q) {
+      if (!list.length) return "empty|" + (q ? "q" : "");
+      return list.map(function (it) {
+        return [it.label, it.code || "", it.meta || "", it.badge || "",
+          it.img ? "i" + it.img.length : (it.imgPendingId ? "p" + it.imgPendingId : "")].join("~");
+      }).join("|");
     }
     function open() {
+      if (suppressOpen) return;
       var q = input.value || "";
       items = (opts.getItems ? opts.getItems(q) : []).slice(0, opts.limit || 8);
+      var sig = signature(items, q);
+      if (sig === lastSig && box.innerHTML) {
+        /* একই ফল — আবার বানানো নয় (স্ক্রল/হাইলাইট অক্ষত) */
+        box.className = "prod-suggest";
+        return;
+      }
+      lastSig = sig;
       hi = items.length ? 0 : -1;
+      var scrollTop = box.scrollTop || 0;
       if (!items.length) {
         box.innerHTML = '<div class="sg-empty">' + (q ? "কিছু পাওয়া যায়নি" : "কোনো সাজেশন নেই") + "</div>";
       } else {
         box.innerHTML = items.map(function (it, i) {
-          return '<button type="button" data-sg="' + i + '" class="' + (i === hi ? "on" : "") + '">' +
-            (it.imgSlot ? (it.img ? '<img class="sg-img" src="' + esc(it.img) + '" alt="">' : '<span class="sg-img thumb-ph">📦</span>') : "") +
+          return '<button type="button" tabindex="-1" data-sg="' + i + '" class="' + (i === hi ? "on" : "") + '">' +
+            (it.imgSlot ? (it.img ? '<img class="sg-img" src="' + esc(it.img) + '" alt="">' :
+              '<span class="sg-img thumb-ph"' + (it.imgPendingId ? ' data-sg-thumb="' + esc(it.imgPendingId) + '"' : "") + '>📦</span>') : "") +
+            (it.code ? '<span class="sg-code">' + esc(it.code) + "</span>" : "") +
             '<span class="sg-lb">' + esc(it.label) + "</span>" +
             (it.meta ? '<span class="sg-meta">' + esc(it.meta) + "</span>" : "") +
             (it.badge ? it.badge : "") + "</button>";
         }).join("");
       }
       box.className = "prod-suggest";
+      if (scrollTop) box.scrollTop = scrollTop;
     }
     function paintHi() {
       $all("[data-sg]", box).forEach(function (b, i) { b.className = i === hi ? "on" : ""; });
+      var cur = box.querySelectorAll("[data-sg]")[hi];
+      if (cur && cur.scrollIntoView) { try { cur.scrollIntoView({ block: "nearest" }); } catch (e) {} }
     }
-    input.addEventListener("focus", open);
-    input.addEventListener("input", open);
+    input.addEventListener("focus", function () { if (!suppressOpen) open(); });
+    input.addEventListener("input", function () {
+      if (suppressOpen) return;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(function () { debounceTimer = null; open(); }, 50);
+    });
     input.addEventListener("keydown", function (e) {
-      if (box.className.indexOf("hide") >= 0) return;
+      if (!isOpen()) return;
       if (e.key === "ArrowDown") { e.preventDefault(); hi = Math.min(items.length - 1, hi + 1); paintHi(); }
       else if (e.key === "ArrowUp") { e.preventDefault(); hi = Math.max(0, hi - 1); paintHi(); }
       else if (e.key === "Enter" && hi >= 0 && items[hi]) { e.preventDefault(); pick(items[hi]); }
       else if (e.key === "Escape") hide();
     });
+    /* ট্যাপ শেষে বাছাই: ছোঁয়া (pointerdown) শুধু অবস্থান মনে রাখে;
+     * টেনে সরালে (স্ক্রল) বাছাই বাতিল। */
     box.addEventListener("pointerdown", function (e) {
       var b = e.target && e.target.closest ? e.target.closest("[data-sg]") : null;
-      if (!b) return;
-      e.preventDefault();
-      pick(items[num(b.getAttribute("data-sg"))]);
+      press = b ? { x: e.clientX || 0, y: e.clientY || 0, idx: num(b.getAttribute("data-sg")), moved: false, id: e.pointerId } : null;
     });
-    input.addEventListener("blur", function () { setTimeout(hide, 150); });
+    box.addEventListener("pointermove", function (e) {
+      if (!press) return;
+      if (Math.abs((e.clientX || 0) - press.x) > 10 || Math.abs((e.clientY || 0) - press.y) > 10) press.moved = true;
+    });
+    box.addEventListener("pointercancel", function () { press = null; });
+    box.addEventListener("pointerup", function (e) {
+      if (!press) return;
+      var p = press; press = null;
+      if (p.moved) return;
+      var b = e.target && e.target.closest ? e.target.closest("[data-sg]") : null;
+      if (!b || num(b.getAttribute("data-sg")) !== p.idx) return;
+      e.preventDefault();
+      pick(items[p.idx]);
+    });
+    /* কীবোর্ড/সহায়ক ক্লিক (pointer ছাড়া): pointerup-এর পরের click
+     * দ্বিগুণ বাছাই করবে না */
+    box.addEventListener("click", function (e) {
+      if (Date.now() - lastPickAt < 500) return;
+      var b = e.target && e.target.closest ? e.target.closest("[data-sg]") : null;
+      if (b) pick(items[num(b.getAttribute("data-sg"))]);
+    });
+    input.addEventListener("blur", function () {
+      setTimeout(function () {
+        if (press) return; /* তালিকায় আঙুল আছে — ছাড়লে বাছাই হবে */
+        if (document.activeElement && wrap.contains(document.activeElement)) return;
+        hide();
+      }, 150);
+    });
     if (!suggestDocBound) {
       suggestDocBound = true;
       document.addEventListener("pointerdown", function (e) {
@@ -2490,30 +2723,42 @@
       }, true);
     }
   }
-  /* পণ্যের সাজেশন: পুরো নাম + স্টক; ক্রয়ে গড় ক্রয় দাম, বিক্রয়ে বিক্রয় দাম।
-   * v1.0.12: খোঁজা ইঞ্জিনের searchProducts দিয়ে — তালিকার সব পণ্য আসে
-   * (কখনো ক্রয় না-হওয়া/নতুন পণ্যসহ), শব্দ ধরে মিল ও বারকোড অঙ্কসহ। */
+  /* পণ্যের সাজেশন: কোড (CH0007) + পুরো নাম + স্টক; ক্রয়ে গড় ক্রয়
+   * দাম, বিক্রয়ে বিক্রয় দাম। খোঁজা engine-এর searchProducts দিয়ে —
+   * নাম/শব্দ/বারকোড/কোড সবই মেলে; ক্যাশ ডাটা-ভার্সন ধরে। */
   function bindProductSuggest(input, opts) {
     opts = opts || {};
     var kind = opts.kind || "";
     bindSuggest(input, {
       limit: 12,
+      focusNext: opts.focusNext, focusQty: opts.focusQty,
       getItems: function (q) {
         var bc = q ? H.findProductByBarcode(D(), String(q).trim()) : null;
-        /* v1.0.32: সাজেশনের স্টক ফর্মে বাছা শাখার (branchIdFn) —
-         * আগে সক্রিয়/শেষ-দেখা শাখার স্টক দেখাত (CEO বাগ)। */
+        /* সাজেশনের স্টক ফর্মে বাছা শাখার (branchIdFn) */
         var sgBranch = opts.branchIdFn ? opts.branchIdFn() : writeBranch();
-        var found = H.searchProducts(D(), q || "", { branchId: sgBranch, limit: 12 });
+        var ver = S.dataVersion ? S.dataVersion() : null;
+        /* v1.0.33: অন্য লাইনে বসানো পণ্য সাজেশনে আর নয় (শাখায়
+         * পাঠানো/স্টক গণনা — মালিকের চাওয়া)। বিক্রয়/ক্রয় বিলে
+         * একই পণ্য দুই লাইনে ইচ্ছা করে হতে পারে (দাম/ব্যাচ আলাদা),
+         * সেখানে বাদ দেওয়া হয় না। */
+        var exclude = {};
+        if (opts.excludeNamesFn) {
+          (opts.excludeNamesFn(input) || []).forEach(function (n) { if (n) exclude[H.nk(n)] = 1; });
+        }
+        var found = H.searchProducts(D(), q || "", { branchId: sgBranch, limit: 12 + Object.keys(exclude).length, cacheKey: ver })
+          .filter(function (x) { return !exclude[H.nk(x.n)]; }).slice(0, 12);
+        if (bc && exclude[H.nk(bc.n)]) bc = null;
         if (bc && !found.some(function (x) { return H.nk(x.n) === H.nk(bc.n); })) {
-          var e0 = H.calcEntry(H.calc(D(), { branchId: sgBranch }), bc.n);
-          found.unshift({ n: bc.n, product: bc, left: e0 ? e0.left : 0, avg: e0 ? e0.avg : 0, sp: num(bc.sp), unit: bc.unit || "", purchased: !!(e0 && e0.bq > 0) });
+          var e0 = H.calcEntry(H.calc(D(), { branchId: sgBranch, cacheKey: ver }), bc.n);
+          found.unshift({ n: bc.n, product: bc, code: H.productCodeOf(bc), left: e0 ? e0.left : 0, avg: e0 ? e0.avg : 0, sp: num(bc.sp), unit: bc.unit || "", purchased: !!(e0 && e0.bq > 0) });
         }
         return found.map(function (x) {
           var pr = x.product;
           var meta = "স্টক: " + fmt(x.left) + (x.unit ? " " + x.unit : "");
           if (kind === "p") meta += x.avg > 0 ? " • গড় ক্রয়: " + money(x.avg) : " • এখনো ক্রয় হয়নি";
           else if (kind === "s") { var bp = H.sellPriceFor(D(), x.n, sgBranch); meta += bp > 0 ? " • বিক্রয় দাম: " + money(bp) : ""; }
-          return { label: x.n, meta: meta, badge: stockBadgeHTML(x.left, pr ? pr.min : 0), value: x.n, product: pr, img: pr ? (pr.image || "") : "", imgSlot: feat("productImage") };
+          var th = feat("productImage") ? sgThumbFor(pr) : { src: "", pendingId: "" };
+          return { label: x.n, code: x.code || (pr ? H.productCodeOf(pr) : ""), meta: meta, badge: stockBadgeHTML(x.left, pr ? pr.min : 0), value: x.n, n: x.n, product: pr, img: th.src, imgPendingId: th.pendingId, imgSlot: feat("productImage") };
         });
       },
       onPick: function (it) { if (opts.onPick) opts.onPick(it); }
@@ -2564,11 +2809,13 @@
   /* v1.0.12: লাইনের নিচের তথ্য — স্টক সবসময়; ক্রয়ে গড় ক্রয় দামও
    * (বিক্রয় দাম ক্রয়ে কখনো নয়)। */
   function itemMetaText(kind, name, branch) {
-    var left = H.stockOf(D(), name, branch);
+    var ver = S.dataVersion ? S.dataVersion() : null;
+    var left = H.stockOf(D(), name, branch, ver);
     var pr = H.prod(D(), name);
-    var txt = "স্টক: " + fmt(left) + (pr && pr.unit ? " " + pr.unit : "");
+    var txt = (pr && H.productCodeOf(pr) ? H.productCodeOf(pr) + " • " : "") +
+      "স্টক: " + fmt(left) + (pr && pr.unit ? " " + pr.unit : "");
     if (kind === "p") {
-      var e = H.calcEntry(H.calc(D(), { branchId: branch }), name);
+      var e = H.calcEntry(H.calc(D(), { branchId: branch, cacheKey: ver }), name);
       txt += e && e.avg > 0 ? " • গড় ক্রয় দাম: " + money(e.avg) : " • গড় ক্রয় দাম: এখনো ক্রয় হয়নি";
     }
     if (pr && pr.altUnit) txt += " • বিকল্প একক: " + pr.altUnit + " (১ " + (pr.unit || "") + " = " + fmt(pr.conversion) + " " + pr.altUnit + ")";
@@ -2634,7 +2881,6 @@
       /* v1.0.13 সারানো: আগাম-ভরা (ওয়েব অর্ডার/কোটেশন) শাখা ফর্মে বসে */
       ? '<label>' + t("branch") + '<select id="' + prefix + 'Branch">' + branchOptions(st.editing ? H.branchOf(cur) : (cur.branchId || defaultBranch()), false) + "</select></label>" : "";
     return (st.editing ? '<div class="alert info">এডিট হচ্ছে: <b>' + esc(st.editing.no) + "</b></div>" : "") +
-      (!isS && !st.editing ? '<div class="acts" style="margin:6px 0"><button type="button" class="btn ghost" id="pBillScan">📷 বিল স্ক্যান</button></div>' : "") +
       '<div class="row"><label>' + t("date") + '<input type="date" id="' + prefix + 'D" value="' + esc(cur.d || today()) + '"></label>' + branchSel + "</div>" +
       partyPickerHTML(prefix, kind, cur) +
       "<h3>" + t("productsHead") + '</h3><div id="' + prefix + 'Items">' +
@@ -2806,7 +3052,7 @@
         if (name && known) {
           /* v1.0.12: স্টক ফর্মে বাছা শাখার হিসেবে; ক্রয়ে গড় ক্রয় দামসহ */
           var fBranch = val(el, "#" + prefix + "Branch") || defaultBranch();
-          var left = H.stockOf(D(), name, fBranch);
+          var left = H.stockOf(D(), name, fBranch, S.dataVersion ? S.dataVersion() : null);
           meta.textContent = itemMetaText(kind, name, fBranch);
           var q = num(row.querySelector('[data-f="q"]').value);
           warn.textContent = isS && q > left ? "⚠ স্টক কম: আছে " + fmt(left) : "";
@@ -2980,8 +3226,6 @@
     };
     var cancel = $("#" + prefix + "CancelEdit", el);
     if (cancel) cancel.onclick = function () { back(); };
-    var scanBtn = $("#pBillScan", el);
-    if (scanBtn) scanBtn.onclick = function () { startBillScan(); };
     $("#" + prefix + "Save", el).onclick = function () {
       var d = draft();
       var input = {
@@ -3083,11 +3327,8 @@
     refresh();
   }
 
-  /* ================= বিল স্ক্যান (v1.0.27 Phase 2, E–J) =================
-   * OCR: ফোন অ্যাপে ML Kit (অফলাইন, ইংরেজি ছাপা বিল)। PC/ওয়েবে OCR
-   * নেই — সৎ বার্তা + হাতে এন্ট্রির পথ। পার্সার/মিল billscan.js-এ
-   * (বিশুদ্ধ, node-পরীক্ষিত)। সেভ যায় আগের addPurchase পথেই — টাকার
-   * হিসাব বদলায় না; ঘাটতিতে স্টক=পেয়েছি, প্রদেয়=বিল (engine-এর মডেল)। */
+  /* ================= ক্রয়ের বাড়তি অংশ =================
+   * ঘাটতিতে স্টক=পেয়েছি, প্রদেয়=বিল (engine-এর মডেল)। */
   /* v1.0.29 (গ৩/খ৮): বিলের ছবি যোগ/বদল/মোছা + দাবি-নোট বদল —
    * ইনভয়েজ পর্দা ও ক্রয়-বিবরণ মোডাল দুই জায়গাতেই একই নিয়ন্ত্রণ।
    * যার ক্রয় বদলের অনুমতি আছে শুধু সে-ই দেখবে/পারবে। */
@@ -3193,10 +3434,11 @@
       });
     };
   }
-  function scanProducts() {
-    return (D().k || []).filter(function (p) { return p && p.n && !p.archived; })
-      .map(function (p) { return { id: p.id, n: p.n, brand: p.brand || "" }; });
-  }
+  /* v1.0.35: বিল স্ক্যান + প্যাকেট স্ক্যান (OCR) মালিকের সিদ্ধান্তে বাদ —
+   * অ্যাপ হালকা (~২.৩ MB)। বারকোড স্ক্যানার অক্ষত। billscan.js-এর
+   * নাম-মেলানো অংশ ভয়েস এন্ট্রিতে ব্যবহৃত হয় বলে ফাইলটি থাকে। */
+
+  /* সরবরাহকারীর তালিকা (অর্ডারের তালিকায় হাতে যোগে লাগে) */
   function scanSuppliers() {
     var seen = {}, out = [];
     H.partyNames(D().p).forEach(function (n) { if (!seen[H.nk(n)]) { seen[H.nk(n)] = 1; out.push({ name: n, id: "" }); } });
@@ -3205,535 +3447,10 @@
     });
     return out;
   }
-  function buildScanState(parsed, photo) {
-    var suppliers = scanSuppliers();
-    var sm = root.BillScan.matchSupplier(parsed.supplierName, suppliers);
-    var supName = sm ? sm.name : (parsed.supplierName || "");
-    var supId = sm ? (sm.id || "") : "";
-    var skey = root.BillScan.supplierKeyOf(supName, supId);
-    var products = scanProducts();
-    var lines = (parsed.items || []).map(function (it) {
-      var m = root.BillScan.matchLine(it.rawName, products, D().aliases || [], skey);
-      var pr = m.productName ? H.prod(D(), m.productName) : null;
-      return {
-        rawName: it.rawName, productName: m.productName || "", status: m.status, via: m.via || "",
-        score: m.score || 0, sizeMismatch: !!m.sizeMismatch, suggestions: m.suggestions || [],
-        qty: it.qty, rate: it.rate, total: it.lineTotal, rq: it.qty,
-        batch: it.batch || (pr && pr.batch) || "", expiry: it.expiry || (pr && pr.expiryDate) || "",
-        warnings: it.warnings || []
-      };
-    });
-    return {
-      photo: photo || "", supplierName: supName, supplierId: supId, supplierNew: !sm,
-      rawSupplier: parsed.supplierName || "", date: parsed.date || today(),
-      branchId: defaultBranch(), billTotal: parsed.billTotal || 0, lines: lines,
-      claimNote: "", claimTouched: false, paid: "", pm: "নগদ", warnings: parsed.warnings || []
-    };
-  }
-  function openBillScanConfirm(state) { go("billScanConfirm", { state: state }); }
-  function startBillScan() {
-    if (!can("purchase", 2)) { toast("ক্রয় করার অনুমতি নেই।", true); return; }
-    if (!root.BillScan) { toast("স্ক্যান তৈরি হয়নি — হাতে ক্রয় লিখুন।", true); return; }
-    N.ocrAvailable().then(function (ok) {
-      if (!ok) {
-        openModal("<h3>📷 বিল স্ক্যান</h3>" +
-          '<p>PC-তে স্ক্যান হবে না, ফোন অ্যাপ থেকে করুন।</p>' +
-          '<p class="small muted">বিলের ছবি থেকে লেখা পড়ার কাজটা ফোনের অ্যাপেই হয় (ইন্টারনেট ছাড়াই)। এখানে হাতে ক্রয় লিখতে পারবেন।</p>' +
-          '<div class="acts"><button class="btn" id="bsManual" type="button">হাতে ক্রয় লিখুন</button><button class="btn ghost" id="bsClose" type="button">' + t("close") + "</button></div>",
-          function (m) {
-            $("#bsClose", m).onclick = closeModal;
-            $("#bsManual", m).onclick = function () { closeModal(); go("purchaseForm", {}); };
-          });
-        return;
-      }
-      openModal("<h3>📷 বিল স্ক্যান</h3>" +
-        '<p class="small muted">সরবরাহকারীর ছাপা বিলের ছবি তুলুন বা গ্যালারি থেকে বাছুন। <b>পুরো বিল ফ্রেমে রাখুন, সোজা করে কাছ থেকে তুলুন</b> — অন্য ফোনের স্ক্রিনের ছবিতে লেখা ঝাপসা হয়, পড়া নাও যেতে পারে। ইংরেজি ছাপা বিল ভালো পড়া যায়; বাংলা লেখা বিলে হাতে এন্ট্রি লাগতে পারে। ছবিটা ক্রয়ের সঙ্গে থেকে যাবে।</p>' +
-        '<div class="acts"><button class="btn" id="bsCam" type="button">📷 ছবি তুলুন</button><button class="btn ghost" id="bsGal" type="button">🖼 গ্যালারি থেকে</button><button class="btn ghost" id="bsCancel" type="button">' + t("cancel") + "</button></div>",
-        function (m) {
-          $("#bsCancel", m).onclick = closeModal;
-          $("#bsCam", m).onclick = function () { closeModal(); runBillScan(true); };
-          $("#bsGal", m).onclick = function () { closeModal(); runBillScan(false); };
-        });
-    });
-  }
-  function runBillScan(useCamera) {
-    N.pickImageForScan(useCamera).then(function (r) {
-      if (!r || !r.ok) { if (r && r.error) toast(r.error, true); return; }
-      toast("বিল পড়া হচ্ছে…");
-      /* v1.0.28: প্রথম পাসে লাইন না পেলে ছবি ৯০°/২৭০° ঘুরিয়ে আবার
-       * পড়া হয় (ল্যান্ডস্কেপ বিল)। কোনো পাসেই লাইন না মিললে গার্বেজ
-       * না বসিয়ে সৎ বার্তা + আবার তোলা/গ্যালারি/হাতে লেখার পথ। */
-      function attempt(dataUrl) {
-        return N.recognizeText(dataUrl).then(function (ocr) {
-          return root.BillScan.parseBill(ocr, { today: today() });
-        });
-      }
-      function score(p) {
-        return (p.items || []).length * 10 + (p.billTotal > 0 && Math.abs(p.lineSum - p.billTotal) <= 1 ? 5 : 0) + (p.supplierName ? 1 : 0);
-      }
-      attempt(r.dataUrl).then(function (parsed) {
-        if (parsed.items.length) return parsed;
-        var chain = Promise.resolve(parsed);
-        [90, 270].forEach(function (deg) {
-          chain = chain.then(function (best) {
-            if (best.items.length) return best;
-            if (!N.rotateImage) return best;
-            return N.rotateImage(r.dataUrl, deg).then(attempt)
-              .then(function (p2) { return score(p2) > score(best) ? p2 : best; })
-              .catch(function () { return best; });
-          });
-        });
-        return chain;
-      }).then(function (parsed) {
-        if (!parsed.items.length) {
-          openModal("<h3>বিল পড়া যায়নি</h3>" +
-            '<p>বিল পড়া যায়নি — সোজা করে কাছ থেকে আবার ছবি তুলুন। পুরো বিলটা ফ্রেমে রাখুন; স্ক্রিনের ছবি বা ঝাপসা ছবিতে লেখা পড়া যায় না।</p>' +
-            (parsed.supplierName ? kv("পড়া গেছে", esc(parsed.supplierName)) : "") +
-            '<div class="acts"><button class="btn" id="bsRetry" type="button">আবার ছবি তুলুন</button><button class="btn ghost" id="bsGal2" type="button">গ্যালারি থেকে</button><button class="btn ghost" id="bsManual2" type="button">হাতে ক্রয় লিখুন</button><button class="btn ghost" id="bsClose2" type="button">' + t("close") + "</button></div>",
-            function (m) {
-              $("#bsClose2", m).onclick = closeModal;
-              $("#bsRetry", m).onclick = function () { closeModal(); runBillScan(true); };
-              $("#bsGal2", m).onclick = function () { closeModal(); runBillScan(false); };
-              $("#bsManual2", m).onclick = function () { closeModal(); go("purchaseForm", {}); };
-            });
-          return;
-        }
-        openBillScanConfirm(buildScanState(parsed, r.dataUrl));
-      }).catch(function (e) { toast("লেখা পড়া যায়নি: " + String(e && e.message || e), true); });
-    });
-  }
-  function scanLineStatus(st, line) {
-    if (line.productName && H.prodNames(D()).some(function (n) { return H.nk(n) === H.nk(line.productName); })) {
-      return { key: "matched", label: "মিলেছে", cls: "ok" };
-    }
-    if (line.suggestions && line.suggestions.length) return { key: "suggest", label: "সম্ভাব্য মিল", cls: "warn-t" };
-    return { key: "new", label: "নতুন পণ্য", cls: "bad" };
-  }
-  function scanProductCreate(line, onDone) {
-    var brands = H.masterList ? H.masterList(D(), "brands") : H.productBrands(D());
-    var firstTok = root.BillScan.normName(line.rawName).split(" ")[0] || "";
-    /* v1.0.29: অনুমান তালিকার আসল বানানে মেলে (matchMasterName) */
-    var brandGuess = (H.matchMasterName && H.matchMasterName(D(), "brands", firstTok)) ||
-      brands.find(function (b) { return root.BillScan.normName(b).split(" ")[0] === firstTok; }) || "";
-    var cleanName = H.nm(line.rawName.replace(/[^A-Za-z0-9\u0980-\u09FF .\-]/g, " "));
-    openModal("<h3>নতুন পণ্য</h3>" +
-      '<label>পণ্যের নাম<input id="bsPn" value="' + esc(cleanName) + '"></label>' +
-      '<div class="row"><label>ব্র্যান্ড<input id="bsPb" list="bsBrandList" value="' + esc(brandGuess) + '" autocomplete="off"></label>' +
-      '<label>ক্যাটাগরি<input id="bsPc" list="bsCatList" autocomplete="off"></label>' +
-      '<label>বিক্রয় মূল্য (৳)<input id="bsPs" type="number" min="0" step="any"></label></div>' +
-      '<datalist id="bsBrandList">' + brands.map(function (b) { return '<option value="' + esc(b) + '">'; }).join("") + "</datalist>" +
-      '<datalist id="bsCatList">' + (H.masterList ? H.masterList(D(), "categories") : H.productCategories(D())).map(function (c) { return '<option value="' + esc(c) + '">'; }).join("") + "</datalist>" +
-      '<p class="small muted">বিলে লেখা ছিল: ' + esc(line.rawName) + " — নাম ঠিক করে সেভ করুন; বাকি তথ্য পরে পণ্য থেকে বদলানো যাবে।</p>" +
-      '<div class="acts"><button class="btn" id="bsPSave" type="button">' + t("save") + '</button><button class="btn ghost" id="bsPCancel" type="button">' + t("cancel") + "</button></div>",
-      function (m) {
-        $("#bsPCancel", m).onclick = closeModal;
-        $("#bsPSave", m).onclick = function () {
-          var name = H.nm(val(m, "#bsPn"));
-          if (!name) { toast("পণ্যের নাম দিন", true); return; }
-          S.saveProduct({ n: name, brand: val(m, "#bsPb"), category: val(m, "#bsPc"), sp: numVal(m, "#bsPs"), cp: line.rate || 0, image: "", unit: "", min: 0, barcode: "", expiryDate: line.expiry || "", batch: line.batch || "" })
-            .then(function (res) {
-              if (res && res.needsConfirm) { toast((res.errors || []).map(function (x) { return x.msg; }).join(" "), true); return; }
-              if (showResult(res, "পণ্য যোগ হয়েছে ✔")) { closeModal(); onDone(name); }
-            }).catch(function (e) { toast(String(e && e.message || e), true); });
-        };
-      });
-  }
-  screen("billScanConfirm", function () { return "বিল স্ক্যান — যাচাই"; }, function (el, params) {
-    if (!can("purchase", 2)) { el.innerHTML = '<div class="alert bad">ক্রয় করার অনুমতি নেই।</div>'; return; }
-    var st = params.state;
-    if (!st || !st.lines) { el.innerHTML = '<div class="alert bad">স্ক্যানের তথ্য পাওয়া যায়নি — আবার স্ক্যান করুন।</div>'; return; }
-    var suppliers = scanSuppliers();
-    var products = scanProducts();
-    function lineHTML(line, i) {
-      var status = scanLineStatus(st, line);
-      var lastR = line.productName ? H.lastPurchaseRate(D(), line.productName, {}) : null;
-      var priceNote = lastR && Math.abs(num(line.rate) - lastR.rate) > 0.004
-        ? '<div class="small warn-t">দাম বদলেছে: আগের বার ' + money(lastR.rate) + ", এবার " + money(line.rate) + "</div>" : "";
-      var sug = (line.suggestions || []).map(function (s2, si) {
-        return '<button type="button" class="btn ghost sm" data-sug="' + i + ":" + si + '">' + esc(s2.productName) + (s2.sizeMismatch ? " (আকার আলাদা)" : "") + "</button>";
-      }).join(" ");
-      return '<div class="item-row" data-bsline="' + i + '">' +
-        lineHeadHTML(i, "লাইন মোট: " + money(H.round2(num(line.qty) * num(line.rate)))) +
-        '<div class="row"><span class="badge ' + status.cls + '" data-bsstatus="1">' + status.label + '</span>' +
-        (line.manual ? '<span class="badge">হাতে যোগ</span>' : "") +
-        '<span class="small muted">' + (line.manual ? "হাতে যোগ করা লাইন" : "বিলে: " + esc(line.rawName) + (line.via === "alias" ? " (আগের শেখা মিল)" : "")) + "</span>" +
-        '<span style="flex:1"></span>' +
-        '<button type="button" class="btn ghost sm" data-copyline="' + i + '">⧉ কপি</button>' +
-        '<button type="button" class="btn ghost sm" data-delline="' + i + '">✕ বাদ</button></div>' +
-        '<div class="row"><label style="flex:2 1 180px">পণ্য<input data-f="product" list="bsProducts" value="' + esc(line.productName) + '" placeholder="পণ্য বাছুন বা লিখুন" autocomplete="off"></label>' +
-        '<label>&nbsp;<button type="button" class="btn ghost sm" data-newprod="' + i + '">＋ নতুন পণ্য</button></label></div>' +
-        (sug ? '<div class="acts" style="margin:2px 0">' + sug + "</div>" : "") +
-        '<div class="row"><label>পরিমাণ (বিল)<input data-f="qty" type="number" min="0" step="any" value="' + esc(line.qty) + '"></label>' +
-        '<label>দর (৳)<input data-f="rate" type="number" min="0" step="any" value="' + esc(line.rate) + '"></label>' +
-        '<label>লাইন মোট (৳)<input data-f="total" type="number" min="0" step="any" value="' + esc(line.total) + '"></label>' +
-        '<label>পেয়েছি<input data-f="rq" type="number" min="0" step="any" value="' + esc(line.rq) + '"></label></div>' +
-        '<div class="row"><label>মেয়াদ শেষ<input data-f="expiry" type="date" value="' + esc(line.expiry) + '"></label>' +
-        '<label>ব্যাচ<input data-f="batch" value="' + esc(line.batch) + '" placeholder="যেমন: B-12"></label></div>' +
-        '<div class="small" data-bsstock="1"></div>' + priceNote +
-        ((line.warnings || []).indexOf("line-total-mismatch") >= 0 ? '<div class="small warn-t">⚠ পরিমাণ×দর লাইন মোটের সঙ্গে মিলছে না — যাচাই করুন</div>' : "") +
-        '<div class="small" data-bsmsg="1"></div></div>';
-    }
-    el.innerHTML = '<div class="card"><h2>বিল স্ক্যান — যাচাই করে সেভ করুন</h2>' +
-      (st.photo ? '<img class="thumb" id="bsPhoto" style="width:110px;height:110px;cursor:pointer" src="' + esc(st.photo) + '" alt="বিলের ছবি">' : '<p class="small muted">বিলের ছবি নেই — ক্রয় ছবি ছাড়াই সেভ হবে।</p>') +
-      '<div class="acts"><button type="button" class="btn ghost sm" id="bsRescan">আবার স্ক্যান</button>' +
-      (st.photo ? '<button type="button" class="btn ghost sm" id="bsPhotoDel">✕ ছবি বাদ</button>' : "") + "</div>" +
-      '<div class="row"><label>তারিখ<input type="date" id="bsDate" value="' + esc(st.date) + '"></label>' +
-      branchFieldHTML("bsBranch", st.branchId) + "</div>" +
-      '<div class="row"><label>সরবরাহকারী<select id="bsSupplier">' +
-      suppliers.map(function (sp) { return '<option value="' + esc(sp.name) + '"' + (sp.name === st.supplierName ? " selected" : "") + ">" + esc(sp.name) + "</option>"; }).join("") +
-      '<option value="__new"' + (st.supplierNew ? " selected" : "") + ">＋ নতুন সরবরাহকারী</option></select></label>" +
-      '<label id="bsSupNewWrap"' + (st.supplierNew ? "" : ' style="display:none"') + '>নতুন সরবরাহকারীর নাম<input id="bsSupNew" value="' + esc(st.rawSupplier || st.supplierName) + '"></label></div>' +
-      (st.rawSupplier && st.rawSupplier !== st.supplierName ? '<p class="small muted">বিলে লেখা: ' + esc(st.rawSupplier) + "</p>" : "") +
-      ((st.warnings || []).indexOf("date-future") >= 0 ? '<div class="alert">⚠ বিলের তারিখ ভবিষ্যতের পড়া হয়েছে — আজকের তারিখ বসানো হয়েছে, যাচাই করে ঠিক করুন।</div>' : "") +
-      '<div id="bsDup"></div>' +
-      "<h3>পণ্যের লাইন</h3>" +
-      '<datalist id="bsProducts">' + products.map(function (p) { return '<option value="' + esc(p.n) + '">'; }).join("") + "</datalist>" +
-      '<div id="bsLines">' + st.lines.map(lineHTML).join("") + "</div>" +
-      (st.lines.length ? "" : '<p class="empty">কোনো লাইন নেই — “＋ লাইন যোগ করুন” দিয়ে হাতে লাইন বসান, বা বাতিল করে আবার স্ক্যান করুন।</p>') +
-      '<div class="acts"><button type="button" class="btn ghost" id="bsAddLine">＋ লাইন যোগ করুন</button></div>' +
-      '<div class="row"><label>বিলের মোট (৳)<input id="bsBillTotal" type="number" min="0" step="any" value="' + esc(st.billTotal) + '"></label>' +
-      '<label>পরিশোধ করেছেন (৳)<input id="bsPaid" type="number" min="0" step="any" value="' + esc(st.paid) + '"></label>' +
-      '<label>কোন মাধ্যমে<select id="bsPm">' + mediumOptions(st.pm || "নগদ") + "</select></label></div>" +
-      '<label>ঘাটতির দাবি-নোট (কম পেলে নিজে থেকে বসে — বদলানো যায়)<input id="bsClaim" value="' + esc(st.claimNote) + '"></label>' +
-      '<div class="sumbox" id="bsSum"></div>' +
-      '<div id="bsMsg" class="bad small"></div>' +
-      '<button type="button" class="btn block accent" id="bsSave">ক্রয় সংরক্ষণ করুন</button>' +
-      '<div class="acts"><button type="button" class="btn ghost" id="bsCancel">' + t("cancel") + "</button></div></div>";
-    function supplierName() {
-      var sel = $("#bsSupplier", el);
-      return sel && sel.value === "__new" ? H.nm(val(el, "#bsSupNew")) : (sel ? sel.value : "");
-    }
-    function readLine(row, line) {
-      var g = function (f) { var n = row.querySelector('[data-f="' + f + '"]'); return n ? n.value : ""; };
-      line.productName = H.nm(g("product"));
-      line.qty = num(g("qty")); line.rate = num(g("rate")); line.total = num(g("total"));
-      line.rq = g("rq") === "" ? line.qty : num(g("rq"));
-      line.expiry = g("expiry"); line.batch = H.nm(g("batch"));
-    }
-    function refresh() {
-      st.date = val(el, "#bsDate") || st.date;
-      st.branchId = branchVal(el, "#bsBranch", st.branchId);
-      st.billTotal = numVal(el, "#bsBillTotal");
-      st.paid = val(el, "#bsPaid"); st.pm = val(el, "#bsPm");
-      st.supplierName = supplierName();
-      st.supplierNew = $("#bsSupplier", el).value === "__new";
-      var nw = $("#bsSupNewWrap", el); if (nw) nw.style.display = st.supplierNew ? "" : "none";
-      $all("[data-bsline]", el).forEach(function (row) {
-        var i = num(row.getAttribute("data-bsline"));
-        var line = st.lines[i];
-        var before = { qty: line.qty, rate: line.rate, total: line.total };
-        readLine(row, line);
-        /* লাইন মোট বদলালে দর মিলিয়ে নেওয়া; পরিমাণ/দর বদলালে মোট */
-        if (line.total !== before.total && line.qty === before.qty && line.rate === before.rate && line.qty > 0) {
-          line.rate = H.round2(line.total / line.qty);
-          row.querySelector('[data-f="rate"]').value = line.rate;
-        } else if (line.qty !== before.qty || line.rate !== before.rate) {
-          line.total = H.round2(line.qty * line.rate);
-          row.querySelector('[data-f="total"]').value = line.total;
-        }
-        var ltBs = row.querySelector("[data-linetotal]");
-        if (ltBs) ltBs.textContent = "লাইন মোট: " + money(H.round2(num(line.qty) * num(line.rate)));
-        var status = scanLineStatus(st, line);
-        var badge = row.querySelector("[data-bsstatus]");
-        if (badge) { badge.textContent = status.label; badge.className = "badge " + status.cls; }
-        var bsStock = row.querySelector("[data-bsstock]");
-        if (bsStock) {
-          /* v1.0.32: বাছা শাখায় বর্তমান স্টক (ক্রয়ের সিদ্ধান্তে) */
-          var bsName = H.canon(line.productName, H.prodNames(D()));
-          var bsKnown = line.productName && H.prodNames(D()).some(function (n) { return H.nk(n) === H.nk(line.productName); });
-          bsStock.textContent = bsKnown ? branchIn(st.branchId) + " স্টক: " + fmt(H.stockOf(D(), bsName, st.branchId)) : "";
-        }
-        var msg = row.querySelector("[data-bsmsg]");
-        if (msg) {
-          var m2 = "";
-          if (line.rq < line.qty) m2 = "ঘাটতি: বিল " + fmt(line.qty) + ", পেয়েছি " + fmt(line.rq) + " — স্টকে পেয়েছিই ঢুকবে, টাকা পুরো বিলের";
-          if (feat("expiry") && status.key === "matched" && !line.expiry) m2 += (m2 ? " • " : "") + "মেয়াদের তারিখ দিন (ক্রয়ে বাধ্যতামূলক)";
-          msg.textContent = m2;
-          msg.className = "small " + (m2 ? "warn-t" : "");
-        }
-      });
-      var sum = H.round2(st.lines.reduce(function (a, l) { return a + H.round2(num(l.qty) * num(l.rate)); }, 0));
-      var mismatch = st.billTotal > 0 && Math.abs(sum - st.billTotal) > 1;
-      $("#bsSum", el).innerHTML =
-        '<div class="line"><span>লাইনের যোগফল</span><b>' + money(sum) + "</b></div>" +
-        '<div class="line"><span>বিলের মোট</span><b>' + money(st.billTotal) + "</b></div>" +
-        (mismatch ? '<div class="line"><span class="warn-t">⚠ লাইনের যোগফল বিলের মোটের সঙ্গে মিলছে না (ফারাক ' + money(Math.abs(sum - st.billTotal)) + ") — লাইনগুলো যাচাই করুন</span></div>" : '<div class="line"><span class="ok">✔ মোট মিলেছে</span></div>');
-      var claimInp = $("#bsClaim", el);
-      if (claimInp && !st.claimTouched) {
-        var autoN = H.shortageClaimNote({ items: st.lines.map(function (l) { return { i: l.productName || l.rawName, q: l.qty, u: l.rate, rq: l.rq }; }) });
-        claimInp.value = autoN; st.claimNote = autoN;
-      }
-      var dup = H.duplicatePurchase(D(), { who: st.supplierName, d: st.date, total: sum });
-      $("#bsDup", el).innerHTML = dup
-        ? '<div class="alert">⚠ একই সরবরাহকারী, একই তারিখ ও একই মোটের ক্রয় আগেই আছে: <b>' + esc(dup.no) + "</b> (" + esc(dup.d) + ", " + money(H.round2(H.st(dup) + H.tc(dup))) + ') — একই বিল দুইবার ঢুকছে কিনা যাচাই করুন। <button type="button" class="btn ghost sm" id="bsDupView">আগের বিল দেখুন</button></div>'
-        : "";
-      var dv = $("#bsDupView", el);
-      if (dv) dv.onclick = function () { invoiceDetail("p", dup.id); };
-    }
-    $all("[data-bsline] input", el).forEach(function (inp) { inp.addEventListener("input", refresh); inp.addEventListener("change", refresh); });
-    ["bsDate", "bsBranch", "bsBillTotal", "bsPaid", "bsPm", "bsSupplier", "bsSupNew"].forEach(function (id) {
-      var n = $("#" + id, el); if (n) { n.addEventListener("input", refresh); n.addEventListener("change", refresh); }
-    });
-    var claimEl = $("#bsClaim", el);
-    if (claimEl) claimEl.addEventListener("input", function () { st.claimTouched = true; st.claimNote = claimEl.value; });
-    /* v1.0.29 (ক০/ক৪/খ১): লাইন বাদ/কপি/হাতে যোগ, ছবি বাদ/আবার স্ক্যান।
-     * পর্দা আবার আঁকার আগে refresh() দিয়ে বসানো সব মান ধরে রাখা হয় —
-     * অন্য লাইনের এডিট হারায় না। বাতিলে প্রশ্ন আসে। */
-    var bsDirty = !!st._bsDirty;
-    el.addEventListener("input", function () { bsDirty = true; st._bsDirty = true; });
-    function bsRerender() { st._bsDirty = true; rerender(); }
-    $all("[data-delline]", el).forEach(function (b) {
-      b.onclick = function () {
-        refresh();
-        var i = num(b.getAttribute("data-delline"));
-        var line = st.lines[i];
-        if (!line) return;
-        confirmDlg("এই লাইনটা বাদ দেবেন? (" + (line.productName || line.rawName || "খালি লাইন") + ")").then(function (ok) {
-          if (!ok) return;
-          st.lines.splice(i, 1);
-          bsRerender();
-        });
-      };
-    });
-    $all("[data-copyline]", el).forEach(function (b) {
-      b.onclick = function () {
-        refresh();
-        var i = num(b.getAttribute("data-copyline"));
-        var line = st.lines[i];
-        if (!line) return;
-        var copy = JSON.parse(JSON.stringify(line));
-        /* কপি হাতে-যোগ হলে alias শেখা হবে না (manual থাকে); স্ক্যানের
-         * কপিতে rawName থাকে, তাই শেখা মিল চলবে। */
-        st.lines.splice(i + 1, 0, copy);
-        bsRerender();
-      };
-    });
-    var addLineBtn = $("#bsAddLine", el);
-    if (addLineBtn) addLineBtn.onclick = function () {
-      refresh();
-      st.lines.push({
-        rawName: "", productName: "", status: "new", via: "manual", score: 0,
-        sizeMismatch: false, suggestions: [], qty: "", rate: "", total: "", rq: "",
-        batch: "", expiry: "", warnings: [], manual: true
-      });
-      bsRerender();
-    };
-    var photoDelBtn = $("#bsPhotoDel", el);
-    if (photoDelBtn) photoDelBtn.onclick = function () {
-      refresh();
-      st.photo = "";
-      bsRerender();
-    };
-    var rescanBtn = $("#bsRescan", el);
-    if (rescanBtn) rescanBtn.onclick = function () {
-      refresh();
-      confirmDlg("আবার স্ক্যান করলে এখন বসানো তথ্য বদলে নতুন স্ক্যানের তথ্য আসবে। চলবে?").then(function (ok) {
-        if (ok) startBillScan();
-      });
-    };
-    $all("[data-sug]", el).forEach(function (b) {
-      b.onclick = function () {
-        refresh(); /* ক৪: সাজেশন চাপলেও অন্য লাইনের এডিট থাকে */
-        var parts = b.getAttribute("data-sug").split(":");
-        var line = st.lines[num(parts[0])], sug = line.suggestions[num(parts[1])];
-        if (!sug) return;
-        line.productName = sug.productName; line.via = "fuzzy";
-        var pr = H.prod(D(), sug.productName);
-        if (pr && !line.expiry && pr.expiryDate) line.expiry = pr.expiryDate;
-        if (pr && !line.batch && pr.batch) line.batch = pr.batch;
-        rerender();
-      };
-    });
-    $all("[data-newprod]", el).forEach(function (b) {
-      b.onclick = function () {
-        refresh();
-        var line = st.lines[num(b.getAttribute("data-newprod"))];
-        scanProductCreate(line, function (name) {
-          line.productName = name; line.via = "new";
-          rerender();
-        });
-      };
-    });
-    var photoImg = $("#bsPhoto", el);
-    if (photoImg) photoImg.onclick = function () { openPhotoViewer(st.photo, "বিলের ছবি"); };
-    $("#bsCancel", el).onclick = function () {
-      /* ক৪: বসানো তথ্য থাকলে প্রশ্ন ছাড়া বাতিল নয় */
-      if (bsDirty || st.lines.length) {
-        confirmDlg("বসানো তথ্য সেভ হবে না, চলবে?").then(function (ok) { if (ok) back(); });
-      } else back();
-    };
-    $("#bsSave", el).onclick = function () {
-      refresh();
-      var msgEl = $("#bsMsg", el);
-      if (!st.lines.length) { msgEl.textContent = "কোনো লাইন নেই — “＋ লাইন যোগ করুন” দিয়ে লাইন বসান, বা বাতিল করুন।"; return; }
-      var zeroQty = st.lines.filter(function (l) { return !(num(l.qty) > 0); });
-      if (zeroQty.length) {
-        msgEl.textContent = "পরিমাণ ০ বা খালি আছে এই লাইনে: " + zeroQty.map(function (l) { return l.productName || l.rawName || "হাতে যোগ করা লাইন"; }).join(", ") + " — পরিমাণ বসান, না হলে “✕ বাদ” দিয়ে লাইনটা বাদ দিন।";
-        return;
-      }
-      var bad = st.lines.filter(function (l) { return scanLineStatus(st, l).key !== "matched"; });
-      if (!st.supplierName) { msgEl.textContent = "সরবরাহকারীর নাম দিন।"; return; }
-      if (bad.length) {
-        msgEl.textContent = "এই লাইনগুলোতে পণ্য মেলানো বাকি: " + bad.map(function (l) { return l.rawName || l.productName || "হাতে যোগ করা লাইন"; }).join(", ") + " — পণ্য বাছুন বা নতুন পণ্য যোগ করুন।";
-        return;
-      }
-      var items = st.lines.map(function (l) {
-        return H.makeLineItem(l.productName, l.qty, l.rate, 0, false, { exp: l.expiry, bt: l.batch, rq: l.rq });
-      });
-      var alerts = H.priceChangeAlerts(D(), items, {});
-      var input = {
-        d: st.date, who: st.supplierName, ph: "", ad: "", items: items, costs: [],
-        dv: 0, du: "৳", dueDate: "", branchId: st.branchId,
-        paid: num(st.paid), pm: st.pm, billPhoto: st.photo, claimNote: st.claimNote, src: "scan"
-      };
-      var sumNow = H.round2(st.lines.reduce(function (a, l) { return a + H.round2(num(l.qty) * num(l.rate)); }, 0));
-      if (st.billTotal > 0 && Math.abs(sumNow - st.billTotal) > 1) {
-        confirmDlg("লাইনের যোগফল " + money(sumNow) + " বিলের মোট " + money(st.billTotal) + "-এর সঙ্গে মিলছে না (ফারাক " + money(Math.abs(sumNow - st.billTotal)) + ")।\nলাইনগুলো যাচাই করেছেন তো? তবুও সেভ করবেন?").then(function (ok) {
-          if (ok) doScanSave(input, st, items, alerts);
-        });
-        return;
-      }
-      doScanSave(input, st, items, alerts);
-    };
-    function doScanSave(input, st, items, alerts) {
-      var btn = $("#bsSave", el); btn.disabled = true;
-      S.addPurchase(input).then(function (res) {
-        btn.disabled = false;
-        if (res && res.needsConfirm) {
-          confirmDlg(res.msg + "\nতবুও সেভ করবেন?").then(function (ok) {
-            if (!ok) return;
-            input.confirmFullDiscount = true;
-            S.addPurchase(input).then(function (r2) { finishScanSave(r2, st, items, alerts); });
-          });
-          return;
-        }
-        finishScanSave(res, st, items, alerts);
-      }).catch(function (e) { btn.disabled = false; toast(String(e && e.message || e), true); });
-    };
-    function finishScanSave(res, st2, items, alerts) {
-      if (!showResult(res)) {
-        $("#bsMsg", el).textContent = ((res && res.errors) || []).map(function (x) { return x.msg; }).join(" ");
-        return;
-      }
-      /* শেখা মিল সংরক্ষণ — পরের বার একই লেখা নিজে থেকে মিলবে */
-      var skey = root.BillScan.supplierKeyOf(st2.supplierName, st2.supplierId || "");
-      /* ক০: হাতে যোগ করা লাইন থেকে alias শেখা হয় না */
-      var aliasList = st2.lines.filter(function (l) { return !l.manual && l.rawName; }).map(function (l) {
-        var pr = H.prod(D(), l.productName) || {};
-        return root.BillScan.makeAlias(skey, l.rawName, { id: pr.id || "", n: l.productName }, "", "");
-      });
-      S.learnAliases(aliasList).then(function () {
-        if (alerts.length) toast("দাম বদলেছে: " + alerts.map(function (x) { return x.i + " (" + x.msg + ")"; }).join("; "));
-        scheduleReminders();
-        if (res.invoice) go("invoice", { kind: "p", id: res.invoice.id }, true);
-        else back();
-      });
-    }
-    refresh();
-  });
-  /* ================= প্যাকেটের ছবি থেকে পণ্য (J) ================= */
-  function startPacketScan() {
-    if (!can("stock", 2)) { toast("পণ্য যোগ করার অনুমতি নেই।", true); return; }
-    if (!root.BillScan) { toast("স্ক্যান তৈরি হয়নি।", true); return; }
-    N.ocrAvailable().then(function (ok) {
-      if (!ok) {
-        openModal("<h3>📷 ছবি থেকে পণ্য</h3><p>PC-তে স্ক্যান হবে না, ফোন অ্যাপ থেকে করুন।</p>" +
-          '<div class="acts"><button class="btn ghost" id="pkClose" type="button">' + t("close") + "</button></div>",
-          function (m) { $("#pkClose", m).onclick = closeModal; });
-        return;
-      }
-      openModal("<h3>📷 ছবি থেকে পণ্য</h3>" +
-        '<p class="small muted">প্যাকেটের সামনের ছবি তুলুন — নাম ও ব্র্যান্ড পড়ে পণ্যের ফর্মে বসিয়ে দেওয়া হবে, আপনি যাচাই করে সেভ করবেন।</p>' +
-        '<div class="acts"><button class="btn" id="pkCam" type="button">📷 ছবি তুলুন</button><button class="btn ghost" id="pkGal" type="button">🖼 গ্যালারি থেকে</button><button class="btn ghost" id="pkCancel" type="button">' + t("cancel") + "</button></div>",
-        function (m) {
-          $("#pkCancel", m).onclick = closeModal;
-          $("#pkCam", m).onclick = function () { closeModal(); runPacketScan(true); };
-          $("#pkGal", m).onclick = function () { closeModal(); runPacketScan(false); };
-        });
-    });
-  }
-  function runPacketScan(useCamera) {
-    N.pickImageForScan(useCamera).then(function (r) {
-      if (!r || !r.ok) { if (r && r.error) toast(r.error, true); return; }
-      toast("প্যাকেট পড়া হচ্ছে…");
-      return N.recognizeText(r.dataUrl).then(function (ocr) {
-        var sug = root.BillScan.packetSuggest(ocr, H.masterList ? H.masterList(D(), "brands") : H.productBrands(D()));
-        /* v1.0.29: ব্র্যান্ড/ক্যাটাগরির অনুমান তালিকার আসল বানানে */
-        if (H.matchMasterName) {
-          sug.brand = H.matchMasterName(D(), "brands", sug.brand) || sug.brand || "";
-          if (sug.category) sug.category = H.matchMasterName(D(), "categories", sug.category) || sug.category;
-        }
-        return N.downscaleImage(r.dataUrl, 800, 0.8).then(function (small) { return small; }).catch(function () { return r.dataUrl; })
-          .then(function (photo) {
-            /* ক৫: লেখা পড়া না গেলে শুধু বার্তা নয় — আবার তোলা/গ্যালারি/
-             * হাতে লেখা (ছবি সঙ্গে থাকে)/বন্ধ, সব পথই এখানে। */
-            if (!sug.name && !sug.brand) { packetFailModal(photo); return; }
-            packetResultModal(sug, photo);
-          });
-      }).catch(function (e) {
-        packetFailModal(r.dataUrl, "লেখা পড়া যায়নি: " + String(e && e.message || e));
-      });
-    });
-  }
-  function packetFailModal(photo, errMsg) {
-    openModal("<h3>প্যাকেটের লেখা পড়া যায়নি</h3>" +
-      (photo ? '<img class="thumb" style="width:90px;height:90px" src="' + esc(photo) + '" alt="">' : "") +
-      "<p>" + esc(errMsg || "ছবি থেকে নাম/ব্র্যান্ড পড়া যায়নি — সোজা করে কাছ থেকে আবার ছবি তুলুন, বা হাতে লিখুন (ছবিটা পণ্যের সঙ্গে থেকে যাবে)।") + "</p>" +
-      '<div class="acts"><button class="btn" id="pkRetry" type="button">আবার তুলুন</button>' +
-      '<button class="btn ghost" id="pkGal2" type="button">গ্যালারি</button>' +
-      '<button class="btn ghost" id="pkManual" type="button">হাতে লিখুন</button>' +
-      '<button class="btn ghost" id="pkClose2" type="button">বন্ধ</button></div>',
-      function (m) {
-        $("#pkClose2", m).onclick = closeModal;
-        $("#pkRetry", m).onclick = function () { closeModal(); runPacketScan(true); };
-        $("#pkGal2", m).onclick = function () { closeModal(); runPacketScan(false); };
-        $("#pkManual", m).onclick = function () {
-          var keep = photo || "";
-          if (keep && N.downscaleImage) {
-            N.downscaleImage(keep, 800, 0.8).then(function (small) { packetResultModal({ name: "", brand: "" }, small); })
-              .catch(function () { packetResultModal({ name: "", brand: "" }, keep); });
-          } else packetResultModal({ name: "", brand: "" }, keep);
-        };
-      });
-  }
-  function packetResultModal(sug, photo) {
-    openModal("<h3>নতুন পণ্য (ছবি থেকে)</h3>" +
-      (photo ? '<img class="thumb" style="width:90px;height:90px" src="' + esc(photo) + '" alt="">' : "") +
-      '<label>পণ্যের নাম<input id="pkN" value="' + esc(sug.name || "") + '"></label>' +
-      '<div class="row"><label>ব্র্যান্ড<input id="pkB" list="pkBrandList" value="' + esc(sug.brand || "") + '" autocomplete="off"></label>' +
-      '<label>ক্যাটাগরি<input id="pkC" list="pkCatList" value="' + esc(sug.category || "") + '" autocomplete="off"></label>' +
-      '<label>বিক্রয় মূল্য (৳)<input id="pkS" type="number" min="0" step="any"></label></div>' +
-      '<datalist id="pkBrandList">' + (H.masterList ? H.masterList(D(), "brands") : H.productBrands(D())).map(function (b) { return '<option value="' + esc(b) + '">'; }).join("") + "</datalist>" +
-      '<datalist id="pkCatList">' + (H.masterList ? H.masterList(D(), "categories") : H.productCategories(D())).map(function (c) { return '<option value="' + esc(c) + '">'; }).join("") + "</datalist>" +
-      '<p class="small muted">ছবি থেকে পড়া নাম — ভুল থাকলে ঠিক করে সেভ করুন। “হাতে লিখুন” চাপলে নামের ঘর খালি হবে, ছবি পণ্যের সঙ্গে থাকবে।</p>' +
-      '<div class="acts"><button class="btn" id="pkSave" type="button">' + t("save") + '</button>' +
-      '<button class="btn ghost" id="pkAgain" type="button">আবার ছবি</button>' +
-      '<button class="btn ghost" id="pkHand" type="button">হাতে লিখুন</button>' +
-      '<button class="btn ghost" id="pkCancel2" type="button">' + t("cancel") + "</button></div>",
-      function (m) {
-        $("#pkCancel2", m).onclick = closeModal;
-        $("#pkAgain", m).onclick = function () { closeModal(); runPacketScan(true); };
-        $("#pkHand", m).onclick = function () {
-          var n = $("#pkN", m); if (n) { n.value = ""; n.focus(); }
-          toast("নাম হাতে লিখুন — ছবি পণ্যের সঙ্গে থাকবে");
-        };
-        $("#pkSave", m).onclick = function () {
-          var name = H.nm(val(m, "#pkN"));
-          if (!name) { toast("পণ্যের নাম দিন", true); return; }
-          S.saveProduct({ n: name, brand: val(m, "#pkB"), category: val(m, "#pkC"), sp: numVal(m, "#pkS"), image: photo || "", unit: "", min: 0, barcode: "" })
-            .then(function (res) {
-              if (res && res.needsConfirm) { toast((res.errors || []).map(function (x) { return x.msg; }).join(" "), true); return; }
-              if (showResult(res, "পণ্য যোগ হয়েছে ✔")) { closeModal(); rerender(); }
-            }).catch(function (e) { toast(String(e && e.message || e), true); });
-        };
-      });
-  }
-
   screen("purchase", "purchase", function (el) {
     el.innerHTML =
       '<div class="fab-row">' + (can("purchase", 2) ? '<button class="btn" id="pNew" type="button">＋ ' + t("newPurchase") + "</button>" : "") +
       (feat("purchaseOrders") && can("orders", 1) ? '<button class="btn ghost" id="pPO" type="button">📋 ' + t("purchaseOrders") + "</button>" : "") +
-      (can("purchase", 2) ? '<button class="btn ghost" id="pScan" type="button">📷 বিল স্ক্যান</button>' : "") +
       (can("stock", 2) ? '<button class="btn ghost" id="pImport" type="button">⬆ Excel/CSV</button>' : "") + "</div>" +
       '<label>বিল নম্বর / নাম / মোবাইল দিয়ে খুঁজুন<input id="pQ" type="search" placeholder="P-0001 / নাম / 017…"></label>' +
       '<div class="card"><h3>ক্রয় ইনভয়েজের তালিকা</h3><div id="pList">' + invoiceListHTML("p", D().p) + "</div>" +
@@ -3742,7 +3459,6 @@
     var n = $("#pNew", el); if (n) n.onclick = function () { go("purchaseForm", {}); };
     var po = $("#pPO", el); if (po) po.onclick = function () { go("purchaseOrders", {}); };
     var im = $("#pImport", el); if (im) im.onclick = function () { go("importProducts", {}); };
-    var sc2 = $("#pScan", el); if (sc2) sc2.onclick = function () { startBillScan(); };
     function pRows() { return invoiceListRows("p", D().p, val(el, "#pQ")); }
     bindReportActions(el, "ক্রয় ইনভয়েজের তালিকা", function () { return invoiceListLines("p", pRows()); },
       function () { return invoiceListPaper("p", pRows()); }, "purchase-list.pdf",
@@ -5351,7 +5067,7 @@
      * ও পুরনো ৫-কলাম দুটোই চলবে। প্রাথমিক স্টক কোন শাখায় যাবে তা
      * স্পষ্ট বাছতে হয় (শুধু অনুমোদিত শাখা)। */
     el.innerHTML = '<div class="card"><h3>' + t("importProducts") + "</h3>" +
-      '<p class="small muted">কলাম: পণ্যের নাম, ক্যাটাগরি, ব্র্যান্ড, একক, বিক্রয় মূল্য, ক্রয় মূল্য, প্রাথমিক স্টক, কম স্টকের সীমা, বারকোড। CSV বা .xlsx ফাইল দিন। পুরনো ৫-কলামের ফাইলও চলবে।</p>' +
+      '<p class="small muted">কলাম: পণ্যের নাম, পণ্য কোড, ক্যাটাগরি, ব্র্যান্ড, একক, বিক্রয় মূল্য, ক্রয় মূল্য, প্রাথমিক স্টক, কম স্টকের সীমা, বারকোড। CSV বা .xlsx ফাইল দিন। পুরনো ফাইল (কোড-কলাম ছাড়া/৫-কলাম)ও চলবে — কোড নিজে থেকে বসবে। ফাইলের কোড অন্য পণ্যে থাকলে পরের ফাঁকা কোড বসে রিপোর্ট আসবে; আগে থাকা পণ্যের কোড বদলায় না।</p>' +
       '<p class="small muted">প্রাথমিক স্টক দিলে ওই পরিমাণ স্টকে ঢুকবে (ক্রয় মূল্যে মূল্যায়ন হবে) — কোনো ক্রয় বিল বা দেনা তৈরি হবে না।</p>' +
       branchFieldHTML("impBr", defaultBranch()) +
       '<label>ফাইল<input type="file" id="impFile" accept=".csv,.xlsx,text/csv"></label>' +
@@ -5359,13 +5075,13 @@
       '<div class="acts"><button class="btn ghost" id="impTpl" type="button">নমুনা CSV নামান</button>' +
       '<button class="btn ghost" id="impTplX" type="button">নমুনা Excel নামান</button></div>' +
       '<div id="impOut"></div></div>';
-    var TPL_HEAD = ["পণ্যের নাম", "ক্যাটাগরি", "ব্র্যান্ড", "একক", "বিক্রয় মূল্য", "ক্রয় মূল্য", "প্রাথমিক স্টক", "কম স্টকের সীমা", "বারকোড"];
-    var TPL_ROW = ["উদাহরণ পণ্য", "ক্যাট ফুড", "Wanpy", "পিস", 100, 80, 10, 5, ""];
+    var TPL_HEAD = ["পণ্যের নাম", "পণ্য কোড", "ক্যাটাগরি", "ব্র্যান্ড", "একক", "বিক্রয় মূল্য", "ক্রয় মূল্য", "প্রাথমিক স্টক", "কম স্টকের সীমা", "বারকোড"];
+    var TPL_ROW = ["উদাহরণ পণ্য", "", "ক্যাট ফুড", "Wanpy", "পিস", 100, 80, 10, 5, ""];
     $("#impTpl", el).onclick = function () {
       N.saveFile("products-template.csv", TPL_HEAD.join(",") + "\n" + TPL_ROW.join(",") + "\n", "text/csv");
     };
     $("#impTplX", el).onclick = function () {
-      xlsxDownload("products-template.xlsx", [{ name: "পণ্য", rows: [TPL_HEAD.map(function (h) { return { v: h, bold: true }; }), TPL_ROW], widths: [28, 16, 16, 10, 14, 14, 14, 16, 18] }]);
+      xlsxDownload("products-template.xlsx", [{ name: "পণ্য", rows: [TPL_HEAD.map(function (h) { return { v: h, bold: true }; }), TPL_ROW], widths: [28, 12, 16, 16, 10, 14, 14, 14, 16, 18] }]);
     };
     /* v1.0.29 (ক১/খ১০): ফাইল বাছলেই বসে না — আগে পূর্বরূপ (নতুন/
      * হালনাগাদ/বাদ/ত্রুটি + প্রথম ৩০ সারি), তারপর "ইমপোর্ট করুন"।
@@ -5393,6 +5109,7 @@
       (pv.openings || []).forEach(function (o) { openByName[H.nk(o.name)] = o; });
       var impSub = function (x) {
         var parts = [];
+        if (x.code) parts.push("কোড " + x.code);
         if (num(x.sp) > 0) parts.push("বিক্রয় মূল্য " + money(x.sp));
         if (num(x.cp) > 0) parts.push("ক্রয় মূল্য " + money(x.cp));
         var op = openByName[H.nk(x.n)];
@@ -5415,6 +5132,7 @@
         (pv.openingTotals && pv.openingTotals.count
           ? '<div class="line"><span>প্রাথমিক স্টক (' + esc(H.branchName(D(), opts.branchId)) + ")</span><b>" + fmt(pv.openingTotals.count) + "টি পণ্য, পরিমাণ " + fmt(pv.openingTotals.qty) + ", মূল্য " + money(pv.openingTotals.value) + "</b></div>" : "") +
         (c.addedMasters ? '<div class="line"><span>নতুন ক্যাটাগরি/ব্র্যান্ড নাম যোগ হবে</span><b>' + fmt(c.addedMasters) + "</b></div>" : "") +
+        (c.codeConflicts ? '<div class="line"><span>পণ্য কোড সংঘর্ষ (পরের ফাঁকা কোড/আগের কোড থাকবে)</span><b>' + fmt(c.codeConflicts) + "</b></div>" : "") +
         "</div>" +
         (statusRows.length
           ? "<h4>সারি (প্রথম " + fmt(Math.min(30, statusRows.length)) + "টি" + (statusRows.length > 30 ? ", মোট " + fmt(statusRows.length) + "টি" : "") + ")</h4>" +
@@ -5545,9 +5263,12 @@
        * v1.0.22: সিঙ্ক-বাছাই বাকি থাকলে বাছাইয়ের পেজ খোলে */
       var pending = S.unsentCount ? S.unsentCount() : 0;
       var choices = S.syncChoiceCount ? S.syncChoiceCount() : 0;
-      el.style.cursor = (pending > 0 || choices > 0) ? "pointer" : "";
-      el.title = pending > 0 ? "কোন এন্ট্রি যায়নি দেখুন" : (choices > 0 ? "সিঙ্ক বাছাই করুন" : "");
-      el.onclick = pending > 0 ? function () { go("unsent", {}); } : (choices > 0 ? function () { go("syncChoices", {}); } : null);
+      /* v1.0.34: শুধু আটকানো এন্ট্রি থাকলেও চাপে রিপোর্ট খোলে */
+      var blockedN = 0;
+      try { blockedN = S.ownerBlockedCount ? S.ownerBlockedCount() : 0; } catch (e) {}
+      el.style.cursor = (pending > 0 || choices > 0 || blockedN > 0) ? "pointer" : "";
+      el.title = pending > 0 ? "কোন এন্ট্রি যায়নি দেখুন" : (blockedN > 0 ? "আটকানো এন্ট্রির সিদ্ধান্ত দিন" : (choices > 0 ? "সিঙ্ক বাছাই করুন" : ""));
+      el.onclick = pending > 0 ? function () { go("unsent", {}); } : (blockedN > 0 ? function () { go("unsent", {}); } : (choices > 0 ? function () { go("syncChoices", {}); } : null));
     });
     var conflictToasted = false;
     S.onChange(function (DD, ev, detail) {
@@ -5606,6 +5327,7 @@
     S.onGate(onGate);
     S.onChange(function (D2, ev) { if (ev === "versionBlocked") gateVersionBlocked(); });
     S.onChange(function (D2, ev) { if (ev === "versionUnblocked" && App.ready) { hideGate(); startApp(); } });
+    S.onChange(function (D2, ev) { if (ev === "member" || ev === "members") maybeAccessNotice(); });
     if (N.onBackButton) N.onBackButton(handleBack);
     if (root.matchMedia) {
       try { root.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme); } catch (e) {}
@@ -5650,7 +5372,6 @@
     go: go, back: back, rerender: rerender, screen: screen,
     mediumOptions: mediumOptions, branchOptions: branchOptions, branchFieldHTML: branchFieldHTML, branchVal: branchVal, headOptions: headOptions,
     invoiceDetail: invoiceDetail, paymentDialog: paymentDialog, returnDialog: returnDialog,
-    startBillScan: startBillScan, startPacketScan: startPacketScan, openBillScanConfirm: openBillScanConfirm, buildScanState: buildScanState,
     invoiceListHTML: invoiceListHTML, bindInvList: bindInvList,
     pdfDownload: pdfDownload, pdfShare: pdfShare, printHTML: printHTML,
     reportActions: reportActions, bindReportActions: bindReportActions,
@@ -5661,7 +5382,8 @@
     startContinuousScan: startContinuousScan, scanFeedback: scanFeedback, voiceListen: voiceListen, voiceStop: voiceStop,
     partyPickerHTML: partyPickerHTML, bindPartyPicker: bindPartyPicker,
     bindSuggest: bindSuggest, bindProductSuggest: bindProductSuggest, hideAllSuggests: hideAllSuggests,
-    scheduleReminders: scheduleReminders, STR: STR, FEATURE_LABELS: FEATURE_LABELS, App: App
+    bindPasswordEyes: bindPasswordEyes, startPasswordEyes: startPasswordEyes,
+    scheduleReminders: scheduleReminders, duesReminderItems: duesReminderItems, STR: STR, FEATURE_LABELS: FEATURE_LABELS, App: App
   };
   try { root.addEventListener("popstate", onPopState); } catch (e) {}
   /* PC ওয়েব: সার্ভিস ওয়ার্কার (অফলাইন শেল + নতুন সংস্করণে ক্যাশ বদল) */
@@ -5670,6 +5392,6 @@
       root.navigator.serviceWorker.register("sw.js").catch(function () {});
     }
   } catch (e) {}
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
-  else init();
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { startPasswordEyes(); init(); });
+  else { startPasswordEyes(); init(); }
 })(typeof self !== "undefined" ? self : this);

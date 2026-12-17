@@ -406,18 +406,186 @@
     ["p", "s"].forEach(function (k) { arr(D, k).forEach(function (o) { (o.items || []).forEach(function (x) { if (x.i) set[x.i] = 1; }); }); });
     return Object.keys(set);
   }
+  /* ================= v1.0.33: পণ্যের নিজস্ব কোড (CH0001, CH0002, …) =================
+   * মডেল (মালিকের অনুমোদন 2026-12-16):
+   * - কোড পণ্য-রেকর্ডেই থাকে (p.code) — বারকোড/EAN থেকে সম্পূর্ণ আলাদা।
+   * - পুরনো পণ্যে প্রথমবার ক্রম অনুযায়ী বসে। ক্রম নির্ণেয় (deterministic):
+   *   createdAt (থাকলে) → id → নাম; সব ডিভাইসে একই ডাটায় একই ক্রম,
+   *   তাই দুই ডিভাইস আলাদা করে বসালেও একই কোড বসে। পুরনো পণ্যে
+   *   createdAt নেই, id-র শুরুতে তৈরির সময় (base36) থাকে বলে id-ক্রম
+   *   মোটামুটি তৈরির ক্রমই।
+   * - নতুন পণ্য: পরের ফাঁকা নম্বর (high-water settings.productCodeNext)।
+   *   মুছে ফেলা পণ্যের কোড আর কখনো ব্যবহৃত হয় না — মোছার সময় নম্বর
+   *   settings.deletedProductCodes-এ জমা থাকে, counter-ও পেছায় না।
+   * - দুই ডিভাইসে একই কোড দুই পণ্যে বসলে (অফলাইনে তৈরি): মিলের পর
+   *   আগের তৈরি পণ্য কোড রাখে, পরেরটা পরের ফাঁকা কোড পায় এবং তা
+   *   ইতিহাসে লেখা হয় (store.ensureProductCodes) — প্রতিষ্ঠিত কোড
+   *   নীরবে বদলায় না, বদলালে সবসময় রিপোর্টসহ।
+   * - ensureProductCodes idempotent: আবার চালালে কিছুই বদলায় না। */
+  function productCodeNum(code) {
+    var m = /^CH(\d+)$/i.exec(String(code == null ? "" : code).trim());
+    return m ? parseInt(m[1], 10) : 0;
+  }
+  function formatProductCode(n) { return "CH" + String(Math.max(0, Math.floor(num(n)))).padStart(4, "0"); }
+  function productCodeOf(p) { var n = productCodeNum(p && p.code); return n > 0 ? formatProductCode(n) : ""; }
+  /* নির্ণেয় ক্রম: createdAt → id → নাম (কোডপয়েন্ট তুলনা, locale নয় —
+   * locale ডিভাইসভেদে বদলাতে পারে, কোডপয়েন্ট বদলায় না) */
+  function productOrderCmp(a, b) {
+    var ca = String((a && a.createdAt) || ""), cb = String((b && b.createdAt) || "");
+    if (ca !== cb) return ca < cb ? -1 : 1;
+    var ia = String((a && a.id) || ""), ib = String((b && b.id) || "");
+    if (ia !== ib) return ia < ib ? -1 : 1;
+    var na = String((a && a.n) || ""), nb = String((b && b.n) || "");
+    return na < nb ? -1 : na > nb ? 1 : 0;
+  }
+  function deletedCodeSet(D) {
+    var set = {}, raw = settingsOf(D).deletedProductCodes;
+    (Array.isArray(raw) ? raw : []).forEach(function (x) { var n = productCodeNum(x) || Math.floor(num(x)); if (n > 0) set[n] = 1; });
+    return set;
+  }
+  /* সব পণ্যে কোড নিশ্চিত করা + ডুপ্লিকেট মেটানো। D বদলায় (রেকর্ড +
+   * settings counter)। ফেরত: {changed:[{id,n,from,to,reason}],
+   * conflicts:[{id,n,from,to,keptBy}], next} — changed-এর রেকর্ড
+   * কলার সিঙ্ক করবে; conflicts ইতিহাসে যাবে। */
+  function ensureProductCodes(D) {
+    if (!D || typeof D !== "object") return { changed: [], conflicts: [], next: 1 };
+    if (!Array.isArray(D.k)) D.k = [];
+    if (!D.settings || typeof D.settings !== "object") D.settings = {};
+    var changed = [], conflicts = [];
+    var prods = D.k.filter(function (p) { return p && typeof p === "object"; });
+    var deleted = deletedCodeSet(D);
+    var used = {}, maxUsed = 0;
+    prods.forEach(function (p) {
+      var n = productCodeNum(p.code);
+      if (n > 0) { (used[n] = used[n] || []).push(p); if (n > maxUsed) maxUsed = n; }
+    });
+    var counter = Math.floor(num(D.settings.productCodeNext)) || 0;
+    /* পরের নম্বর: counter, ব্যবহৃত সর্বোচ্চ, মোছা সর্বোচ্চ — সবের উপরে।
+     * তবে একদম প্রথমবার (কোনো কোড/counter/মোছা নেই) ১ থেকে শুরু। */
+    var maxDeleted = Object.keys(deleted).reduce(function (a, k) { return Math.max(a, +k); }, 0);
+    var next = Math.max(counter, maxUsed + 1, maxDeleted + 1, 1);
+    function takeNext() {
+      while (used[next] || deleted[next]) next++;
+      var n = next; next++;
+      used[n] = [1];
+      return n;
+    }
+    /* ডুপ্লিকেট: আগের তৈরি পণ্য রাখে, বাকিরা পরের ফাঁকা কোড পায় */
+    Object.keys(used).forEach(function (k) {
+      var list = used[k];
+      if (!Array.isArray(list) || list.length < 2) return;
+      var sorted = list.slice().sort(productOrderCmp);
+      sorted.slice(1).forEach(function (p) {
+        var from = formatProductCode(+k), to = formatProductCode(takeNext());
+        p.code = to;
+        var entry = { id: p.id, n: p.n, from: from, to: to, reason: "duplicate", keptBy: sorted[0].n };
+        changed.push(entry); conflicts.push(entry);
+      });
+      used[k] = [sorted[0]];
+    });
+    /* কোড-ছাড়া/ভুল-কোড পণ্য: নির্ণেয় ক্রমে পরের ফাঁকা নম্বর।
+     * প্রথমবারের বসানোতে (counter ছিল না, কোনো কোডই ছিল না) এটাই
+     * CH0001 থেকে ক্রমিক বসায়। */
+    var missing = prods.filter(function (p) { return !(productCodeNum(p.code) > 0); }).sort(productOrderCmp);
+    missing.forEach(function (p) {
+      var from = p.code ? String(p.code) : "";
+      p.code = formatProductCode(takeNext());
+      changed.push({ id: p.id, n: p.n, from: from, to: p.code, reason: from ? "invalid" : "assigned" });
+    });
+    /* বানান স্বাভাবিক করা (ch7 → CH0007) — নম্বর একই, বদল বলে গোনা হয় */
+    prods.forEach(function (p) {
+      var canon = productCodeOf(p);
+      if (canon && p.code !== canon) {
+        changed.push({ id: p.id, n: p.n, from: String(p.code), to: canon, reason: "normalized" });
+        p.code = canon;
+      }
+    });
+    if (D.settings.productCodeNext !== next) D.settings.productCodeNext = next;
+    return { changed: changed, conflicts: conflicts, next: next };
+  }
+  /* নতুন একটা পণ্যের জন্য পরের কোড (রেকর্ডে বসিয়ে counter এগিয়ে দেয়)।
+   * আগে ensure চালিয়ে নেওয়া হয় যাতে ডুপ্লিকেট/ফাঁক না থাকে। */
+  function assignNextProductCode(D, rec) {
+    var res = ensureProductCodes(D);
+    if (rec && productCodeNum(rec.code) > 0) return { code: productCodeOf(rec), ensure: res };
+    var n = res.next;
+    var deleted = deletedCodeSet(D), used = {};
+    arr(D, "k").forEach(function (p) { var c = productCodeNum(p.code); if (c > 0) used[c] = 1; });
+    while (used[n] || deleted[n]) n++;
+    if (rec) rec.code = formatProductCode(n);
+    if (D.settings) D.settings.productCodeNext = n + 1;
+    return { code: formatProductCode(n), ensure: res };
+  }
+  /* পণ্য মোছার সময়: কোড চিরতরে অবসর (আর ব্যবহৃত হবে না) */
+  function retireProductCode(D, code) {
+    var n = productCodeNum(code);
+    if (!n || !D) return false;
+    if (!D.settings || typeof D.settings !== "object") D.settings = {};
+    var list = Array.isArray(D.settings.deletedProductCodes) ? D.settings.deletedProductCodes.slice() : [];
+    if (list.indexOf(n) < 0) list.push(n);
+    list.sort(function (a, b) { return a - b; });
+    D.settings.deletedProductCodes = list;
+    if (!(Math.floor(num(D.settings.productCodeNext)) > n)) D.settings.productCodeNext = n + 1;
+    return true;
+  }
+  /* কোড দিয়ে খোঁজা মিল কিনা: "CH0007"/"ch7"/"007"/"7" সবই CH0007-এ
+   * মেলে। শুধু-অঙ্কের খোঁজে নম্বর হুবহু মিলতে হবে (7 → CH0007,
+   * CH0017 নয় — নাহলে প্রতিটা অঙ্কে অনেক পণ্য আসত)। */
+  function productCodeMatch(code, q) {
+    var n = productCodeNum(code);
+    if (!n) return 0;
+    var raw = String(q == null ? "" : q).trim().toLowerCase().replace(/\s+/g, "");
+    if (!raw) return 0;
+    var canon = formatProductCode(n).toLowerCase();
+    if (raw === canon) return 100;
+    var m = /^ch(\d+)$/.exec(raw);
+    if (m) return parseInt(m[1], 10) === n ? 98 : 0;
+    if (/^\d+$/.test(raw)) return parseInt(raw, 10) === n ? 96 : 0;
+    if (canon.indexOf(raw) === 0) return 90;
+    return 0;
+  }
+  function findProductByCode(D, q) {
+    var best = null, bestScore = 0;
+    arr(D, "k").forEach(function (p) {
+      var sc = productCodeMatch(p.code, q);
+      if (sc > bestScore) { bestScore = sc; best = p; }
+    });
+    return best;
+  }
+
   /* v1.0.12: পণ্য খোঁজা — সব পণ্য (তালিকার নতুন/কখনো ক্রয়-না-হওয়া পণ্যসহ)।
    * শব্দ ধরে ধরে মিল: "wanpy pouch" লিখলে নামে দুটি শব্দই থাকা পণ্য আগে আসে;
    * বারকোডের অঙ্ক দিয়েও খোঁজা যায়। ফলাফলে স্টক + গড় ক্রয় দাম + বিক্রয় দাম। */
+  /* v1.0.33: খোঁজের ক্যাশ — একই ডাটা-ভার্সনে (opts.cacheKey, store-এর
+   * dataVersion) একই খোঁজ আবার হিসাব হয় না। cacheKey না দিলে আগের
+   * মতোই প্রতিবার হিসাব (টেস্ট/difftest-এ ক্যাশের প্রভাব নেই)। */
+  var searchCache = typeof WeakMap !== "undefined" ? new WeakMap() : null;
   function searchProducts(D, q, opts) {
     opts = opts || {};
     var limit = opts.limit || 12;
+    var cacheKey = null;
+    if (searchCache && D && typeof D === "object" && opts.cacheKey != null) {
+      cacheKey = opts.cacheKey + "|" + (opts.branchId || "") + "|" + limit + "|" +
+        (opts.includeArchived ? 1 : 0) + "|" + String(q || "");
+      var hitMap = searchCache.get(D);
+      if (hitMap && hitMap.key === opts.cacheKey && hitMap.map[cacheKey]) return hitMap.map[cacheKey].slice();
+    }
+    var result = searchProductsInner(D, q, opts, limit);
+    if (cacheKey) {
+      var m2 = searchCache.get(D);
+      if (!m2 || m2.key !== opts.cacheKey) { m2 = { key: opts.cacheKey, map: {} }; searchCache.set(D, m2); }
+      if (Object.keys(m2.map).length > 200) m2.map = {};
+      m2.map[cacheKey] = result;
+    }
+    return result.slice();
+  }
+  function searchProductsInner(D, q, opts, limit) {
     var names = prodNames(D);
     var qk = nk(q || "");
     /* nk স্পেস মুছে দেয় — শব্দগুলো কাঁচা query থেকে নিয়ে প্রতিটা nk করা হয় */
     var tokens = String(q || "").toLowerCase().split(/\s+/).map(function (t) { return nk(t); }).filter(Boolean);
     var qDigits = String(q || "").replace(/\D/g, "");
-    var m = calc(D, { branchId: opts.branchId || null });
+    var m = calc(D, { branchId: opts.branchId || null, cacheKey: opts.cacheKey });
     var byNk = {};
     arr(D, "k").forEach(function (x) { if (x.n) byNk[nk(x.n)] = x; });
     var scored = [];
@@ -438,10 +606,16 @@
         if (bcDigits && bcDigits === qDigits) score = Math.max(score, 95);
         else if (bcDigits && bcDigits.indexOf(qDigits) >= 0) score = Math.max(score, 60);
       }
+      /* v1.0.33: নিজস্ব কোড (CH0007) দিয়েও খোঁজা যায় — পুরো/আংশিক,
+       * শুধু অঙ্ক দিলেও ("7"/"007")। হুবহু কোড নামের মিলের উপরে। */
+      if (pr && pr.code) {
+        var codeScore = productCodeMatch(pr.code, q);
+        if (codeScore) score = Math.max(score, codeScore);
+      }
       if (score < 0) return;
       var e = calcEntry(m, n);
       scored.push({
-        n: n, product: pr, score: score,
+        n: n, product: pr, code: pr ? productCodeOf(pr) : "", score: score,
         left: e ? e.left : 0, avg: e ? e.avg : 0,
         sp: pr ? num(pr.sp) : 0, unit: pr ? (pr.unit || "") : "",
         purchased: !!(e && e.bq > 0)
@@ -752,7 +926,26 @@
     if (anyGot) return "partial";
     return tr.status || "in-transit";
   }
+  /* v1.0.33: calc ক্যাশ — opts.cacheKey (ডাটা-ভার্সন) থাকলে একই
+   * ভার্সনে একই scope-এর হিসাব আবার হয় না (সাজেশনে প্রতি অক্ষরে
+   * পুরো calc চলত)। cacheKey ছাড়া আগের মতোই সরাসরি হিসাব —
+   * টাকার difftest-এ ক্যাশের কোনো প্রভাব নেই। */
+  var calcCache = typeof WeakMap !== "undefined" ? new WeakMap() : null;
   function calc(D, opts) {
+    opts = opts || {};
+    if (calcCache && D && typeof D === "object" && opts.cacheKey != null) {
+      var scope = (opts.from || "") + "|" + (opts.to || "") + "|" +
+        (Array.isArray(opts.branchId) ? opts.branchId.join(",") : (opts.branchId || ""));
+      var entry = calcCache.get(D);
+      if (entry && entry.key === opts.cacheKey && entry.map[scope]) return entry.map[scope];
+      var fresh = calcInner(D, opts);
+      if (!entry || entry.key !== opts.cacheKey) { entry = { key: opts.cacheKey, map: {} }; calcCache.set(D, entry); }
+      entry.map[scope] = fresh;
+      return fresh;
+    }
+    return calcInner(D, opts);
+  }
+  function calcInner(D, opts) {
     opts = opts || {};
     var from = opts.from || "", to = opts.to || "", branchId = opts.branchId || null;
     var m = {};
@@ -854,8 +1047,8 @@
     Object.keys(m).forEach(function (n) { if (!found && nk(n) === key) found = m[n]; });
     return found;
   }
-  function stockOf(D, product, branchId) {
-    var m = calc(D, branchId ? { branchId: branchId } : {});
+  function stockOf(D, product, branchId, cacheKey) {
+    var m = calc(D, { branchId: branchId || null, cacheKey: cacheKey });
     var e = calcEntry(m, product);
     return e ? e.left : 0;
   }
@@ -2583,7 +2776,7 @@
     if (k === "r") return { "তারিখ": o.d, "শাখা": branchName(D, branchOf(o)), "পণ্য": (o.items || []).map(function (x) { return x.i + "×" + N(x.q); }).join("; "), "কারণ": o.note || "" };
     if (k === "a") return { "তারিখ": o.d, "পণ্য": o.i, "পরিমাণ": N(o.q), "ধরন": o.open ? "প্রাথমিক স্টক" : "সমন্বয়", "বিবরণ": o.n || "", "শাখা": branchName(D, branchOf(o)) };
     if (k === "f") return { "খাত": o.c, "টাকা": N(o.a), "প্রতি মাসের": String(o.day), "মাধ্যম": o.m, "বিবরণ": o.n || "", "অটো": o.auto ? "হ্যাঁ" : "না", "শাখা": o.branchId ? branchName(D, o.branchId) : "সাধারণ" };
-    if (k === "k") return { "নাম": o.n, "ক্যাটাগরি": o.category || "", "ব্র্যান্ড": o.brand || "", "একক": o.unit || "", "বিক্রয় মূল্য": N(o.sp || 0), "ক্রয় মূল্য": N(o.cp || 0), "কম স্টকের সীমা": N(o.min || 0) };
+    if (k === "k") return { "নাম": o.n, "পণ্য কোড": productCodeOf(o) || "",  "ক্যাটাগরি": o.category || "", "ব্র্যান্ড": o.brand || "", "একক": o.unit || "", "বিক্রয় মূল্য": N(o.sp || 0), "ক্রয় মূল্য": N(o.cp || 0), "কম স্টকের সীমা": N(o.min || 0) };
     if (k === "n") return { "তারিখ": o.d, "ধরন": TYN[o.ty], "টাকা": N(o.a), "সুদ/অতিরিক্ত": N(o.int || 0), "মাধ্যম": o.m, "বিবরণ": o.n || "", "শাখা": branchName(D, branchOf(o)) };
     if (k === "u") return { "নাম": o.n, "মোবাইল": o.ph || "", "ঠিকানা": o.ad || "" };
     if (k === "x") return { "নাম": o.n, "কেনার তারিখ": o.d, "দাম": N(o.cost), "আয়ুষ্কাল (বছর)": String(o.life), "অবশিষ্ট মূল্য": N(o.salv || 0), "অবস্থা": o.st === "on" ? "চালু" : o.st === "sold" ? "বিক্রি" : "বাতিল", "শাখা": branchName(D, branchOf(o)) };
@@ -2727,6 +2920,10 @@
     return hits.slice(0, opts.limit || 40);
   }
   function findProductByBarcode(D, code) {
+    /* v1.0.35: স্ক্যান/হাতে-লেখায় CH কোডও ধরে — শুধু CH-সহ কোড
+     * (শুধু অঙ্ক নিলে বারকোডের ক্রমিকের সাথে গুলিয়ে যেত)। */
+    var rawCh = String(code == null ? "" : code).trim();
+    if (/^ch\d+$/i.test(rawCh)) return findProductByCode(D, rawCh);
     var c = normBarcode(code); if (!c) return null;
     var exact = arr(D, "k").find(function (p) { return p.barcode && normBarcode(p.barcode) === c; });
     if (exact) return exact;
@@ -3025,6 +3222,23 @@
     var t2 = buildTx("in", tr.toMedium, tr.amount, tr.d, "o", "", "শাখা ট্রান্সফার ← " + branchName(D, tr.fromBranch) + (tr.note ? ": " + tr.note : ""), { branchId: tr.toBranch, tr: tr.id });
     if (t1) txs.push(t1); if (t2) txs.push(t2);
     return txs;
+  }
+  /* v1.0.34: ট্রান্সফারের টাকার মূল্য — পণ্যের গড় ক্রয়মূল্যে (স্টক
+   * মূল্যায়নের একই মডেল: calc-এর avg)। লাইন ধরে দর/মোট + সর্বমোট।
+   * টাকা ট্রান্সফারে amount-ই মূল্য। হিসাবের সূত্র বদলায় না। */
+  function transferValue(D, tr) {
+    if (!tr) return { lines: [], itemCount: 0, totalQty: 0, total: 0 };
+    if (tr.kind === "money") return { lines: [], itemCount: 0, totalQty: 0, total: round2(num(tr.amount)) };
+    var m = calc(D);
+    var lines = (tr.items || []).map(function (x) {
+      var e = calcEntry(m, x.i);
+      var rate = e ? e.avg : 0;
+      return { i: x.i, q: num(x.q), rate: rate, amount: round2(num(x.q) * rate),
+        received: transferReceivedQty(tr, x.i), remaining: transferRemaining(tr, x.i) };
+    });
+    return { lines: lines, itemCount: lines.length,
+      totalQty: lines.reduce(function (a, l) { return a + l.q; }, 0),
+      total: round2(lines.reduce(function (a, l) { return a + l.amount; }, 0)) };
   }
   function transferSummary(D, from, to) {
     var list = arr(D, "transfers").filter(function (t) { return inRange(t.d, from, to); });
@@ -3951,7 +4165,10 @@
     ["cp", ["ক্রয় মূল্য", "ক্রয় মূল্য", "cost", "cp", "purchase price", "buy price"]],
     ["opening", ["প্রাথমিক স্টক", "opening", "opening stock", "stock"]],
     ["min", ["কম স্টকের সীমা", "min", "low stock", "সীমা"]],
-    ["barcode", ["বারকোড", "barcode", "code"]]
+    ["barcode", ["বারকোড", "barcode", "code"]],
+    /* v1.0.33: নিজস্ব কোডের কলাম ("code" শিরোনাম পুরনো ফাইলে বারকোডই
+     * বোঝায় — পেছনের সামঞ্জস্যের জন্য ওটা বারকোডেই থাকে) */
+    ["code", ["পণ্য কোড", "কোড", "product code", "ch code", "chcode"]]
   ];
   function importHeaderMap(row) {
     if (!Array.isArray(row)) return null;
@@ -3991,7 +4208,8 @@
         n: n, unit: nm(o.unit || o["একক"] || ""), sp: num(o.sp != null ? o.sp : o.price), min: num(o.min),
         category: nm(o.category || o["ক্যাটাগরি"] || ""), brand: nm(o.brand || o["ব্র্যান্ড"] || ""),
         cp: num(o.cp != null ? o.cp : o["ক্রয় মূল্য"]), opening: num(o.opening != null ? o.opening : o["প্রাথমিক স্টক"]),
-        barcode: nm(o.barcode || o["বারকোড"] || ""), expiryDate: o.expiryDate || "", altUnit: nm(o.altUnit || ""), conversion: num(o.conversion)
+        barcode: nm(o.barcode || o["বারকোড"] || ""), code: nm(o.code || o["পণ্য কোড"] || ""),
+        expiryDate: o.expiryDate || "", altUnit: nm(o.altUnit || ""), conversion: num(o.conversion)
       });
     });
     return { products: out, errors: errors };
@@ -4015,6 +4233,42 @@
     var usedBc = {};
     arr(D, "k").forEach(function (p) { if (p.barcode) usedBc[normBarcode(p.barcode)] = 1; });
     var serial = barcodeSerialNext(D);
+    /* v1.0.33: পণ্য কোড — আগে বিদ্যমান পণ্যের কোড নিশ্চিত (ডুপ্লিকেট
+     * মেটানোসহ), তারপর আমদানির কোড: ফাঁকা থাকলে ফাইলের কোডই বসে,
+     * অন্য পণ্যে থাকলে পরের ফাঁকা কোড + রিপোর্ট (errors-এ)। কোড-কলাম
+     * ছাড়া পুরনো ফাইলে নিজে থেকে পরের কোড বসে। */
+    var codeEnsure = ensureProductCodes(D);
+    var codeReport = { assigned: [], conflicts: codeEnsure.conflicts.slice() };
+    var usedCodes = {}, deletedCodes = deletedCodeSet(D);
+    arr(D, "k").forEach(function (p) { var cn = productCodeNum(p.code); if (cn > 0) usedCodes[cn] = p; });
+    var codeNext = codeEnsure.next;
+    function takeCodeNum() {
+      while (usedCodes[codeNext] || deletedCodes[codeNext]) codeNext++;
+      return codeNext++;
+    }
+    function resolveImportCode(p, selfRec) {
+      var want = productCodeNum(p.code);
+      if (want > 0) {
+        var owner = usedCodes[want];
+        if (!owner || owner === selfRec) {
+          if (selfRec) usedCodes[want] = selfRec;
+          if (codeNext <= want) codeNext = want + 1;
+          return formatProductCode(want);
+        }
+        var got = formatProductCode(takeCodeNum());
+        if (selfRec) usedCodes[productCodeNum(got)] = selfRec;
+        var msg = "«" + p.n + "»: পণ্য কোড " + formatProductCode(want) + " আগেই «" + owner.n + "» পণ্যে আছে — এই পণ্যে " + got + " বসানো হয়েছে।";
+        parsed.errors.push(msg);
+        codeReport.conflicts.push({ n: p.n, from: formatProductCode(want), to: got, keptBy: owner.n });
+        return got;
+      }
+      if (p.code) {
+        parsed.errors.push("«" + p.n + "»: পণ্য কোড «" + p.code + "» ঠিক নয় (CH0001 ধরনের হতে হবে) — নিজে থেকে কোড বসানো হয়েছে।");
+      }
+      var auto = formatProductCode(takeCodeNum());
+      if (selfRec) usedCodes[productCodeNum(auto)] = selfRec;
+      return auto;
+    }
     function nextAutoCode() {
       for (var guard = 0; guard < 100000; guard++) {
         var base = "894" + String(serial).padStart(9, "0");
@@ -4065,6 +4319,17 @@
             parsed.errors.push("«" + p.n + "»: বারকোড " + upd.barcode + " আগেই «" + barcodeOwner(D, upd.barcode, ex.id).n + "» পণ্যে আছে — বারকোড বদলানো হয়নি।");
             delete upd.barcode;
           }
+          /* v1.0.33: প্রতিষ্ঠিত কোড বদলায় না — ফাইলে অন্য কোড থাকলে
+           * রিপোর্টসহ আগেরটাই থাকে; পণ্যের কোড না থাকলে ফাইলেরটা/
+           * পরের ফাঁকাটা বসে। */
+          var fileCode = upd.code; delete upd.code;
+          if (!(productCodeNum(ex.code) > 0)) {
+            ex.code = resolveImportCode({ n: ex.n, code: fileCode }, ex);
+            codeReport.assigned.push({ n: ex.n, code: ex.code });
+          } else if (fileCode && productCodeNum(fileCode) !== productCodeNum(ex.code)) {
+            parsed.errors.push("«" + ex.n + "»: ফাইলের পণ্য কোড " + fileCode + " বসানো হয়নি — আগের কোড " + productCodeOf(ex) + "-ই থাকল (কোড বদলানো যায় না)।");
+            codeReport.conflicts.push({ n: ex.n, from: fileCode, to: productCodeOf(ex), keptBy: ex.n });
+          }
           Object.assign(ex, upd, { n: ex.n });
           ex._openingQty = oq;
           applyOpening(ex); delete ex._openingQty;
@@ -4080,12 +4345,16 @@
           skipped.push(p); return;
         }
         else usedBc[normBarcode(rec.barcode)] = 1;
+        rec.code = resolveImportCode(rec, rec);
+        if (!rec.createdAt) rec.createdAt = new Date().toISOString();
+        codeReport.assigned.push({ n: rec.n, code: rec.code });
         D.k.push(rec); added.push(rec);
         rec._openingQty = oq2;
         applyOpening(rec); delete rec._openingQty;
       }
     });
     if (D.settings) D.settings.barcodeSerialNext = Math.max(Math.floor(num(D.settings.barcodeSerialNext)) || 0, serial);
+    if (D.settings) D.settings.productCodeNext = Math.max(Math.floor(num(D.settings.productCodeNext)) || 0, codeNext);
     /* v1.0.29 (গ১): যোগ/হালনাগাদ হওয়া পণ্যের নতুন category/brand নামের
      * রেজিস্ট্রি রেকর্ড D-তে বসে; addedMasters [{kind, record}] কলার
      * সিঙ্ক করবে (store.importProductsStore নিজেই put করে; সরাসরি
@@ -4109,6 +4378,7 @@
     var openVal = round2(openings.reduce(function (a, x) { return a + x.value; }, 0));
     return {
       added: added, updated: updated, skipped: skipped, errors: parsed.errors,
+      codeReport: codeReport, codeEnsureChanged: codeEnsure.changed,
       openings: openings, openingBranchId: branchId, addedMasters: addedMasters,
       openingTotals: { count: openings.length, qty: round2(openQty), value: openVal }
     };
@@ -4126,7 +4396,8 @@
     res.counts = {
       added: res.added.length, updated: res.updated.length,
       skipped: res.skipped.length, errors: res.errors.length,
-      openings: res.openings.length, addedMasters: (res.addedMasters || []).length
+      openings: res.openings.length, addedMasters: (res.addedMasters || []).length,
+      codeConflicts: res.codeReport ? res.codeReport.conflicts.length : 0
     };
     return res;
   }
@@ -4458,6 +4729,9 @@
       if (p.category === undefined) p.category = "";
       if (p.brand === undefined) p.brand = "";
       if (p.cp === undefined) p.cp = 0;
+      /* v1.0.33: নিজস্ব কোড (CH0001…) — বসানোর কাজ store-এর
+       * ensureProductCodes-এ (সিঙ্ক/ইতিহাসসহ); এখানে শুধু ঘরটা থাকে */
+      if (p.code === undefined) p.code = "";
     });
     /* ইনভয়েজের ঐচ্ছিক ফিল্ড (engine ||0 দিয়ে পড়ে; এখানে শুধু dueDate ফাঁকা রাখা হয় না) */
     /* ইতিহাস: l থেকে history তৈরি (আগে থেকে থাকলে id মিলিয়ে মেশানো) */
@@ -4519,6 +4793,19 @@
     ["p", "s", "sr", "pr", "q", "ch", "po", "tr", "sc"].forEach(function (k) {
       D.c[k] = Math.max(D.c[k] || 0, (b.c && b.c[k]) || 0);
     });
+    /* v1.0.33: কোড counter/মোছা-তালিকা কখনো পেছায় না (পুরনো ব্যাকআপ
+     * ফেরত আনলেও মোছা কোড আবার ব্যবহৃত হবে না) */
+    if (b.settings && D.settings) {
+      var curNext = Math.floor(num(D.settings.productCodeNext)) || 0;
+      var bkNext = Math.floor(num(b.settings.productCodeNext)) || 0;
+      if (Math.max(curNext, bkNext) > 0) D.settings.productCodeNext = Math.max(curNext, bkNext);
+      var delSet = {};
+      [D.settings.deletedProductCodes, b.settings.deletedProductCodes].forEach(function (list) {
+        (Array.isArray(list) ? list : []).forEach(function (x) { var dn2 = productCodeNum(x) || Math.floor(num(x)); if (dn2 > 0) delSet[dn2] = 1; });
+      });
+      var delList = Object.keys(delSet).map(Number).sort(function (a, b2) { return a - b2; });
+      if (delList.length) D.settings.deletedProductCodes = delList;
+    }
     migrateData(D);
     return { added: added, replaced: replaced, skipped: skipped };
   }
@@ -4883,6 +5170,11 @@
     lineDiscountRaw: lineDiscountRaw, makeLineItem: makeLineItem, invoiceDiscount: invoiceDiscount,
     cleanItems: cleanItems, cleanCosts: cleanCosts, invoiceTotals: invoiceTotals,
     prodNames: prodNames, searchProducts: searchProducts, partyNames: partyNames, prod: prod, heads: heads, shopInfo: shopInfo,
+    /* v1.0.33: পণ্যের নিজস্ব কোড */
+    productCodeNum: productCodeNum, formatProductCode: formatProductCode, productCodeOf: productCodeOf,
+    productOrderCmp: productOrderCmp, ensureProductCodes: ensureProductCodes,
+    assignNextProductCode: assignNextProductCode, retireProductCode: retireProductCode,
+    productCodeMatch: productCodeMatch, findProductByCode: findProductByCode,
     /* বকেয়া/ব্যালেন্স */
     rets: rets, retV: retV, retQ: retQ, retCg: retCg, paidOf: paidOf,
     dueOf: dueOf, dueOfInvoice: dueOfInvoice, invoiceKind: invoiceKind,
@@ -4954,7 +5246,7 @@
     chequeSummary: chequeSummary, buildChequeClearTx: buildChequeClearTx,
     stockCountDiff: stockCountDiff, applyStockCount: applyStockCount,
     /* শাখা-পাঠানো */
-    buildTransfer: buildTransfer, transferSummary: transferSummary, executeMoneyTransfer: executeMoneyTransfer,
+    buildTransfer: buildTransfer, transferSummary: transferSummary, transferValue: transferValue, executeMoneyTransfer: executeMoneyTransfer,
     /* v1.0.13: শাখা তুলনা/কর্মী বিক্রয়/পাঠানোর পরামর্শ/মিলিত স্টক/ক্যাশ মেলানো/শাখার দাম */
     branchComparison: branchComparison, employeeSales: employeeSales,
     transferSuggestions: transferSuggestions, combinedStock: combinedStock,
