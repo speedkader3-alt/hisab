@@ -4,7 +4,7 @@
   var H = root.H, S = root.S, N = root.Native || {};
   /* v1.0.19: সংস্করণের একটাই উৎস — সব লেবেল (সেটিংস, PC সাইডবার)
    * এখান থেকে আসে; পুরনো হার্ডকোড লেবেল আর থাকে না। */
-  var APP_VERSION = "1.0.35";
+  var APP_VERSION = "1.0.36";
   if (!H || !S) { document.body.innerHTML = "<p style='padding:20px'>ইঞ্জিন লোড হয়নি। অ্যাপ আবার খুলুন।</p>"; return; }
 
   /* ================= i18n ================= */
@@ -1222,14 +1222,14 @@
   }
   screen("dashboard", "dashboard", function (el) {
     var td = today();
-    var ds = H.daySummary(D(), td, { branchId: branchId() });
+    var ds = H.daySummary(D(), td, { branchId: branchId(), cacheKey: S.dataVersion ? S.dataVersion() : null });
     var bal = H.allBalances(D(), branchId());
     var al = H.alerts(D(), { branchId: branchId(), expiryWithinDays: num(settings().expiryWarnDays) || 30 });
     var canCost = flag("cost") || isOwner();
     var days = [];
     for (var i = 6; i >= 0; i--) {
       var dstr = H.addDays(td, -i);
-      var pl = H.profitLoss(D(), dstr, dstr, { branchId: branchId() });
+      var pl = H.profitLoss(D(), dstr, dstr, { branchId: branchId(), cacheKey: S.dataVersion ? S.dataVersion() : null });
       days.push({ d: dstr, rev: pl.revN, net: pl.net, label: dstr.slice(8) + "/" + dstr.slice(5, 7) });
     }
     var recent = (D().t || []).slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); }).slice(0, 8);
@@ -2745,8 +2745,11 @@
         if (opts.excludeNamesFn) {
           (opts.excludeNamesFn(input) || []).forEach(function (n) { if (n) exclude[H.nk(n)] = 1; });
         }
-        var found = H.searchProducts(D(), q || "", { branchId: sgBranch, limit: 12 + Object.keys(exclude).length, cacheKey: ver })
-          .filter(function (x) { return !exclude[H.nk(x.n)]; }).slice(0, 12);
+        /* v1.0.36: ট্রান্সফারে উৎস শাখায় স্টক-আউট পণ্য সাজেশনে নয়
+         * (মালিকের চাওয়া)। বারকোড/CH কোডে মিললে দেখাবে সতর্কতাসহ,
+         * বাছলে বসবে না — স্টক ঋণাত্মক হবে না। */
+        var found = H.searchProducts(D(), q || "", { branchId: sgBranch, limit: opts.hideStockOut ? 60 : 12 + Object.keys(exclude).length, cacheKey: ver })
+          .filter(function (x) { return !exclude[H.nk(x.n)] && (!opts.hideStockOut || x.left > 0); }).slice(0, 12);
         if (bc && exclude[H.nk(bc.n)]) bc = null;
         if (bc && !found.some(function (x) { return H.nk(x.n) === H.nk(bc.n); })) {
           var e0 = H.calcEntry(H.calc(D(), { branchId: sgBranch, cacheKey: ver }), bc.n);
@@ -2758,10 +2761,17 @@
           if (kind === "p") meta += x.avg > 0 ? " • গড় ক্রয়: " + money(x.avg) : " • এখনো ক্রয় হয়নি";
           else if (kind === "s") { var bp = H.sellPriceFor(D(), x.n, sgBranch); meta += bp > 0 ? " • বিক্রয় দাম: " + money(bp) : ""; }
           var th = feat("productImage") ? sgThumbFor(pr) : { src: "", pendingId: "" };
-          return { label: x.n, code: x.code || (pr ? H.productCodeOf(pr) : ""), meta: meta, badge: stockBadgeHTML(x.left, pr ? pr.min : 0), value: x.n, n: x.n, product: pr, img: th.src, imgPendingId: th.pendingId, imgSlot: feat("productImage") };
+          return { label: x.n, code: x.code || (pr ? H.productCodeOf(pr) : ""), meta: meta, badge: stockBadgeHTML(x.left, pr ? pr.min : 0), value: x.n, n: x.n, product: pr, left: x.left, img: th.src, imgPendingId: th.pendingId, imgSlot: feat("productImage") };
         });
       },
-      onPick: function (it) { if (opts.onPick) opts.onPick(it); }
+      onPick: function (it) {
+        if (opts.hideStockOut && it && !(it.left > 0)) {
+          input.value = "";
+          toast("⚠ এই শাখায় স্টক নেই: " + it.n + " — পাঠানো যাবে না", true);
+          return;
+        }
+        if (opts.onPick) opts.onPick(it);
+      }
     });
   }
 
@@ -3829,7 +3839,18 @@
           return "<tr" + (l.bold ? ' class="total"' : "") + "><td>" + esc(l.l) + '</td><td class="num">' + esc(l.r) + "</td></tr>";
         })));
     }
-    el.innerHTML = '<div class="card">' + html().replace('class="paper"', 'class="paper" style="border:0;padding:0"') + "</div>" + reportActions(t("position"), null, null, null, true);
+    var capHTML = "";
+    if (isOwner()) {
+      var cap = H.ownerCapital(D());
+      capHTML = '<div class="card"><h3>মালিকের মূলধন (শুধু মালিকের জন্য)</h3>' +
+        kv("আমি কোম্পানিকে দিয়েছি (মূলধন)", money(cap.capital)) +
+        (cap.inferred > 0 ? '<p class="small muted">এর মধ্যে ' + money(cap.inferred) + ' এন্ট্রি ছাড়া নগদ ঘাটতি থেকে হিসাব করা।</p>' : "") +
+        kv("মালিকের উত্তোলন", "−" + money(cap.withdrawals)) +
+        kv(cap.result >= 0 ? "সঞ্চিত লাভ (আলাদা খাতা)" : "সঞ্চিত লস (আলাদা খাতা)", money(cap.result), cap.result >= 0 ? "ok" : "bad") +
+        kv("আজ মিটালে প্রাপ্য (আনুমানিক)", money(cap.due)) +
+        '<p class="small muted">মোট খরচ/চার্জ ' + money(cap.charges) + ' (খরচ ' + money(cap.expenses) + ' + বিক্রির খরচ ' + money(cap.saleCosts) + ' + অবচয় ' + money(cap.depreciation) + '), বিক্রির লাভে পূরণ ' + money(cap.covered) + '। খরচ মূলধনের সঙ্গে আবার যোগ হয় না। স্টক বইমূল্যে ধরা।</p></div>';
+    }
+    el.innerHTML = capHTML + '<div class="card">' + html().replace('class="paper"', 'class="paper" style="border:0;padding:0"') + "</div>" + reportActions(t("position"), null, null, null, true);
     bindReportActions(el, t("position"), function () { return lines; }, html, "business-position.pdf",
       function () { return linesXlsx(t("position"), lines, "business-position.xlsx"); });
   });

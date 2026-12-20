@@ -1145,7 +1145,7 @@
       $("#eList", el).innerHTML = list.length ? list.map(function (e) {
         var locked = !!e.fn;
         var brBadge = "";
-        if (H.hasBranches(D()) && expScope() == null) brBadge = ' <span class="badge">' + esc(e.fx && !e.branchId ? "সাধারণ" : H.branchName(D(), H.branchOf(e))) + "</span>";
+        if (H.hasBranches(D()) && expScope() == null) brBadge = ' <span class="badge">' + esc(H.isCommonExpense(e) || (e.fx && !e.branchId) ? "সাধারণ" : H.branchName(D(), H.branchOf(e))) + "</span>";
         return '<div class="list-item"><div class="grow"><div class="t1">' + esc(e.c) + " — " + money(e.a) + '</div><div class="t2">' + esc(e.d) + " • " + esc(e.n || "") +
           (e.fx ? ' <span class="badge">স্থায়ী</span>' : "") + brBadge + (locked ? ' <span class="badge warn">সুদ</span>' : "") + "</div></div>" +
           (canW && !locked && (flag("edit") || isOwner()) ? '<button type="button" class="btn ghost sm" data-eedit="' + e.id + '">' + t("edit") + "</button>" : "") +

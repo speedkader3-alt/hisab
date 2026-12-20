@@ -23,7 +23,7 @@
   var H = root.H || (typeof require !== "undefined" ? require("./engine.js") : null);
   if (!H) throw new Error("engine.js আগে লোড করুন (H পাওয়া যায়নি)");
   /* v1.0.24: সংস্করণ-গেটের জন্য নিজের সংস্করণ (gradle versionCode-এর সঙ্গে মিলিয়ে) */
-  var APP_VC = 36, APP_VN = "1.0.35";
+  var APP_VC = 37, APP_VN = "1.0.36";
 
   /* ---------------- storage (localStorage বা মেমরি fallback) ---------------- */
   var memStore = {};
@@ -56,7 +56,7 @@
   /* v1.0.16 (#2): ছবি মূল ডাটা থেকে আলাদা কী-তে থাকে — ছবির জায়গা ভরলেও
    * বিল/এন্ট্রির সেভ আটকায় না। মূল ডাটায় ছবির বদলে "ph:<id>" রেফারেন্স;
    * ক্লাউডে আগের মতোই পুরো ছবিসহ রেকর্ড যায় (cput মেমরির রেকর্ড পাঠায়)। */
-  var PHOTOS = {};
+  var PHOTOS = {}; var LAST_PHOTOS_JSON = null;
   function photoKey() { return KEY + "-photos"; }
   function collectPhotos() {
     var map = {};
@@ -248,7 +248,11 @@
    * নাহলে আগের localStorage পথ (sync ফল ফেরত)। */
   function persistPhotos() {
     if (!IDB_MIGRATED) {
-      var ok = sset(photoKey(), JSON.stringify(PHOTOS));
+      /* v1.0.36: ছবি না বদলালে আবার লেখা নয় (আটকানো কমাতে) */
+      var pj = JSON.stringify(PHOTOS);
+      if (pj === LAST_PHOTOS_JSON) { PHOTO_SAVE_OK = true; return true; }
+      var ok = sset(photoKey(), pj);
+      if (ok) LAST_PHOTOS_JSON = pj;
       PHOTO_SAVE_OK = ok;
       return ok;
     }

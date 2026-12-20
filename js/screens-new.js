@@ -147,6 +147,7 @@
       if (nameInp) U.bindProductSuggest(nameInp, {
         kind: kind || "",
         branchIdFn: formBranch,
+        hideStockOut: !!opts.transferToFn,
         /* v1.0.33: শাখায় পাঠানোয় এক পণ্য এক লাইনেই — অন্য লাইনে
          * বসানো পণ্য সাজেশনে আর দেখাবে না (লাইন মুছলে ফিরে আসবে;
          * নিজের লাইনের পণ্য বদলানো যাবে)। ক্রয় অর্ডার/কোটেশন/

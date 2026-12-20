@@ -247,6 +247,10 @@
     return b.length ? b : [{ id: MAIN_BRANCH, name: "প্রধান শাখা", main: true, active: true }];
   }
   function branchName(D, id) {
+    /* v1.0.36: স্পষ্ট খালি ("") = সাধারণ (কোনো শাখা নয়) — আগে প্রধান
+     * শাখা দেখাত বলে মালিক সাধারণ খরচ খুঁজে পাননি। undefined/null
+     * পুরনো রেকর্ড আগের মতোই প্রধান শাখা। */
+    if (id === "") return "সাধারণ";
     var b = branchesOf(D).find(function (x) { return x.id === (id || MAIN_BRANCH); });
     return b ? b.name : (id || MAIN_BRANCH);
   }
@@ -1450,7 +1454,7 @@
     opts = opts || {};
     from = from || ""; to = to || "";
     var today = opts.today || todayStr(), branchId = opts.branchId || null;
-    var m = calc(D, { from: from, to: to, branchId: branchId });
+    var m = calc(D, { from: from, to: to, branchId: branchId, cacheKey: opts.cacheKey });
     var names = Object.keys(m);
     var bf = function (o) { return !branchId || inBranchScope(branchOf(o), branchId); };
     var sales = arr(D, "s").filter(function (s) { return inRange(s.d, from, to) && bf(s); });
@@ -1564,6 +1568,29 @@
       investmentIn: inv, investmentOut: dr, netInvestment: ni,
       loanIn: ln, loanOut: lr, loanOutstanding: ln - lr,
       netAssets: na, result: res
+    };
+  }
+  /* v1.0.36: মালিকের মূলধন রিপোর্ট — মূলধন, সঞ্চিত লাভ/লস, প্রাপ্য
+   * আলাদা লাইনে (লস মূলধন থেকে বাদ দিয়ে এক সংখ্যা নয়, মালিকের চাওয়া)।
+   * বিনিয়োগ এন্ট্রি থাকলে মূলধন = এন্ট্রির যোগ; এন্ট্রি না থাকলে/আংশিক
+   * হলে ঋণাত্মক ক্যাশ থেকে অনুমান (inferred) — এন্ট্রি দেওয়ার পরও
+   * মোট মূলধন একই থাকে। উত্তোলন আলাদা লাইন, প্রাপ্য থেকে কমে। */
+  function ownerCapital(D, opts) {
+    opts = opts || {};
+    var pos = businessPosition(D, null, { today: opts.today });
+    var pl = profitLoss(D, "", "", { today: opts.today });
+    var inferred = Math.max(0, -(pos.cashTotal + pos.investmentOut)); /* উত্তোলনে ক্যাশ ঋণাত্মক হলেও মূলধন বাড়বে না */
+    var capital = pos.investmentIn + inferred;
+    var result = pos.result;
+    var due = capital - pos.investmentOut + result;
+    return {
+      capital: capital, investmentIn: pos.investmentIn, inferred: inferred,
+      withdrawals: pos.investmentOut, result: result, due: due,
+      cashTotal: pos.cashTotal, stockVal: pos.stockVal, assetVal: pos.assetVal,
+      receivable: pos.receivable, payable: pos.payable, loanOutstanding: pos.loanOutstanding,
+      charges: pl.exTot + pl.sc + pl.dep + pl.loss,
+      expenses: pl.exTot, saleCosts: pl.sc, depreciation: pl.dep, stockLoss: pl.loss,
+      covered: pl.gp + pl.dlvIncome + pl.dg, grossProfit: pl.gp, deliveryIncome: pl.dlvIncome
     };
   }
   /* নির্দিষ্ট তারিখ পর্যন্ত ডাটার স্ন্যাপশট (ঐতিহাসিক অবস্থা/বছর-শেষের জন্য) */
@@ -3928,7 +3955,7 @@
   function daySummary(D, date, opts) {
     opts = opts || {};
     date = date || todayStr();
-    var pl = profitLoss(D, date, date, { today: opts.today, branchId: opts.branchId });
+    var pl = profitLoss(D, date, date, { today: opts.today, branchId: opts.branchId, cacheKey: opts.cacheKey });
     var cf = cashFlow(D, date, date, { branchId: opts.branchId });
     var dues = duesList(D, opts.branchId);
     return {
@@ -5189,7 +5216,7 @@
     calc: calc, saleCogs: saleCogs, avgCost: avgCost, stockOf: stockOf, stockValTotal: stockValTotal,
     inTransitOf: inTransitOf, invoiceProfit: invoiceProfit, saleReport: saleReport, purchaseReport: purchaseReport, calcEntry: calcEntry,
     productProfit: productProfit, topProducts: topProducts,
-    profitLoss: profitLoss, monthlyComparison: monthlyComparison, businessPosition: businessPosition,
+    profitLoss: profitLoss, monthlyComparison: monthlyComparison, businessPosition: businessPosition, ownerCapital: ownerCapital,
     snapshotData: snapshotData, cashFlow: cashFlow,
     /* অবচয় */
     aLife: aLife, aDay: aDay, aDep: aDep, aAcc: aAcc, aBookAt: aBookAt, dispGL: dispGL,
