@@ -3914,7 +3914,10 @@
       deliveryText: rd.deliveryText || "", deliveryMan: rd.deliveryMan || "",
       lines: rd.lines.map(function (l) { return { name: l.name, q: l.q, unit: l.unit || "", u: l.u, total: l.total }; }),
       totalQty: rd.lines.reduce(function (a, l) { return a + num(l.q); }, 0),
-      subtotal: rd.subtotal, discount: rd.discount, dlv: rd.dlv, grandTotal: rd.grandTotal
+      subtotal: rd.subtotal, discount: rd.discount, dlv: rd.dlv, grandTotal: rd.grandTotal,
+      /* v1.0.37: দামসহ চালানেও অ্যাডভান্স/পরিশোধযোগ্য (কাস্টমার কপি) */
+      retV: rd.retV, paid: rd.payment ? rd.payment.paid : round2(rd.grandTotal - rd.retV),
+      payable: rd.payment ? Math.max(0, rd.payment.due) : 0
     };
   }
   function returnReceiptData(D, r) {

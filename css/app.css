@@ -447,3 +447,28 @@ html[data-theme="dark"] .qr-num{color:var(--text)}
 .switch-row{padding:13px 0;gap:12px}
 .switch-row .grow{line-height:1.55}
 .alert{line-height:1.6;padding:12px 14px;margin:0 0 12px}
+
+/* v1.0.37: বিল প্রিভিউ (হাফ-পেজ সাজ, দুই ডিজাইন) */
+.paper.bill{line-height:1.5}
+.bill-meta{display:flex;gap:24px;margin-bottom:10px}
+.bill-meta .bm-l{flex:1.2}.bill-meta .bm-r{flex:1;text-align:right}
+.bill-meta .bm-row{padding:2px 0}
+.bill-items{font-size:13px}
+.bill-items td.it-name{max-width:46vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bill-totals{margin-left:auto;width:min(320px,100%);margin-top:10px}
+.bill-totals .kv.grand{font-weight:800;font-size:15px}
+.bill-payable{display:flex;justify-content:space-between;gap:16px;margin-top:10px;padding:9px 14px;border:2px solid #111;border-radius:8px;font-weight:800;font-size:16px}
+.bill-foot{margin-top:12px;font-size:12.5px;color:#555;text-align:center}
+.bill-bw .paper-head{border-bottom-color:#111}
+.bill-bw .paper-shop-name,.bill-bw .paper-title{color:#111}
+.bill-bw table th{background:#eee;color:#111}
+.bill-orange .paper-head{border-bottom-color:#EA6A00}
+.bill-orange .paper-title{color:#EA6A00}
+.bill-orange table th{background:#FFF1E3;color:#7A3A00}
+.bill-orange .bill-payable{border-color:#EA6A00;background:#FFF7EE;color:#7A3A00}
+@media print{
+  .bill-items td.it-name{max-width:88mm}
+  .bill-totals{width:78mm}
+  thead{display:table-header-group}
+  .bill-totals,.bill-payable,.sign-row{break-inside:avoid}
+}

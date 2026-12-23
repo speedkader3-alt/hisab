@@ -177,7 +177,8 @@
       mediaHeightMils: Number(opts.mediaHeightMils) || 0,
       mediaName: String(opts.mediaName || ""),
       margins: opts.margins === "none" ? "none" : "default",
-      monochrome: !!opts.monochrome
+      monochrome: !!opts.monochrome,
+      dpi: Number(opts.dpi) || 0
     }).then(function () { return { ok: true }; });
   }
 

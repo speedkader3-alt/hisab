@@ -4,7 +4,7 @@
   var H = root.H, S = root.S, N = root.Native || {};
   /* v1.0.19: সংস্করণের একটাই উৎস — সব লেবেল (সেটিংস, PC সাইডবার)
    * এখান থেকে আসে; পুরনো হার্ডকোড লেবেল আর থাকে না। */
-  var APP_VERSION = "1.0.36";
+  var APP_VERSION = "1.0.37";
   if (!H || !S) { document.body.innerHTML = "<p style='padding:20px'>ইঞ্জিন লোড হয়নি। অ্যাপ আবার খুলুন।</p>"; return; }
 
   /* ================= i18n ================= */
@@ -1750,6 +1750,45 @@
   function paperWrap(title, sub, inner) {
     return '<div class="paper">' + paperHeaderHTML(title, sub) + inner + "</div>";
   }
+  /* v1.0.37: বিলের হেডারে কল ও WhatsApp আলাদা লাইনে */
+  function shopPhonesHTML(ph) {
+    var parts = String(ph || "").split(/[,;]/).map(function (x) { return x.trim(); }).filter(Boolean);
+    if (!parts.length) return "";
+    if (parts.length === 1) return "<div>মোবাইল: " + esc(parts[0]) + "</div>";
+    return "<div>কল: " + esc(parts[0]) + "</div><div>WhatsApp: " + esc(parts[1]) + "</div>" +
+      parts.slice(2).map(function (p) { return "<div>মোবাইল: " + esc(p) + "</div>"; }).join("");
+  }
+  function billHeaderHTML(title, branch) {
+    var shop = H.shopInfo(D());
+    var showLogo = !settings().receipt || settings().receipt.showLogo !== false;
+    return '<div class="paper-head">' +
+      (showLogo ? '<img class="paper-logo" src="img/logo.png" alt="">' : "") +
+      '<div class="paper-shop"><div class="paper-shop-name">' + esc(shop.name || t("appName")) + "</div>" +
+      (branch ? "<div>শাখা: " + esc(branch.name) + (branch.addr ? " • " + esc(branch.addr) : "") + "</div>" : "") +
+      (shop.addr ? "<div>" + esc(shop.addr) + "</div>" : "") +
+      shopPhonesHTML(branch && branch.ph ? branch.ph : shop.ph) + "</div>" +
+      '<div class="paper-meta"><div class="paper-title">' + esc(title || "") + "</div></div></div>";
+  }
+  /* হিসাবের সব লাইন সবসময় (০ হলেও): সাবটোটাল/ডিসকাউন্ট/ডেলিভারি/
+   * সর্বমোট/অ্যাডভান্স/পরিশোধযোগ্য। কাস্টমার কপিতে কুরিয়ারের ভেতরের
+   * হিসাব (আটকে আছে/কুরিয়ার থেকে প্রাপ্তি) কখনো নয়। */
+  function billTotalsHTML(rows, payable) {
+    return '<div class="bill-totals">' + rows.map(function (r) {
+      return '<div class="kv' + (r.grand ? " grand" : "") + '"><span>' + esc(r.l) + "</span><span>" + esc(r.r) + "</span></div>";
+    }).join("") +
+      '<div class="bill-payable"><span>পরিশোধযোগ্য</span><span>' + esc(money(payable)) + "</span></div></div>";
+  }
+  function billDesignSelectHTML(id, design) {
+    return '<label class="noprint">বিলের ডিজাইন<select id="' + id + '">' +
+      '<option value="bw"' + (design !== "orange" ? " selected" : "") + ">সাদা-কালো (সাধারণ প্রিন্টার)</option>" +
+      '<option value="orange"' + (design === "orange" ? " selected" : "") + ">কমলা (কালার প্রিন্টার)</option></select></label>";
+  }
+  function saveBillDesign(design) {
+    try {
+      var rc = Object.assign({}, settings().receipt || {}, { design: design });
+      if (S.updateSettings) S.updateSettings({ receipt: rc }).catch(function () {});
+    } catch (e) {}
+  }
   function rangeSub(key) {
     var r = key ? getRange(key) : App.range;
     return "সময়কাল: " + (r.from || "শুরু") + " → " + (r.to || "আজ");
@@ -1904,32 +1943,52 @@
   }
   function labelPrintOpts(sizeKey, mode) {
     var s = labelSizeOf(sizeKey);
-    if (mode === "a4") return { mediaWidthMils: 8268, mediaHeightMils: 11693, mediaName: "A4", margins: "default", monochrome: true, labelSize: s.key, labelMode: "a4" };
+    if (mode === "a4") return { mediaWidthMils: 8268, mediaHeightMils: 11693, mediaName: "A4", margins: "default", monochrome: true, dpi: 203, labelSize: s.key, labelMode: "a4" };
     var media = (root.BC && root.BC.labelMedia) ? root.BC.labelMedia(s.key) : { widthMils: Math.round(s.w * 1000 / 25.4), heightMils: Math.round(s.h * 1000 / 25.4), name: "Label " + s.w + "x" + s.h + "mm" };
-    return { mediaWidthMils: media.widthMils, mediaHeightMils: media.heightMils, mediaName: media.name, margins: "none", monochrome: true, labelSize: s.key, labelMode: "printer" };
+    return { mediaWidthMils: media.widthMils, mediaHeightMils: media.heightMils, mediaName: media.name, margins: "none", monochrome: true, dpi: 203, labelSize: s.key, labelMode: "printer" };
   }
   function labelPageInfo(count, sizeKey, mode) {
     var s = labelSizeOf(sizeKey);
     var pages = (root.BC && root.BC.labelPageCount) ? root.BC.labelPageCount(count, s.key, mode) : (mode === "a4" ? Math.ceil(count / 24) : count);
     return { count: count, pages: pages, size: s.key, mode: mode === "a4" ? "a4" : "printer" };
   }
+  /* v1.0.37: A4 বিল/রিপোর্ট pt/mm এককে, লাইন-গ্যাপসহ — ফোনের WebView
+   * যেন A4 মাপেই লেআউট করে (আগে px + viewport ছাড়া ছোট-ঘন হতো)।
+   * বিল হাফ-পেজ ডিফল্ট: আইটেম বাড়লে নিচে বেড়ে পুরো পেজ, তারপর
+   * ২য় পেজে টেবিল-হেডার আবার (thead) — কাটা/সঙ্কোচন নয়। */
   var PRINT_CSS = [
-    "@page{size:A4;margin:12mm}",
-    "*{box-sizing:border-box}body{margin:0;font-family:'Hind Siliguri',system-ui,sans-serif;color:#111;background:#fff;font-size:14px}",
-    ".paper{background:#fff;color:#111;padding:6px;font-size:13px}",
-    ".paper h2{color:#0B2A5B}.paper h3{margin:10px 0 6px}",
-    ".paper-head{display:flex;gap:12px;align-items:center;border-bottom:2px solid #1b3fae;padding-bottom:8px;margin-bottom:10px}",
-    ".paper-logo{height:42px;width:auto;max-width:130px;object-fit:contain}",
-    ".paper-shop-name{font-weight:800;font-size:17px;color:#122a7a;line-height:1.25}",
-    ".paper-meta{font-size:12px;color:#444;line-height:1.4}.paper-title{font-weight:800;font-size:15px}",
-    ".paper.small{margin:0 auto;font-size:12.5px}.paper.small.pw-58{width:58mm;padding:2mm 5mm}.paper.small.pw-80{width:80mm;padding:2mm 4mm}",
-    "table{width:100%;border-collapse:collapse;font-size:12px}th,td{padding:5px 6px;border-bottom:1px solid #D9E3F5;text-align:left;vertical-align:top;word-break:break-word}",
-    "th{background:#EEF3FD;color:#333;font-size:12px}td.num,th.num{text-align:right;white-space:nowrap}tr.total td{font-weight:700;background:#EEF3FD}",
-    "thead{display:table-header-group}tr{break-inside:avoid}.scroll{overflow:visible}",
-    ".kv{display:flex;justify-content:space-between;gap:10px;padding:4px 0;border-bottom:1px dashed #D9E3F5}",
-    ".sign-row{display:flex;justify-content:space-between;gap:24px;margin-top:36px}.sign-box{flex:1;text-align:center;font-size:12.5px}.sign-line{border-top:1.5px solid #555;padding-top:5px;margin-top:24px}",
-    ".totals-bar{display:flex;flex-wrap:wrap;gap:6px 14px;justify-content:space-between;background:#eef1f8;border:1px solid #d7def2;color:#14213D;border-radius:8px;padding:6px 10px;margin-top:8px;font-size:13px}",
-    ".cell-flex{display:flex;align-items:center;gap:5px}.thumb-xs{width:16px;height:16px;object-fit:cover;border-radius:4px}.thumb-sm{width:26px;height:26px;object-fit:cover;border-radius:6px}",
+    "@page{size:A4;margin:10mm}",
+    "*{box-sizing:border-box}body{margin:0;font-family:'Hind Siliguri',system-ui,sans-serif;color:#111;background:#fff;font-size:11pt;line-height:1.55}",
+    ".paper{background:#fff;color:#111;padding:0;font-size:10.5pt;line-height:1.55}",
+    ".paper h2{color:#0B2A5B}.paper h3{margin:4mm 0 2mm}",
+    ".paper-head{display:flex;gap:4mm;align-items:center;border-bottom:0.6mm solid #1b3fae;padding-bottom:2.5mm;margin-bottom:3.5mm}",
+    ".paper-logo{height:13mm;width:auto;max-width:38mm;object-fit:contain;flex:0 0 auto}",
+    ".paper-shop-name{font-weight:800;font-size:15pt;color:#122a7a;line-height:1.3}",
+    ".paper-meta{font-size:9.5pt;color:#444;line-height:1.5;margin-left:auto;text-align:right}.paper-title{font-weight:800;font-size:12.5pt;color:#111}",
+    ".paper.small{margin:0 auto;font-size:10pt}.paper.small.pw-58{width:58mm;padding:2mm 5mm}.paper.small.pw-80{width:80mm;padding:2mm 4mm}",
+    "table{width:100%;border-collapse:collapse;font-size:10pt;line-height:1.45}th,td{padding:1.6mm 2mm;border-bottom:0.25mm solid #D9E3F5;text-align:left;vertical-align:top;word-break:break-word}",
+    "th{background:#EEF3FD;color:#333;font-size:10pt}td.num,th.num{text-align:right;white-space:nowrap}tr.total td{font-weight:700;background:#EEF3FD}",
+    "thead{display:table-header-group}tfoot{display:table-footer-group}tr{break-inside:avoid}.scroll{overflow:visible}",
+    ".kv{display:flex;justify-content:space-between;gap:4mm;padding:1.4mm 0;border-bottom:0.25mm dashed #D9E3F5}",
+    ".sign-row{display:flex;justify-content:space-between;gap:10mm;margin-top:7mm;break-inside:avoid}.sign-box{flex:1;text-align:center;font-size:10pt}.sign-line{border-top:0.4mm solid #555;padding-top:1.5mm;margin-top:6mm}",
+    ".totals-bar{display:flex;flex-wrap:wrap;gap:2mm 5mm;justify-content:space-between;background:#eef1f8;border:0.25mm solid #d7def2;color:#14213D;border-radius:2mm;padding:2mm 3.5mm;margin-top:3mm;font-size:10.5pt}",
+    ".cell-flex{display:flex;align-items:center;gap:2mm}.thumb-xs,.thumb-sm{display:none}",
+    /* বিল (হাফ-পেজ ডিফল্ট, বাড়লে পুরো A4) — দুই ডিজাইন: সাদা-কালো / কমলা */
+    ".bill{font-size:10pt;line-height:1.4}.bill .paper-head{margin-bottom:2mm;padding-bottom:1.6mm}.bill .paper-logo{height:11mm}.bill .paper-shop-name{font-size:14pt}",
+    ".bill-meta{display:flex;gap:6mm;margin-bottom:2mm}.bill-meta .bm-l{flex:1.2}.bill-meta .bm-r{flex:1;text-align:right}",
+    ".bill-meta .bm-row{padding:0.6mm 0}.bill-meta b{font-weight:700}",
+    ".bill-items{font-size:9pt;line-height:1.3}.bill-items th{font-size:9pt;padding:1.1mm 2mm}",
+    ".bill-items td{padding:0.9mm 2mm}.bill-items td.it-name{max-width:88mm;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:9pt}",
+    ".bill-totals{margin-left:auto;width:78mm;margin-top:2mm;break-inside:avoid}",
+    ".bill-totals .kv{padding:0.8mm 0}.bill-totals .kv.grand{font-weight:800;font-size:11.5pt;border-bottom:0.4mm solid #999}",
+    ".bill-payable{display:flex;justify-content:space-between;gap:4mm;margin-top:2.5mm;padding:1.8mm 3.5mm;border:0.5mm solid #111;border-radius:2mm;font-weight:800;font-size:12.5pt;break-inside:avoid}",
+    ".bill-foot{margin-top:3mm;font-size:9.5pt;color:#444;text-align:center}",
+    ".bill-bw .paper-head{border-bottom-color:#111}.bill-bw .paper-shop-name{color:#111}.bill-bw .paper-title{color:#111}",
+    ".bill-bw th{background:#eee;color:#111}.bill-bw tr.total td{background:#eee}.bill-bw .kv{border-bottom-color:#bbb}.bill-bw th,.bill-bw td{border-bottom-color:#ccc}",
+    ".bill-orange .paper-head{border-bottom-color:#EA6A00}.bill-orange .paper-shop-name{color:#0B2A5B}.bill-orange .paper-title{color:#EA6A00}",
+    ".bill-orange th{background:#FFF1E3;color:#7A3A00}.bill-orange tr.total td{background:#FFF1E3}",
+    ".bill-orange .bill-payable{border-color:#EA6A00;background:#FFF7EE;color:#7A3A00}",
+    ".bill-orange .kv{border-bottom-color:#F3D9BE}.bill-orange th,.bill-orange td{border-bottom-color:#F3D9BE}",
     LABEL_CSS_BASE,
     ".lbl-a4page{page-break-after:always}.lbl-a4page:last-child{page-break-after:auto}",
     ".lbl-a4table{border-collapse:separate;border-spacing:2mm;margin:0 auto}.lbl-a4table td.lbl-cell{padding:0;vertical-align:top}",
@@ -1940,14 +1999,19 @@
   function logoDataUri() {
     try {
       if (LOGO_IMG && LOGO_IMG.complete && LOGO_IMG.naturalWidth > 0) {
+        /* v1.0.37: লোগো ছোট মাপে (সর্বোচ্চ 360px) — প্রিন্ট জব হালকা */
+        var sc = Math.min(1, 360 / LOGO_IMG.naturalWidth);
         var c = document.createElement("canvas");
-        c.width = LOGO_IMG.naturalWidth; c.height = LOGO_IMG.naturalHeight;
-        c.getContext("2d").drawImage(LOGO_IMG, 0, 0);
+        c.width = Math.max(1, Math.round(LOGO_IMG.naturalWidth * sc));
+        c.height = Math.max(1, Math.round(LOGO_IMG.naturalHeight * sc));
+        c.getContext("2d").drawImage(LOGO_IMG, 0, 0, c.width, c.height);
         return c.toDataURL("image/png");
       }
     } catch (e) {}
-    return "";
+    /* v1.0.37: canvas ব্যর্থ হলেও ছোট লোগো সরাসরি বসে — প্রিন্টে লোগো থাকবেই */
+    return LOGO_SMALL_DATA_URI;
   }
+  var LOGO_SMALL_DATA_URI = "data:image/jpeg;base64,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";
   function labelSizeClass() {
     return "lbl-" + labelSizeOf(settings().labelSize).key;
   }
@@ -1959,14 +2023,35 @@
   function buildPrintDoc(html, title, opts) {
     opts = opts || {};
     var body = wrapLabelHTML(String(html || ""));
+    /* v1.0.37: প্রিন্টে পণ্যের ছবি নয় — ভারী data URI জব আটকায় */
+    body = body.replace(/<img[^>]*class="thumb-(?:xs|sm)"[^>]*>/g, "");
     var uri = logoDataUri();
     if (uri) body = body.split("img/logo.png").join(uri);
     var css = opts.labelSize ? labelCssFor(opts.labelSize, opts.labelMode) : PRINT_CSS;
-    return "<!DOCTYPE html><html lang=\"bn\"><head><meta charset=\"utf-8\"><title>" + esc(title || t("appName")) +
+    return "<!DOCTYPE html><html lang=\"bn\"><head><meta charset=\"utf-8\">" +
+      "<meta name=\"viewport\" content=\"width=794\"><title>" + esc(title || t("appName")) +
       "</title><style>" + css + "</style></head><body>" + body + "</body></html>";
   }
+  /* v1.0.37: লেবেল ছাড়া সব প্রিন্ট (বিল/চালান/রিপোর্ট) A4 মাপ স্পষ্টভাবে,
+   * 300 dpi, সাদা-কালো ডিজাইনে monochrome — যেকোনো প্রিন্টারে (কেবল/
+   * Bluetooth/Wi-Fi, মোবাইল থেকে) হালকা জব। কমলা ডিজাইনে রঙিন।
+   * 300 dpi-তেও আটকালে PDF বানিয়ে ছাপা (ফলব্যাক আগের মতোই)। */
+  function a4PrintOpts(opts) {
+    opts = Object.assign({}, opts || {});
+    if (!opts.labelSize && !opts.mediaWidthMils) {
+      opts.mediaWidthMils = 8268; opts.mediaHeightMils = 11693; opts.mediaName = "A4";
+      opts.margins = opts.margins || "default";
+      opts.dpi = opts.dpi || 300;
+      if (opts.monochrome === undefined) opts.monochrome = opts.design !== "orange";
+    }
+    return opts;
+  }
+  function billDesign() {
+    var d = (settings().receipt || {}).design;
+    return d === "orange" ? "orange" : "bw";
+  }
   function printHTML(html, opts) {
-    opts = opts || {};
+    opts = a4PrintOpts(opts);
     var title = opts.title || t("appName");
     if (printRoute(N.isNative ? N.isNative() : false) === "native" && N.printHTML) {
       return N.printHTML(buildPrintDoc(html, title, opts), title, opts).then(function () { return { ok: true }; })
@@ -1985,12 +2070,10 @@
     /* ওয়েবে লেবেলের @page মাপ সাময়িক স্টাইলে বসে (প্রিন্ট শেষে সরিয়ে ফেলা হয়) */
     var st = document.getElementById("printPageStyle");
     if (st) st.remove();
-    if (opts.labelSize) {
-      st = document.createElement("style");
-      st.id = "printPageStyle";
-      st.textContent = labelCssFor(opts.labelSize, opts.labelMode);
-      document.head.appendChild(st);
-    }
+    st = document.createElement("style");
+    st.id = "printPageStyle";
+    st.textContent = opts.labelSize ? labelCssFor(opts.labelSize, opts.labelMode) : PRINT_CSS;
+    document.head.appendChild(st);
     document.body.classList.add("printing");
     setTimeout(function () {
       try { root.print(); } catch (e) {}
@@ -3550,47 +3633,75 @@
       lines.push({ l: l.name + "  ×" + fmt(l.q) + (l.unit ? " " + l.unit : "") + "  @" + money(l.u), r: money(l.total) });
     });
     lines.push({ sep: true });
-    lines.push({ l: "পণ্যের মোট", r: money(rd.subtotal) });
-    if (rd.discount) lines.push({ l: t("discount"), r: "−" + money(rd.discount) });
-    if (rd.dlv) lines.push({ l: "ডেলিভারি চার্জ", r: money(rd.dlv) });
-    if (kind === "p") rd.costs.forEach(function (c) { lines.push({ l: c.n, r: money(c.a) }); });
+    /* v1.0.37: সব লাইন সবসময়; কাস্টমার কপিতে শুধু পরিশোধযোগ্য —
+     * কুরিয়ারের ভেতরের হিসাব PDF/প্রিন্টে নয়। */
+    lines.push({ l: "সাবটোটাল (পণ্যের মোট)", r: money(rd.subtotal) });
+    lines.push({ l: t("discount"), r: "−" + money(rd.discount) });
+    if (kind === "p") {
+      rd.costs.forEach(function (c) { lines.push({ l: c.n, r: money(c.a) }); });
+      if (!rd.costs.length) lines.push({ l: "ক্রয় খরচ", r: money(0) });
+    } else lines.push({ l: "ডেলিভারি চার্জ", r: money(rd.dlv) });
     if (rd.retV) lines.push({ l: "রিটার্ন", r: "−" + money(rd.retV) });
     lines.push({ l: "সর্বমোট", r: money(rd.grandTotal), bold: true });
-    if (rd.payment) {
-      lines.push({ l: "পরিশোধিত", r: money(rd.payment.paid) });
-      if (rd.payment.courierSettled > 0.004) lines.push({ l: "কুরিয়ার থেকে প্রাপ্তি", r: money(rd.payment.courierSettled) });
-      lines.push({ l: t("due"), r: money(Math.abs(rd.payment.due)), bold: Math.abs(rd.payment.due) > 0.004 });
-      if (rd.payment.stuck > 0.004) lines.push({ l: "কুরিয়ারের কাছে আটকে আছে", r: money(rd.payment.stuck) });
-    }
+    lines.push({ l: "অ্যাডভান্স/পরিশোধিত", r: "−" + money(rd.payment ? rd.payment.paid : Math.max(0, rd.grandTotal - rd.retV)) });
+    lines.push({ l: "পরিশোধযোগ্য", r: money(rd.payment ? Math.max(0, rd.payment.due) : 0), bold: true });
     var foot = (settings().receipt || {}).footerText;
     if (foot) lines.push(foot);
     return lines;
   }
-  function invoicePaperHTML(kind, o) {
+  /* v1.0.37: A4 বিল হাফ-পেজ ডিফল্ট (আইটেম বাড়লে পুরো পেজ, তারপর
+   * ২য় পেজে হেডার আবার), আইটেমের নাম ছোট এক লাইনে, পণ্যের ছবি নেই,
+   * সব হিসাবের লাইন সবসময়, কাস্টমার কপিতে শুধু পরিশোধযোগ্য।
+   * design: "bw" সাদা-কালো / "orange" কমলা। ছোট রসিদ আগের মাপেই। */
+  function invoicePaperHTML(kind, o, design) {
     var rd = H.receiptData(D(), kind, o, {});
+    design = design === "orange" ? "orange" : "bw";
     var small = rd.receiptType === "small" || (settings().receipt || {}).type === "small";
     var pw = String((settings().receipt || {}).paperWidth || "80") === "58" ? " pw-58" : " pw-80";
-    return '<div class="paper' + (small ? " small" + pw : "") + '">' +
-      paperHeaderHTML(rd.title, "", rd.branch) +
-      kv("নম্বর", esc(rd.no)) + kv(t("date"), esc(rd.d)) +
-      kv(kind === "s" ? "ক্রেতা" : "সরবরাহকারী", esc(rd.who)) + kv(t("mobile"), esc(rd.ph)) +
-      (rd.ad && rd.ad !== "—" ? kv(t("address"), esc(rd.ad)) : "") +
-      (kind === "s" && rd.deliveryText ? kv("ডেলিভারির ধরন", esc(rd.deliveryText)) : "") +
-      tableHTML([{ t: t("productsHead") }, { t: t("qty"), num: true }, { t: t("unitPrice"), num: true }, { t: t("lineTotal"), num: true }],
-        rd.lines.map(function (l) {
-          return '<tr><td><span class="cell-flex">' + prodThumbHTML(l.name, "thumb-xs") + "<span>" + esc(l.name) + '</span></span></td><td class="num">' + fmt(l.q) + (l.unit ? " " + esc(l.unit) : "") + '</td><td class="num">' + money(l.u) + '</td><td class="num">' + money(l.total) + "</td></tr>";
-        })) +
-      kv("পণ্যের মোট", money(rd.subtotal)) +
-      (rd.discount ? kv(t("discount"), "−" + money(rd.discount)) : "") +
-      (rd.dlv ? kv("ডেলিভারি চার্জ", money(rd.dlv)) : "") +
-      (kind === "p" ? rd.costs.map(function (c) { return kv(c.n, money(c.a)); }).join("") : "") +
-      (rd.retV ? kv("রিটার্ন", "−" + money(rd.retV)) : "") +
-      '<div class="kv"><span><b>সর্বমোট</b></span><b>' + money(rd.grandTotal) + "</b></div>" +
-      (rd.payment ? kv("পরিশোধিত", money(rd.payment.paid)) +
-        (rd.payment.courierSettled > 0.004 ? kv("কুরিয়ার থেকে প্রাপ্তি", money(rd.payment.courierSettled)) : "") +
-        kv(t("due"), money(Math.abs(rd.payment.due))) +
-        (rd.payment.stuck > 0.004 ? kv("কুরিয়ারের কাছে আটকে আছে", money(rd.payment.stuck)) : "") : "") +
-      ((settings().receipt || {}).footerText ? "<p>" + esc(settings().receipt.footerText) + "</p>" : "") +
+    var paid = rd.payment ? rd.payment.paid : Math.max(0, rd.grandTotal - rd.retV);
+    var payable = rd.payment ? Math.max(0, rd.payment.due) : 0;
+    var totRows = [{ l: "সাবটোটাল (পণ্যের মোট)", r: money(rd.subtotal) },
+      { l: t("discount"), r: "−" + money(rd.discount) }];
+    if (kind === "p") {
+      if (rd.costs.length) rd.costs.forEach(function (c) { totRows.push({ l: c.n, r: money(c.a) }); });
+      else totRows.push({ l: "ক্রয় খরচ", r: money(0) });
+    } else totRows.push({ l: "ডেলিভারি চার্জ", r: money(rd.dlv) });
+    if (rd.retV) totRows.push({ l: "রিটার্ন", r: "−" + money(rd.retV) });
+    totRows.push({ l: "সর্বমোট", r: money(rd.grandTotal), grand: true });
+    totRows.push({ l: "অ্যাডভান্স/পরিশোধিত", r: "−" + money(paid) });
+    var itemsTable = '<table class="bill-items"><thead><tr><th>' + esc(t("productsHead")) +
+      '</th><th class="num">' + esc(t("qty")) + '</th><th class="num">' + esc(t("unitPrice")) +
+      '</th><th class="num">' + esc(t("lineTotal")) + "</th></tr></thead><tbody>" +
+      rd.lines.map(function (l) {
+        return '<tr><td class="it-name" title="' + esc(l.name) + '">' + esc(l.name) + '</td><td class="num">' +
+          fmt(l.q) + (l.unit ? " " + esc(l.unit) : "") + '</td><td class="num">' + money(l.u) +
+          '</td><td class="num">' + money(l.total) + "</td></tr>";
+      }).join("") + "</tbody></table>";
+    if (small) {
+      return '<div class="paper small' + pw + " bill bill-" + design + '">' +
+        paperHeaderHTML(rd.title, "", rd.branch) +
+        kv("নম্বর", esc(rd.no)) + kv(t("date"), esc(rd.d)) +
+        kv(kind === "s" ? "ক্রেতা" : "সরবরাহকারী", esc(rd.who)) + kv(t("mobile"), esc(rd.ph)) +
+        (rd.ad && rd.ad !== "—" ? kv(t("address"), esc(rd.ad)) : "") +
+        itemsTable + billTotalsHTML(totRows, payable) +
+        ((settings().receipt || {}).footerText ? '<p class="bill-foot">' + esc(settings().receipt.footerText) + "</p>" : "") +
+        "</div>";
+    }
+    return '<div class="paper bill bill-' + design + '">' +
+      billHeaderHTML(rd.title, rd.branch) +
+      '<div class="bill-meta"><div class="bm-l">' +
+      '<div class="bm-row"><b>' + (kind === "s" ? "ক্রেতা" : "সরবরাহকারী") + ":</b> " + esc(rd.who) + "</div>" +
+      '<div class="bm-row"><b>মোবাইল:</b> ' + esc(rd.ph) + "</div>" +
+      (rd.ad && rd.ad !== "—" ? '<div class="bm-row"><b>ঠিকানা:</b> ' + esc(rd.ad) + "</div>" : "") +
+      '</div><div class="bm-r">' +
+      '<div class="bm-row"><b>বিল নং:</b> ' + esc(rd.no) + "</div>" +
+      '<div class="bm-row"><b>তারিখ:</b> ' + esc(rd.d) + "</div>" +
+      (kind === "s" && rd.deliveryText ? '<div class="bm-row"><b>ডেলিভারি:</b> ' + esc(rd.deliveryText) + "</div>" : "") +
+      "</div></div>" +
+      itemsTable + billTotalsHTML(totRows, payable) +
+      '<div class="sign-row"><div class="sign-box"><div class="sign-line">গ্রহণকারীর স্বাক্ষর</div></div>' +
+      '<div class="sign-box"><div class="sign-line">বিক্রেতার স্বাক্ষর</div></div></div>' +
+      ((settings().receipt || {}).footerText ? '<p class="bill-foot">' + esc(settings().receipt.footerText) + "</p>" : "") +
       "</div>";
   }
   /* v1.0.15: বিক্রয় বিল থেকে ডেলিভারি চালান — বিলটাই চালান হিসেবে ছাপা যায়,
@@ -3616,38 +3727,50 @@
     lines.push({ sep: true });
     lines.push({ l: "মোট পরিমাণ", r: fmt(cd.totalQty), bold: true });
     if (withPrice) {
-      lines.push({ l: "পণ্যের মোট", r: money(cd.subtotal) });
-      if (cd.discount) lines.push({ l: t("discount"), r: "−" + money(cd.discount) });
-      if (cd.dlv) lines.push({ l: "ডেলিভারি চার্জ", r: money(cd.dlv) });
+      lines.push({ l: "সাবটোটাল (পণ্যের মোট)", r: money(cd.subtotal) });
+      lines.push({ l: t("discount"), r: "−" + money(cd.discount) });
+      lines.push({ l: "ডেলিভারি চার্জ", r: money(cd.dlv) });
+      if (cd.retV) lines.push({ l: "রিটার্ন", r: "−" + money(cd.retV) });
       lines.push({ l: "সর্বমোট", r: money(cd.grandTotal), bold: true });
+      lines.push({ l: "অ্যাডভান্স/পরিশোধিত", r: "−" + money(cd.paid || 0) });
+      lines.push({ l: "পরিশোধযোগ্য", r: money(cd.payable || 0), bold: true });
     }
     lines.push({ sep: true });
     lines.push({ l: "গ্রহণকারীর স্বাক্ষর", r: "পৌঁছে দিলেন" });
     lines.push("______________________          ______________________");
     return lines;
   }
-  function challanPaperHTML(o, withPrice) {
+  function challanPaperHTML(o, withPrice, design) {
     var cd = H.challanDataFromSale(D(), o);
-    var head = [{ t: t("productsHead") }, { t: t("qty"), num: true }];
-    if (withPrice) head.push({ t: t("unitPrice"), num: true }, { t: t("lineTotal"), num: true });
+    design = design === "orange" ? "orange" : "bw";
+    var head = "<tr><th>" + esc(t("productsHead")) + '</th><th class="num">' + esc(t("qty")) + "</th>" +
+      (withPrice ? '<th class="num">' + esc(t("unitPrice")) + '</th><th class="num">' + esc(t("lineTotal")) + "</th>" : "") + "</tr>";
     var foot = '<tr class="total"><td>মোট পরিমাণ</td><td class="num">' + fmt(cd.totalQty) + "</td>" +
       (withPrice ? '<td class="num"></td><td class="num">' + money(cd.subtotal) + "</td>" : "") + "</tr>";
-    return '<div class="paper">' +
-      paperHeaderHTML(cd.title, "", cd.branch) +
-      kv("চালান নং", esc(cd.no)) + kv(t("date"), esc(cd.d)) +
-      kv("গ্রহীতা", esc(cd.who)) + kv(t("mobile"), esc(cd.ph)) +
-      (cd.ad && cd.ad !== "—" ? kv(t("address"), esc(cd.ad)) : "") +
-      (cd.deliveryText ? kv("ডেলিভারির ধরন", esc(cd.deliveryText)) : "") +
-      tableHTML(head,
-        cd.lines.map(function (l) {
-          return '<tr><td><span class="cell-flex">' + prodThumbHTML(l.name, "thumb-xs") + "<span>" + esc(l.name) + '</span></span></td><td class="num">' + fmt(l.q) + (l.unit ? " " + esc(l.unit) : "") + "</td>" +
-            (withPrice ? '<td class="num">' + money(l.u) + '</td><td class="num">' + money(l.total) + "</td>" : "") + "</tr>";
-        }), foot) +
-      (withPrice
-        ? (cd.discount ? kv(t("discount"), "−" + money(cd.discount)) : "") +
-          (cd.dlv ? kv("ডেলিভারি চার্জ", money(cd.dlv)) : "") +
-          '<div class="kv"><span><b>সর্বমোট</b></span><b>' + money(cd.grandTotal) + "</b></div>"
-        : "") +
+    var totRows = [{ l: "সাবটোটাল (পণ্যের মোট)", r: money(cd.subtotal) },
+      { l: t("discount"), r: "−" + money(cd.discount) },
+      { l: "ডেলিভারি চার্জ", r: money(cd.dlv) }];
+    if (cd.retV) totRows.push({ l: "রিটার্ন", r: "−" + money(cd.retV) });
+    totRows.push({ l: "সর্বমোট", r: money(cd.grandTotal), grand: true });
+    totRows.push({ l: "অ্যাডভান্স/পরিশোধিত", r: "−" + money(cd.paid || 0) });
+    return '<div class="paper bill bill-' + design + '">' +
+      billHeaderHTML(cd.title, cd.branch) +
+      '<div class="bill-meta"><div class="bm-l">' +
+      '<div class="bm-row"><b>গ্রহীতা:</b> ' + esc(cd.who) + "</div>" +
+      '<div class="bm-row"><b>মোবাইল:</b> ' + esc(cd.ph) + "</div>" +
+      (cd.ad && cd.ad !== "—" ? '<div class="bm-row"><b>ঠিকানা:</b> ' + esc(cd.ad) + "</div>" : "") +
+      '</div><div class="bm-r">' +
+      '<div class="bm-row"><b>চালান নং:</b> ' + esc(cd.no) + "</div>" +
+      '<div class="bm-row"><b>তারিখ:</b> ' + esc(cd.d) + "</div>" +
+      (cd.deliveryText ? '<div class="bm-row"><b>ডেলিভারি:</b> ' + esc(cd.deliveryText) + "</div>" : "") +
+      "</div></div>" +
+      '<table class="bill-items"><thead>' + head + "</thead><tbody>" +
+      cd.lines.map(function (l) {
+        return '<tr><td class="it-name" title="' + esc(l.name) + '">' + esc(l.name) + '</td><td class="num">' +
+          fmt(l.q) + (l.unit ? " " + esc(l.unit) : "") + "</td>" +
+          (withPrice ? '<td class="num">' + money(l.u) + '</td><td class="num">' + money(l.total) + "</td>" : "") + "</tr>";
+      }).join("") + "</tbody><tfoot>" + foot + "</tfoot></table>" +
+      (withPrice ? billTotalsHTML(totRows, cd.payable || 0) : "") +
       '<div class="sign-row"><div class="sign-box"><div class="sign-line">গ্রহণকারীর স্বাক্ষর</div></div>' +
       '<div class="sign-box"><div class="sign-line">পৌঁছে দিলেন</div></div></div>' +
       "</div>";
@@ -3657,8 +3780,9 @@
     if (!o) { el.innerHTML = '<div class="alert bad">বিল পাওয়া যায়নি</div>'; return; }
     if (!S.canBranch(H.branchOf(o))) { el.innerHTML = '<div class="alert bad">এই বিল অন্য শাখার — এই শাখায় কাজের অনুমতি নেই।</div>'; return; }
     var withPrice = false;
+    var design = billDesign();
     function render() {
-      el.innerHTML = challanPaperHTML(o, withPrice) +
+      el.innerHTML = challanPaperHTML(o, withPrice, design) + billDesignSelectHTML("chDesign", design) +
         '<div class="switch-row noprint"><span class="grow"><b>দামসহ</b><div class="small muted">বন্ধ থাকলে চালানে শুধু পণ্য ও পরিমাণ থাকবে</div></span>' +
         '<label class="switch"><input type="checkbox" id="chPrice"' + (withPrice ? " checked" : "") + '><span class="tr"></span></label></div>' +
         '<div class="acts noprint">' +
@@ -3667,8 +3791,9 @@
         (feat("pdfShare") ? '<button class="btn accent" id="chShare" type="button">↗ ' + t("share") + "</button>" : "") +
         '<button class="btn ghost" id="chBack" type="button">' + t("back") + "</button></div>";
       $("#chPrice", el).onchange = function (ev) { withPrice = !!ev.target.checked; render(); };
+      $("#chDesign", el).onchange = function (ev) { design = ev.target.value === "orange" ? "orange" : "bw"; saveBillDesign(design); render(); };
       $("#chPdf", el).onclick = function () { pdfDownload(o.no + " — ডেলিভারি চালান", challanLines(o, withPrice), o.no + "-challan.pdf"); };
-      $("#chPrint", el).onclick = function () { printHTML(challanPaperHTML(o, withPrice), { title: o.no + " — ডেলিভারি চালান", linesFn: function () { return challanLines(o, withPrice); }, filename: o.no + "-challan.pdf" }); };
+      $("#chPrint", el).onclick = function () { printHTML(challanPaperHTML(o, withPrice, design), { title: o.no + " — ডেলিভারি চালান", design: design, linesFn: function () { return challanLines(o, withPrice); }, filename: o.no + "-challan.pdf" }); };
       var sh = $("#chShare", el);
       if (sh) sh.onclick = function () { pdfShare(o.no + " — ডেলিভারি চালান", challanLines(o, withPrice), o.no + "-challan.pdf", o.no + " — ডেলিভারি চালান (" + (o.who || "") + ")"); };
       $("#chBack", el).onclick = function () { back(); };
@@ -3683,7 +3808,8 @@
     var due = H.dueOfInvoice(D(), kind, o);
     var canW = can(kind === "s" ? "sale" : "purchase", 2);
     var purchaseExtra = kind === "p" ? purchaseExtraHTML(o, "inv") : "";
-    el.innerHTML = invoicePaperHTML(kind, o) +
+    var design = billDesign();
+    el.innerHTML = '<div id="invPaper">' + invoicePaperHTML(kind, o, design) + "</div>" + billDesignSelectHTML("invDesign", design) +
       (purchaseExtra ? '<div class="card noprint" id="invPurchaseExtra">' + purchaseExtra + "</div>" : "") +
       '<div class="acts noprint">' +
       '<button class="btn" id="invPdf" type="button">⬇ ' + t("pdf") + "</button>" +
@@ -3698,8 +3824,12 @@
       (canW && Math.abs(due) > 0.004 ? '<button class="btn accent" id="invPay" type="button">' + (kind === "s" ? t("receiveMoney") : t("payMoney")) + "</button>" : "") +
       (can("ret", 2) ? '<button class="btn ghost" id="invRet" type="button">↩ ' + t("returnBtn") + "</button>" : "") +
       '<button class="btn ghost" id="invBack" type="button">' + t("back") + "</button></div>";
+    $("#invDesign", el).onchange = function (ev) {
+      design = ev.target.value === "orange" ? "orange" : "bw"; saveBillDesign(design);
+      $("#invPaper", el).innerHTML = invoicePaperHTML(kind, o, design);
+    };
     $("#invPdf", el).onclick = function () { pdfDownload(o.no, invoiceLines(kind, o), o.no + ".pdf"); };
-    $("#invPrint", el).onclick = function () { printHTML(invoicePaperHTML(kind, o), { title: o.no, linesFn: function () { return invoiceLines(kind, o); }, filename: o.no + ".pdf" }); };
+    $("#invPrint", el).onclick = function () { printHTML(invoicePaperHTML(kind, o, design), { title: o.no, design: design, linesFn: function () { return invoiceLines(kind, o); }, filename: o.no + ".pdf" }); };
     var sh = $("#invShare", el);
     if (sh) sh.onclick = function () { pdfShare(o.no, invoiceLines(kind, o), o.no + ".pdf", o.no + " — " + (o.who || "")); };
     var ich = $("#invChallan", el); if (ich) ich.onclick = function () { go("billChallan", { id: o.id }); };
@@ -4819,6 +4949,8 @@
       '<label>' + t("numStyle") + '<select id="setNum"' + (owner ? "" : " disabled") + '><option value="en-IN"' + (st.numLocale !== "bn-BD" ? " selected" : "") + '>ইংরেজি (1, 2, 3)</option><option value="bn-BD"' + (st.numLocale === "bn-BD" ? " selected" : "") + ">বাংলা (১, ২, ৩)</option></select></label>" +
       '<label>' + t("theme") + '<select id="setTheme"><option value="light"' + ((S.getTheme ? S.getTheme() : st.theme) === "light" ? " selected" : "") + ">" + t("light") + '</option><option value="dark"' + ((S.getTheme ? S.getTheme() : st.theme) === "dark" ? " selected" : "") + ">" + t("dark") + '</option><option value="system"' + ((S.getTheme ? S.getTheme() : st.theme) === "system" ? " selected" : "") + ">" + t("system") + "</option></select></label>" +
       '<label>' + t("receiptType") + '<select id="setReceipt"' + (owner ? "" : " disabled") + '><option value="a4"' + ((st.receipt || {}).type !== "small" ? " selected" : "") + ">" + t("bigInvoice") + '</option><option value="small"' + ((st.receipt || {}).type === "small" ? " selected" : "") + ">" + t("smallReceipt") + "</option></select></label>" +
+      '<label>বিলের ডিজাইন<select id="setBillDesign"' + (owner ? "" : " disabled") + '><option value="bw"' + ((st.receipt || {}).design !== "orange" ? " selected" : "") + ">সাদা-কালো (সাধারণ প্রিন্টার)</option>" +
+      '<option value="orange"' + ((st.receipt || {}).design === "orange" ? " selected" : "") + ">কমলা (কালার প্রিন্টার)</option></select></label>" +
       '<label>ছোট রসিদের কাগজ<select id="setPaperWidth"' + (owner ? "" : " disabled") + '><option value="80"' + (String((st.receipt || {}).paperWidth || "80") !== "58" ? " selected" : "") + '>80mm প্রিন্টার</option><option value="58"' + (String((st.receipt || {}).paperWidth || "80") === "58" ? " selected" : "") + ">58mm প্রিন্টার</option></select></label>" +
       '<label>বারকোড লেবেলের মাপ<select id="setLabelSize"' + (canCfg ? "" : " disabled") + '>' +
       [["50x30", "50×30 mm"], ["40x30", "40×30 mm"], ["38x25", "38×25 mm"]].map(function (o) {
@@ -4888,7 +5020,7 @@
       var patch = canCfg ? { labelSize: val(el, "#setLabelSize") || "50x30", labelMode: val(el, "#setLabelMode") || "printer" } : {};
       if (owner) {
         patch.lang = val(el, "#setLang"); patch.numLocale = val(el, "#setNum");
-        patch.receipt = { type: val(el, "#setReceipt"), footerText: val(el, "#setReceiptFoot"), paperWidth: val(el, "#setPaperWidth") || "80" };
+        patch.receipt = Object.assign({}, settings().receipt || {}, { type: val(el, "#setReceipt"), footerText: val(el, "#setReceiptFoot"), paperWidth: val(el, "#setPaperWidth") || "80", design: val(el, "#setBillDesign") === "orange" ? "orange" : "bw" });
       }
       S.updateSettings(patch).then(function () { applyTheme(); toast(t("saved")); rerender(); });
     };
@@ -5388,6 +5520,8 @@
     stockStateOf: stockStateOf, stockBadgeHTML: stockBadgeHTML,
     backupStatus: backupStatus, markBackupDone: markBackupDone,
     wrapLabelHTML: wrapLabelHTML, buildPrintDoc: buildPrintDoc,
+    a4PrintOpts: a4PrintOpts, billDesign: billDesign, invoicePaperHTML: invoicePaperHTML,
+    challanPaperHTML: challanPaperHTML, invoiceLines: invoiceLines, challanLines: challanLines,
     printLabels: printLabels, labelPrintOpts: labelPrintOpts, labelCssFor: labelCssFor, labelPageInfo: labelPageInfo, labelSizeOf: labelSizeOf,
     showBarcodeAssignSummary: showBarcodeAssignSummary,
     go: go, back: back, rerender: rerender, screen: screen,
